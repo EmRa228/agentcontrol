@@ -1,5 +1,7 @@
 """Route group: settings."""
 
+import re
+
 from flask import Blueprint
 
 from . import _live
@@ -89,6 +91,70 @@ def api_settings_opencode_remote_refresh():
     result = opencode_panel.try_refresh_remote_url(CFG, STATE_DIR, read_panel_password())
     code = 200 if result.get("ok") else 502
     return jsonify(result), code
+
+
+@bp.get("/api/settings/opencode/network")
+def api_settings_opencode_network_get():
+    import opencode_network
+
+    return jsonify(opencode_network.status(CFG))
+
+
+@bp.post("/api/settings/opencode/network")
+def api_settings_opencode_network_save():
+    import opencode_network
+
+    data = request.get_json(silent=True) or {}
+    try:
+        mode = opencode_network.normalize_mode(data.get("mode"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    bridge_ip = str(data.get("bridge_ip") or opencode_network.DEFAULT_BRIDGE_IP).strip()
+    if mode == "bridge" and not re.match(r"^[0-9a-fA-F.:]+$", bridge_ip):
+        return jsonify({"error": "invalid bridge IP"}), 400
+    raw_domains = data.get("domains")
+    if isinstance(raw_domains, str):
+        raw_domains = [d.strip() for d in raw_domains.split(",") if d.strip()]
+    domains = [str(d).strip() for d in (raw_domains or opencode_network.DEFAULT_DOMAINS) if str(d).strip()]
+
+    updates = {
+        opencode_network.CONFIG_KEY_MODE: mode,
+        opencode_network.CONFIG_KEY_BRIDGE_IP: bridge_ip,
+        opencode_network.CONFIG_KEY_DOMAINS: domains,
+    }
+    save_config_patch(updates)
+    settings = opencode_network.get_settings({**CFG, **updates})
+    try:
+        applied = opencode_network.apply_mode(CFG, settings)
+    except OSError as exc:
+        return jsonify({"error": str(exc)}), 500
+    if not applied.get("ok"):
+        return jsonify({"error": applied.get("hosts", {}).get("error") or "failed to apply"}), 500
+    audit_log.record(STORE, "opencode.network", detail={"mode": mode, "bridge_ip": bridge_ip})
+
+    restarted = False
+    if data.get("restart_serve"):
+        opencode_panel.kill_serve_process(STATE_DIR)
+        ensure = opencode_panel.ensure_serve(CFG, STATE_DIR, read_panel_password())
+        restarted = bool(ensure.get("ok"))
+        if not restarted:
+            return jsonify(
+                {
+                    "error": "serve did not come back healthy",
+                    "ensure": ensure,
+                    "network": opencode_network.status(CFG),
+                }
+            ), 503
+    return jsonify({"ok": True, "mode": mode, "restarted": restarted, "network": opencode_network.status(CFG)})
+
+
+@bp.post("/api/settings/opencode/network/test")
+def api_settings_opencode_network_test():
+    import opencode_network
+
+    report = opencode_network.test_routes(CFG)
+    return jsonify({"ok": bool(report.get("winner")), "report": report})
 
 
 @bp.get("/api/settings/totp")

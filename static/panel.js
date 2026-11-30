@@ -925,7 +925,95 @@
         await refreshSessionsStatus();
         await refreshAgentStatus();
         await checkOpencodeUpdate();
+        await loadOpencodeNetwork();
       } catch (e) {}
+    }
+
+    async function loadOpencodeNetwork() {
+      const modeEl = document.getElementById('oc-net-mode');
+      if (!modeEl) return;
+      try {
+        const res = await apiFetch('/api/settings/opencode/network');
+        const data = await res.json();
+        if (!res.ok) return;
+        modeEl.value = data.mode || 'direct';
+        document.getElementById('oc-net-bridge-ip').value = data.bridge_ip || '';
+        document.getElementById('oc-net-domains').value = (data.domains || []).join(', ');
+        const statusEl = document.getElementById('oc-net-status');
+        const xray = data.xray || {};
+        const parts = [
+          `Mode: ${data.mode}`,
+          data.hosts_block_active ? `hosts → ${data.hosts_block_ip}` : null,
+          `xray ${xray.listening ? 'listening' : 'off'}${xray.address ? ` (${xray.address})` : ''}`,
+        ].filter(Boolean);
+        statusEl.textContent = parts.join(' · ');
+        statusEl.className = 'api-key-hint' + (data.mode === 'xray' && xray.listening ? ' ok' : '');
+        const last = data.last_test;
+        if (last && last.routes) renderOpencodeNetworkTest(last, `Last test: ${new Date(last.at).toLocaleString()}`);
+      } catch (e) {}
+    }
+
+    function renderOpencodeNetworkTest(report, prefix) {
+      const el = document.getElementById('oc-net-test-result');
+      if (!el) return;
+      const rows = ['direct', 'bridge', 'xray'].map((mode) => {
+        const r = (report.routes || {})[mode] || {};
+        const cells = [
+          mode === report.winner ? `★ ${mode}` : mode,
+          r.ok ? `${r.latency_avg_ms || '—'} ms` : 'FAIL',
+          r.fails != null ? `${r.fails} fail(s)` : '',
+          r.throughput_mbps ? `${r.throughput_mbps} MB/s` : '',
+          r.exit_ip || '',
+          r.error ? String(r.error).slice(0, 60) : '',
+        ].filter(Boolean);
+        return cells.join(' | ');
+      });
+      el.textContent = (prefix ? prefix + '\n' : '') + rows.join('\n');
+      el.classList.remove('hidden');
+    }
+
+    async function saveOpencodeNetwork() {
+      const statusEl = document.getElementById('oc-net-status');
+      statusEl.textContent = 'Saving…';
+      const body = {
+        mode: document.getElementById('oc-net-mode').value,
+        bridge_ip: document.getElementById('oc-net-bridge-ip').value.trim(),
+        domains: document.getElementById('oc-net-domains').value.trim(),
+        restart_serve: document.getElementById('oc-net-restart').checked,
+      };
+      try {
+        const res = await apiFetch('/api/settings/opencode/network', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          toast(`OpenCode route: ${body.mode}${data.restarted ? ' — serve restarted' : ''}`, 'success');
+        } else {
+          toast(data.error || 'Save failed', 'error');
+        }
+        await loadOpencodeNetwork();
+      } catch (e) {
+        statusEl.textContent = 'Save failed';
+      }
+    }
+
+    async function testOpencodeNetwork() {
+      const el = document.getElementById('oc-net-test-result');
+      el.textContent = 'Testing direct / bridge / xray… (up to ~60s)';
+      el.classList.remove('hidden');
+      try {
+        const res = await apiFetch('/api/settings/opencode/network/test', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok || !data.report) {
+          el.textContent = data.error || 'Test failed';
+          return;
+        }
+        renderOpencodeNetworkTest(data.report, data.report.winner ? `Best: ${data.report.winner}` : 'No route succeeded');
+      } catch (e) {
+        el.textContent = 'Test failed';
+      }
     }
 
     async function saveOpencodeSettings() {
@@ -1901,6 +1989,8 @@
       saveBridgeSettings,
       saveDefaultModel,
       saveNotifications,
+      saveOpencodeNetwork,
+      testOpencodeNetwork,
       saveOpencodeSettings,
       signOutCurrent,
       startTotpSetup: (on) => startTotpSetup(Boolean(on)),

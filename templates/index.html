@@ -619,6 +619,35 @@
           <div class="api-key-hint" id="opencode-version-status">—</div>
         </div>
         <div class="settings-block">
+          <div class="section-title">OpenCode network route</div>
+          <p class="settings-note">How the shared OpenCode serve reaches model APIs (<code>api.opencode.ai</code>, <code>models.dev</code>). <b>Direct</b> — server egress as-is. <b>Bridge</b> — managed <code>/etc/hosts</code> block pointing model domains at the bridge IP (SNI passthrough). <b>Xray</b> — route through the local xray HTTP proxy (configure the server in the Xray client section below).</p>
+          <div class="xray-grid" style="margin-top:10px">
+            <div>
+              <label for="oc-net-mode">Route mode</label>
+              <select id="oc-net-mode">
+                <option value="direct">Direct (no proxy)</option>
+                <option value="bridge">Bridge (hosts → bridge IP)</option>
+                <option value="xray">Xray (local HTTP proxy)</option>
+              </select>
+            </div>
+            <div><label>Bridge IP</label><input id="oc-net-bridge-ip" placeholder="193.163.201.14" autocomplete="off"></div>
+            <div class="full"><label>Domains (comma separated)</label><input id="oc-net-domains" placeholder="api.opencode.ai, opencode.ai, models.dev" autocomplete="off"></div>
+          </div>
+          <div class="xray-mode" style="margin-top:6px">
+            <div>
+              <label for="oc-net-restart">Restart OpenCode serve on save</label>
+              <div class="hint">Needed for xray/direct changes (drops active sessions); bridge hosts apply instantly</div>
+            </div>
+            <input id="oc-net-restart" type="checkbox" checked>
+          </div>
+          <div class="xray-actions">
+            <button class="btn btn-primary btn-sm" type="button" data-action="saveOpencodeNetwork">Save route</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="testOpencodeNetwork">Test all routes</button>
+          </div>
+          <div class="api-key-hint" id="oc-net-status">—</div>
+          <pre class="xray-log hidden" id="oc-net-test-result"></pre>
+        </div>
+        <div class="settings-block">
           <div class="section-title">Cursor agent CLI</div>
           <p class="settings-note">The installer only adds the agent CLI when missing; use this to refresh it.</p>
           <div class="api-key-hint" id="agent-version-status">—</div>

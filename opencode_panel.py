@@ -430,7 +430,18 @@ def build_serve_env(cfg: dict, password: str) -> dict[str, str]:
         env["PATH"] = f"{bin_dir}:{path}"
     env["BROWSER"] = "/bin/true"
     env["HOME"] = str(Path.home())
+    env = apply_network_mode_env(cfg, env)
     return env
+
+
+def apply_network_mode_env(cfg: dict, env: dict[str, str]) -> dict[str, str]:
+    """Route model traffic according to opencode_network_mode (direct/bridge/xray)."""
+    try:
+        import opencode_network
+
+        return opencode_network.apply_mode_to_env(cfg, env)
+    except Exception:
+        return env
 
 
 def kill_serve_process(state_dir: Path) -> None:

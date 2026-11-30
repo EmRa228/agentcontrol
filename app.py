@@ -2181,6 +2181,13 @@ if __name__ == "__main__":
     MONITOR.start()
     ensure_host_panel()
     ensure_state_dir()
+    # Keep the shared OpenCode serve alive across panel restarts/reboots: bring
+    # it back here (with the current network-mode env) instead of waiting for
+    # the first /api/opencode/open call. Never block panel startup on it.
+    try:
+        opencode_panel.ensure_serve(CFG, STATE_DIR, read_panel_password())
+    except Exception as exc:
+        print(f"startup ensure_serve failed: {exc}", flush=True)
     internal_port = int(CFG.get("internal_port") or 0)
     bind_host = str(CFG.get("bind_host") or "").strip()
     if not bind_host:
