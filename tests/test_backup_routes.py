@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 os.environ.setdefault("STATE_DIR", tempfile.mkdtemp(prefix="agentcontrol-backup-routes-"))
+os.environ.setdefault("AGENTCONTROL_TIMER_DIR", tempfile.mkdtemp(prefix="agentcontrol-timers-"))
 os.environ.setdefault("PANEL_DISABLE_BACKGROUND", "1")
 
 import app  # noqa: E402
@@ -26,11 +27,15 @@ class BackupRouteTests(unittest.TestCase):
         session_token = app.SESSIONS.create(3600, ip="127.0.0.1", ua="test")
         cls.client.set_cookie("agentcontrol_session", session_token)
         cls.original_backup = app.CFG.get("backup")
+        cls.original_panel_config = getattr(app, "CONFIG_FILE", None)
+        # never write the real config file from tests
+        app.CONFIG_FILE = Path(cls.tmp.name) / "config.yaml"
 
     @classmethod
     def tearDownClass(cls):
         app.STORE.token_revoke(cls.token["id"])
         app.CFG["auth_password_file"] = cls.original_password_file
+        app.CONFIG_FILE = cls.original_panel_config
         if cls.original_backup is not None:
             app.CFG["backup"] = cls.original_backup
         else:

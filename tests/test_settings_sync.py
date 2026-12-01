@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 os.environ.setdefault("STATE_DIR", tempfile.mkdtemp(prefix="agentcontrol-sync-routes-"))
+os.environ.setdefault("AGENTCONTROL_TIMER_DIR", tempfile.mkdtemp(prefix="agentcontrol-timers-"))
 os.environ.setdefault("PANEL_DISABLE_BACKGROUND", "1")
 
 import app  # noqa: E402
@@ -25,11 +26,17 @@ class SyncRouteTests(unittest.TestCase):
         cls.client = app.app.test_client()
         cls.original_config_file = app.CFG.get("opencode_config_file")
         cls.original_secrets_file = app.CFG.get("opencode_secrets_file")
-        # isolate on-disk config + secrets in the temp dir
+        cls.original_env_file = app.CFG.get("opencode_env_file")
+        cls.original_panel_config = getattr(app, "CONFIG_FILE", None)
+        # isolate every on-disk write in the temp dir (CI has no /etc/agentcontrol)
         cls.cfg_file = Path(cls.tmp.name) / "opencode.json"
         cls.secrets_file = Path(cls.tmp.name) / "opencode-secrets.json"
+        cls.env_file = Path(cls.tmp.name) / "opencode-providers.env"
+        cls.panel_config = Path(cls.tmp.name) / "config.yaml"
         app.CFG["opencode_config_file"] = str(cls.cfg_file)
         app.CFG["opencode_secrets_file"] = str(cls.secrets_file)
+        app.CFG["opencode_env_file"] = str(cls.env_file)
+        app.CONFIG_FILE = cls.panel_config
 
     @classmethod
     def tearDownClass(cls):
@@ -37,6 +44,8 @@ class SyncRouteTests(unittest.TestCase):
         app.CFG["auth_password_file"] = cls.original_password_file
         app.CFG["opencode_config_file"] = cls.original_config_file
         app.CFG["opencode_secrets_file"] = cls.original_secrets_file
+        app.CFG["opencode_env_file"] = cls.original_env_file
+        app.CONFIG_FILE = cls.original_panel_config
         cls.tmp.cleanup()
 
     def test_sso_helper_parsing(self):

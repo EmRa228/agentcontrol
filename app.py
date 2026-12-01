@@ -1582,7 +1582,11 @@ def list_folders() -> list[dict]:
     except OSError:
         return []
     for entry in entries:
-        if not entry.is_dir() or is_excluded(entry.name) or is_folder_ignored(entry):
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            is_dir = False
+        if not is_dir or is_excluded(entry.name) or is_folder_ignored(entry):
             continue
         name = entry.name
         info = state.get(name, {})
@@ -1624,9 +1628,11 @@ def folder_path(name: str) -> Path | None:
     if "/" in name or name in (".", "..") or is_excluded(name):
         return None
     path = Path(CFG["scan_root"]) / name
-    if path.is_dir():
-        return path
-    return None
+    try:
+        return path if path.is_dir() else None
+    except OSError:
+        # Unreadable scan root (e.g. /root on a fresh CI user) → not a project.
+        return None
 
 
 WORKER_LOG_SESSION_MARKER = "--- agentcontrol worker start "
@@ -2049,7 +2055,11 @@ def _project_total() -> int:
     except OSError:
         return 0
     for entry in entries:
-        if not entry.is_dir() or is_excluded(entry.name) or is_folder_ignored(entry):
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            is_dir = False
+        if not is_dir or is_excluded(entry.name) or is_folder_ignored(entry):
             continue
         total += 1
     return total

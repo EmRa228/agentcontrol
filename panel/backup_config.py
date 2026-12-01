@@ -173,7 +173,7 @@ def time_now(now: float | None = None) -> float:
 
 # -- systemd timer wiring -------------------------------------------------------
 
-SYSTEMD_DIR = Path("/etc/systemd/system/agentcontrol-backup.timer.d")
+SYSTEMD_DIR = Path(os.environ.get("AGENTCONTROL_TIMER_DIR") or "/etc/systemd/system/agentcontrol-backup.timer.d")
 
 
 def apply_schedule(
@@ -216,6 +216,8 @@ def remove_schedule_dropins(*, systemd_dir: Path | None = None) -> None:
 
 def set_timers_enabled(enabled: bool) -> None:
     """Enable/disable the backup timers (config-driven, admin UI)."""
+    if os.environ.get("PANEL_DISABLE_BACKGROUND") == "1":
+        return  # test process — never touch real systemd units
     systemctl = shutil.which("systemctl")
     if not systemctl:
         return

@@ -161,8 +161,11 @@ def api_settings_sync_apply():
     errors: list[str] = []
     secrets = data.get("opencode_secrets")
     if isinstance(secrets, dict) and secrets:
-        opencode_panel.save_secrets(CFG, secrets)
-        applied.append("opencode_secrets")
+        try:
+            opencode_panel.save_secrets(CFG, secrets)
+            applied.append("opencode_secrets")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"opencode_secrets: {exc}")
     opencode_json = data.get("opencode_json")
     if isinstance(opencode_json, dict) and opencode_json:
         path = opencode_panel.global_config_file(CFG)
