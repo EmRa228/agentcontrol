@@ -32,8 +32,9 @@ from xray_client import (
 )
 
 POOL_FILE = Path(os.environ.get("PROXY_POOL_FILE", "/etc/agentcontrol/proxy-pool.yaml"))
+_STATE_DIR = os.environ.get("STATE_DIR", "/var/lib/agentcontrol")
 POOL_STATUS_FILE = Path(
-    os.environ.get("PROXY_POOL_STATUS_FILE", "/var/lib/agentcontrol/proxy-pool-status.json")
+    os.environ.get("PROXY_POOL_STATUS_FILE", str(Path(_STATE_DIR) / "proxy-pool-status.json"))
 )
 MAX_LOG_ENTRIES = 80
 CURSOR_TEST_URL = "https://api2.cursor.sh"
@@ -109,8 +110,12 @@ def _write_status(pool: dict[str, Any] | None = None) -> dict[str, Any]:
         "xray_settings": public_settings(load_client_settings()),
         "recent_logs": (pool.get("logs") or [])[:20],
     }
-    POOL_STATUS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    POOL_STATUS_FILE.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+    try:
+        POOL_STATUS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        POOL_STATUS_FILE.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        # Status is best-effort (read-only test runners, full disk).
+        pass
     return status
 
 

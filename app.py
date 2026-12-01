@@ -1433,6 +1433,7 @@ def collect_system_info() -> dict:
             "idle_hours": round(CFG["idle_release_seconds"] / 3600, 1),
             "project_count": len(folders),
             "running_workers": len(running_workers),
+            "total_workers": len(state),
             "running_worker_names": running_workers,
             "version": load_version().get("version"),
             "host_runtime": host_runtime_status(),
@@ -1554,7 +1555,11 @@ def list_folders() -> list[dict]:
     state = reconcile_state()
     touches = load_recent_touches()
     folders = []
-    for entry in root.iterdir():
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
         if not entry.is_dir() or is_excluded(entry.name) or is_folder_ignored(entry):
             continue
         name = entry.name
@@ -2017,7 +2022,11 @@ def _project_total() -> int:
     if not root.is_dir():
         return 0
     total = 0
-    for entry in root.iterdir():
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
         if not entry.is_dir() or is_excluded(entry.name) or is_folder_ignored(entry):
             continue
         total += 1

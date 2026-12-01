@@ -46,12 +46,13 @@
     }
 
     function bootTheme() {
-      let saved = 'dark';
-      try { saved = localStorage.getItem('agentcontrol_theme') || saved; } catch (_) {}
-      if (saved === 'dark' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      let saved = null;
+      try { saved = localStorage.getItem('agentcontrol_theme'); } catch (_) {}
+      if (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+        // Only follow the OS preference when the user has never chosen a theme.
         saved = 'light';
       }
-      applyTheme(saved);
+      applyTheme(saved || 'dark');
       document.getElementById('theme-select')?.addEventListener('change', (e) => applyTheme(e.target.value));
       document.querySelectorAll('.modal-close-x').forEach((btn) => { btn.innerHTML = ICONS.x; });
       setConnection(true);
@@ -61,6 +62,7 @@
     let setupNeedsApiKey = false;
     let refreshTimer = null;
     let history = [];
+    let lastSystem = null;
     let cpuCores = 1;
     let netPeak = 1024;
     let modalOpen = false;
@@ -230,60 +232,159 @@
 
     function pctClass(p) { return p >= 90 ? 'bad' : p >= 75 ? 'warn' : ''; }
 
-    function drawGrid(ctx, w, h, maxY, percentMode) {
-      ctx.strokeStyle = 'rgba(139,147,167,.15)';
-      ctx.lineWidth = 1;
-      if (percentMode) {
-        [0.5, 1].forEach(frac => {
-          const y = h - 2 - frac * (h - 4);
-          ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(w, y);
-          ctx.stroke();
-        });
-      }
+    function fmtNetRate(v) {
+      if (v >= 1073741824) return (v / 1073741824).toFixed(1) + ' G';
+      if (v >= 1048576) return (v / 1048576).toFixed(1) + ' M';
+      if (v >= 1024) return (v / 1024).toFixed(0) + ' K';
+      return String(Math.round(v));
     }
 
-    function plotLine(ctx, values, w, h, max, color, dashed) {
+    function fmtChartVal(v, percentMode) {
+      return percentMode ? Math.round(v) + '%' : fmtNetRate(v);
+    }
+
+    function niceNetMax(peak) {
+      const steps = [1024, 10240, 102400, 1048576, 10485760, 104857600, 1073741824, 10737418240];
+      for (const s of steps) if (peak <= s) return s;
+      return Math.ceil(peak * 1.2);
+    }
+
+    // Size the backing store to the real CSS box (crisp on HiDPI).
+    // Returns null when the canvas is hidden (e.g. modal closed) and already
+    // has a cached size — keep the last bitmap instead of blanking it.
+    function sizeCanvas(c, fallbackH) {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = c.getBoundingClientRect();
+      let cssW = rect.width, cssH = rect.height;
+      if (cssW < 10) {
+        if (c.dataset.w) return null;
+        cssW = 560; cssH = fallbackH;
+      }
+      c.dataset.w = cssW; c.dataset.h = cssH;
+      const bw = Math.round(cssW * dpr), bh = Math.round(cssH * dpr);
+      if (c.width !== bw || c.height !== bh) { c.width = bw; c.height = bh; }
+      const ctx = c.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { ctx, w: cssW, h: cssH };
+    }
+
+    function drawGrid(ctx, x0, innerW, y0, innerH, max, percentMode, labelEvery = 1) {
+      ctx.strokeStyle = 'rgba(139,147,167,.16)';
+      ctx.lineWidth = 1;
+      ctx.fillStyle = 'rgba(139,147,167,.95)';
+      ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      [0, .25, .5, .75, 1].forEach((frac, i) => {
+        if (i % labelEvery) return;
+        const y = y0 + innerH - frac * innerH;
+        ctx.beginPath();
+        ctx.moveTo(x0, y);
+        ctx.lineTo(x0 + innerW, y);
+        ctx.stroke();
+        ctx.fillText(fmtChartVal(frac * max, percentMode), x0 - 6, y);
+      });
+    }
+
+    function plotLine(ctx, values, x0, innerW, y0, innerH, max, color, dashed) {
       if (!values.length) return;
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
-      if (dashed) ctx.setLineDash([3, 2]); else ctx.setLineDash([]);
+      ctx.lineWidth = 1.6;
+      ctx.lineJoin = 'round';
+      ctx.setLineDash(dashed ? [4, 3] : []);
       ctx.beginPath();
       values.forEach((v, i) => {
-        const x = (i / Math.max(values.length - 1, 1)) * (w - 2) + 1;
-        const y = h - 2 - (Math.min(v, max) / max) * (h - 4);
+        const x = x0 + (i / Math.max(values.length - 1, 1)) * innerW;
+        const y = y0 + innerH - (Math.min(v, max) / max) * innerH;
         i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
       });
       ctx.stroke();
       ctx.setLineDash([]);
     }
 
+    function drawLastValueLabel(ctx, values, x0, innerW, y0, innerH, max, color, percentMode) {
+      if (!values.length) return;
+      const last = values[values.length - 1];
+      const y = y0 + innerH - (Math.min(last, max) / max) * innerH;
+      ctx.fillStyle = color;
+      ctx.font = 'bold 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(fmtChartVal(last, percentMode), x0 + innerW - 2, y - 3);
+    }
+
     function drawSparkline(canvasId, series, opts = {}) {
       const c = document.getElementById(canvasId);
       if (!c) return;
-      const ctx = c.getContext('2d');
-      const w = c.width, h = c.height;
+      const size = sizeCanvas(c, 46);
+      if (!size) return;
+      const { ctx, w, h } = size;
       ctx.clearRect(0, 0, w, h);
+      const padL = 34, padR = 3;
+      const x0 = padL, innerW = w - padL - padR, y0 = 4, innerH = h - 8;
+      if (innerW < 20) return;
       const max = opts.max ?? 100;
-      drawGrid(ctx, w, h, max, opts.percent !== false);
+      drawGrid(ctx, x0, innerW, y0, innerH, max, opts.percent !== false, 2);
       const list = Array.isArray(series[0]) ? series : [series];
       const colors = opts.colors || ['#5b8cff'];
       const dashed = opts.dashed || [];
-      list.forEach((values, idx) => plotLine(ctx, values, w, h, max, colors[idx] || colors[0], dashed[idx]));
+      list.forEach((values, idx) => {
+        if (!values.length) return;
+        plotLine(ctx, values, x0, innerW, y0, innerH, max, colors[idx] || colors[0], dashed[idx]);
+        drawLastValueLabel(ctx, values, x0, innerW, y0, innerH, max, colors[idx] || colors[0], opts.percent !== false);
+      });
     }
 
-    function drawChart(canvasId, series, opts = {}) {
-      const c = document.getElementById(canvasId);
-      if (!c) return;
-      const ctx = c.getContext('2d');
-      const w = c.width, h = c.height;
+    const chartState = {};
+
+    function fmtTimeTick(t) {
+      if (!t || !isFinite(t)) return '';
+      const d = new Date(t * 1000);
+      const now = new Date();
+      const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      if (d.toDateString() === now.toDateString()) return hm;
+      return `${String(d.getDate()).padStart(2, '0')} ${d.toLocaleString('en', { month: 'short' })} ${hm}`;
+    }
+
+    function drawXAxis(ctx, x0, innerW, y0, innerH, ts) {
+      if (!ts || ts.length < 2) return;
+      const n = 4;
+      ctx.fillStyle = 'rgba(139,147,167,.95)';
+      ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      for (let k = 0; k < n; k++) {
+        const i = Math.round(k * (ts.length - 1) / (n - 1));
+        if (!isFinite(ts[i])) continue;
+        const x = x0 + (i / (ts.length - 1)) * innerW;
+        const px = k === 0 ? x0 + 26 : k === n - 1 ? x0 + innerW - 26 : Math.min(Math.max(x, x0 + 26), x0 + innerW - 26);
+        const label = fmtTimeTick(ts[i]);
+        if (label) ctx.fillText(label, px, y0 + innerH + 8);
+      }
+    }
+
+    function drawRightAxis(ctx, x0, innerW, y0, innerH, max, color) {
+      ctx.fillStyle = color;
+      ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      [0, .25, .5, .75, 1].forEach((frac) => {
+        const y = y0 + innerH - frac * innerH;
+        ctx.fillText(Math.round(frac * max) + '%', x0 + innerW + 6, y);
+      });
+    }
+
+    function renderChart(c, state, hoverIdx) {
+      const size = sizeCanvas(c, 200);
+      if (!size) return;
+      const { ctx, w, h } = size;
+      const padL = 46, padR = state.rightAxis ? 54 : 8;
+      const x0 = padL, innerW = w - padL - padR, y0 = 8, innerH = h - 32;
+      if (innerW < 30 || innerH < 20) return;
+      const { max, percent, list, colors, dashed } = state;
       ctx.clearRect(0, 0, w, h);
-      const max = opts.max ?? 100;
-      drawGrid(ctx, w, h, max, opts.percent !== false);
-      const list = Array.isArray(series[0]) ? series : [series];
-      const colors = opts.colors || ['#5b8cff'];
-      const dashed = opts.dashed || [];
+      drawGrid(ctx, x0, innerW, y0, innerH, max, percent);
+      if (state.rightAxis) drawRightAxis(ctx, x0, innerW, y0, innerH, max, state.rightAxis.color);
       list.forEach((values, idx) => {
         if (!values.length) return;
         const color = colors[idx] || colors[0];
@@ -291,22 +392,100 @@
           ctx.fillStyle = color + '22';
           ctx.beginPath();
           values.forEach((v, i) => {
-            const x = (i / Math.max(values.length - 1, 1)) * (w - 4) + 2;
-            const y = h - 4 - (Math.min(v, max) / max) * (h - 8);
+            const x = x0 + (i / Math.max(values.length - 1, 1)) * innerW;
+            const y = y0 + innerH - (Math.min(v, max) / max) * innerH;
             i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
           });
-          ctx.lineTo(w - 2, h - 2);
-          ctx.lineTo(2, h - 2);
+          ctx.lineTo(x0 + innerW, y0 + innerH);
+          ctx.lineTo(x0, y0 + innerH);
           ctx.closePath();
           ctx.fill();
         }
-        plotLine(ctx, values, w, h, max, color, dashed[idx]);
+        plotLine(ctx, values, x0, innerW, y0, innerH, max, color, dashed[idx]);
       });
+      drawXAxis(ctx, x0, innerW, y0, innerH, state.ts);
+      if (hoverIdx >= 0 && state.ts && state.ts.length > 1) {
+        const x = x0 + (hoverIdx / (state.ts.length - 1)) * innerW;
+        ctx.strokeStyle = 'rgba(139,147,167,.55)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y0 + innerH); ctx.stroke();
+        ctx.setLineDash([]);
+        list.forEach((values, idx) => {
+          if (hoverIdx >= values.length) return;
+          const color = colors[idx] || colors[0];
+          const y = y0 + innerH - (Math.min(values[hoverIdx], max) / max) * innerH;
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#0d1016';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        });
+      }
+    }
+
+    function showChartTooltip(c, state, idx, mx, my) {
+      const box = c.closest('.chart-box');
+      const tt = box?.querySelector('.chart-tooltip');
+      if (!tt) return;
+      const rows = state.list.map((values, i) => {
+        if (idx >= values.length) return '';
+        const color = state.colors[i] || state.colors[0];
+        return `<div><i style="background:${color}"></i>${esc(state.names[i] || 'S' + (i + 1))}: <b>${fmtChartVal(values[idx], state.percent)}</b></div>`;
+      }).join('');
+      const time = state.ts?.[idx] ? new Date(state.ts[idx] * 1000).toLocaleString() : '';
+      tt.innerHTML = `<div class="tt-time">${esc(time)}</div>${rows}`;
+      tt.style.display = 'block';
+      const bw = box.clientWidth, bh = box.clientHeight;
+      let left = mx + 14, top = my + 14;
+      if (left + tt.offsetWidth > bw - 6) left = mx - tt.offsetWidth - 14;
+      if (top + tt.offsetHeight > bh - 6) top = my - tt.offsetHeight - 14;
+      tt.style.left = Math.max(4, left) + 'px';
+      tt.style.top = Math.max(4, top) + 'px';
+    }
+
+    function bindChartHover(canvasId, c) {
+      if (c.dataset.chartBound) return;
+      c.dataset.chartBound = '1';
+      c.addEventListener('mousemove', (e) => {
+        const state = chartState[canvasId];
+        if (!state || !state.ts || state.ts.length < 2) return;
+        const rect = c.getBoundingClientRect();
+        const padL = 46, padR = state.rightAxis ? 54 : 8;
+        const innerW = rect.width - padL - padR;
+        if (innerW <= 0) return;
+        const raw = (e.clientX - rect.left - padL) / innerW * (state.ts.length - 1);
+        const idx = Math.max(0, Math.min(state.ts.length - 1, Math.round(raw)));
+        renderChart(c, state, idx);
+        showChartTooltip(c, state, idx, e.clientX - rect.left, e.clientY - rect.top);
+      });
+      c.addEventListener('mouseleave', () => {
+        const state = chartState[canvasId];
+        if (!state) return;
+        renderChart(c, state, -1);
+        const tt = c.closest('.chart-box')?.querySelector('.chart-tooltip');
+        if (tt) tt.style.display = 'none';
+      });
+    }
+
+    function drawChart(canvasId, series, opts = {}) {
+      const c = document.getElementById(canvasId);
+      if (!c) return;
+      const list = Array.isArray(series[0]) ? series : [series];
+      chartState[canvasId] = {
+        list, ts: opts.ts || null, max: opts.max ?? 100, percent: opts.percent !== false,
+        colors: opts.colors || ['#5b8cff'], dashed: opts.dashed || [],
+        names: opts.names || [], rightAxis: opts.rightAxis || null,
+      };
+      bindChartHover(canvasId, c);
+      renderChart(c, chartState[canvasId], -1);
     }
 
     function netMax(values) {
       const peak = values.length ? Math.max(...values) : 0;
-      return Math.max(peak * 1.2, 1024);
+      return niceNetMax(peak);
     }
 
     function renderShareBars(cpuShare, memShare) {
@@ -358,7 +537,31 @@
       });
     }
 
+    function sbUpdate(id, stId, lvl, val, sub) {
+      const card = document.getElementById(id);
+      if (card) card.className = (card.dataset.cls || 'sb-metric') + ' ' + lvl;
+      const st = document.getElementById(stId);
+      if (st) { st.className = 'status ' + lvl; st.innerHTML = statusIcon(lvl); }
+      const txt = document.getElementById(id + '-txt');
+      if (txt) {
+        const label = lvl === 'bad' ? 'Critical' : lvl === 'warn' ? 'Warning' : 'OK';
+        txt.textContent = label;
+        txt.className = 'sb-status' + (lvl === 'ok' ? '' : ' ' + lvl);
+      }
+      const v = document.getElementById(id + '-val');
+      if (v) v.textContent = val;
+      const s = document.getElementById(id + '-sub');
+      if (s) s.textContent = sub;
+    }
+
+    function infoBar(label, pct, text) {
+      const cls = pctClass(pct);
+      const w = Math.min(Math.max(pct, 0), 100);
+      return `<div class="info-bar full"><span class="ib-label">${esc(label)}</span><div class="ib-track"><i class="${cls}" style="width:${w}%"></i><span class="ib-text">${esc(text)}</span></div></div>`;
+    }
+
     function renderSystem(s) {
+      lastSystem = s;
       cpuCores = s.cpu.cores;
       const loadPct = s.cpu.load_percent;
       const cpuLvl = healthLevel(Math.max(s.cpu.percent, loadPct), true);
@@ -367,22 +570,14 @@
       const swapPct = s.memory.swap_percent;
       const swapLvl = swapPct != null ? healthLevel(swapPct, false) : 'ok';
 
-      applyStatus('metric-cpu', 'st-cpu', cpuLvl);
-      applyStatus('metric-ram', 'st-ram', ramLvl);
-      applyStatus('metric-disk', 'st-disk', diskLvl);
-      applyStatus('metric-swap', 'st-swap', swapLvl);
+      sbUpdate('sb-cpu', 'st-cpu', cpuLvl, `${s.cpu.percent}%`, `${s.cpu.cores}c · load ${loadPct}%`);
+      sbUpdate('sb-ram', 'st-ram', ramLvl, `${s.memory.percent}%`, `${s.memory.used_human}/${s.memory.total_human}`);
+      sbUpdate('sb-disk', 'st-disk', diskLvl, `${s.disk_root.percent}%`, `${s.disk_root.used_human}/${s.disk_root.total_human}`);
+      sbUpdate('sb-swap', 'st-swap', swapLvl, swapPct != null ? `${swapPct}%` : '—',
+        swapPct != null ? `${s.memory.swap_used_human || '—'} used` : 'none');
+      sbUpdate('sb-net', 'st-net', 'ok', `↓${s.network.rx_rate_human}`, `↑${s.network.tx_rate_human}`);
 
-      document.getElementById('m-cpu-line').innerHTML =
-        `${s.cpu.percent}% <span class="dim">· ${s.cpu.cores}c · load ${loadPct}%</span>`;
-      document.getElementById('m-ram-line').innerHTML =
-        `${s.memory.percent}% <span class="dim">· ${s.memory.used_human}/${s.memory.total_human}</span>`;
-      document.getElementById('m-disk-line').innerHTML =
-        `${s.disk_root.percent}% <span class="dim">· ${s.disk_root.used_human}/${s.disk_root.total_human}</span>`;
-      document.getElementById('m-swap-line').innerHTML = swapPct != null
-        ? `${swapPct}% <span class="dim">· ${s.memory.swap_used_human || '—'} used</span>`
-        : `<span class="dim">none</span>`;
-      document.getElementById('m-net-line').innerHTML =
-        `↓${s.network.rx_rate_human} <span class="dim">↑${s.network.tx_rate_human}</span>`;
+      document.getElementById('charts-grid')?.classList.remove('loading');
 
       const cpuHist = history.map(p => p.cpu);
       const loadHist = history.map(p => p.load_pct ?? 0);
@@ -390,6 +585,8 @@
       const diskHist = history.map(p => p.disk);
       const swapHist = history.map(p => p.swap ?? 0);
       const netHist = history.map(p => p.net ?? 0);
+      const ioHist = history.map(p => p.io_busy ?? 0);
+      const tsHist = history.map(p => p.ts ?? p.t);
       netPeak = netMax(netHist);
 
       drawSparkline('spark-cpu', [cpuHist.slice(-30), loadHist.slice(-30)], {
@@ -402,11 +599,15 @@
 
       drawChart('chart-cpu', [cpuHist, loadHist], {
         max: 100, percent: true, colors: ['#5b8cff', '#f0a060'], dashed: [false, true],
+        names: ['CPU', 'Load'], rightAxis: { color: '#f0a060' }, ts: tsHist,
       });
-      drawChart('chart-ram', ramHist, { max: 100, percent: true, colors: ['#3dd68c'] });
-      drawChart('chart-disk', diskHist, { max: 100, percent: true, colors: ['#e8c468'] });
-      drawChart('chart-swap', swapHist, { max: 100, percent: true, colors: ['#c678dd'] });
-      drawChart('chart-net', netHist, { max: netPeak, percent: false, colors: ['#9b8cff'] });
+      drawChart('chart-ram', ramHist, { max: 100, percent: true, colors: ['#3dd68c'], names: ['RAM'], ts: tsHist });
+      drawChart('chart-disk', [diskHist, ioHist], {
+        max: 100, percent: true, colors: ['#e8c468', '#f07178'], dashed: [false, true],
+        names: ['Disk', 'IO busy'], ts: tsHist,
+      });
+      drawChart('chart-swap', swapHist, { max: 100, percent: true, colors: ['#c678dd'], names: ['Swap'], ts: tsHist });
+      drawChart('chart-net', netHist, { max: netPeak, percent: false, colors: ['#9b8cff'], names: ['Net'], ts: tsHist });
 
       const cpuPill = document.getElementById('toolbar-cpu-pill');
       if (cpuPill) cpuPill.textContent = `CPU ${s.cpu.percent}% · RAM ${s.memory.percent}%`;
@@ -415,20 +616,25 @@
         ? `${s.docker.running} running / ${s.docker.total} total · v${s.docker.version || '?'}`
         : 'Docker not installed';
 
+      const workerTotal = s.panel.total_workers ?? null;
+      const workerPct = workerTotal ? Math.round(s.panel.running_workers / workerTotal * 100) : null;
+      const mem = s.memory;
+
       document.getElementById('server-detail-grid').innerHTML = `
-        <div class="full"><strong>${s.hostname}</strong> · ${s.ip}</div>
-        <div class="full">${s.os} · kernel ${s.kernel}</div>
-        <div><span>Uptime:</span> ${s.uptime_human}</div>
-        <div><span>Load:</span> ${s.cpu.load_1} / ${s.cpu.load_5} / ${s.cpu.load_15} (${loadPct}% of ${s.cpu.cores} cores)</div>
+        <div class="full"><strong>${esc(s.hostname)}</strong> · ${esc(s.ip)}</div>
+        <div class="full">${esc(s.os)} · kernel ${esc(s.kernel)}</div>
+        <div class="full"><span>Uptime:</span> ${esc(s.uptime_human)}</div>
         <div class="full"><span>Network:</span> ↓ ${s.network.rx_rate_human} · ↑ ${s.network.tx_rate_human}</div>
-        <div class="full"><span>Disk /:</span> ${s.disk_root.used_human} / ${s.disk_root.total_human} (${s.disk_root.free_human} free)</div>
-        ${s.disk_scan_root ? `<div class="full"><span>Disk ${s.panel.scan_root}:</span> ${s.disk_scan_root.used_human} / ${s.disk_scan_root.total_human}</div>` : ''}
-        <div><span>Workers:</span> ${s.panel.running_workers} active</div>
-        <div><span>Swap:</span> ${swapPct != null ? swapPct + '% · ' + (s.memory.swap_used_human || '—') : 'none'}</div>
-        <div><span>Agent CLI:</span> ${s.agent.version || 'not installed'}</div>
-        <div class="full section-title" style="margin-top:8px">Docker · ${dockerSummary}</div>
+        <div class="full"><span>Agent CLI:</span> ${esc(s.agent.version || 'not installed')}</div>
+        ${infoBar('RAM', mem.percent, `${mem.used_human} / ${mem.total_human} · ${mem.percent}%`)}
+        ${swapPct != null ? infoBar('Swap', swapPct, `${mem.swap_used_human || '—'} used · ${swapPct}%`) : ''}
+        ${infoBar('Disk /', s.disk_root.percent, `${s.disk_root.used_human} / ${s.disk_root.total_human} · ${s.disk_root.free_human} free`)}
+        ${s.disk_scan_root ? infoBar('Disk ' + s.panel.scan_root, s.disk_scan_root.percent, `${s.disk_scan_root.used_human} / ${s.disk_scan_root.total_human}`) : ''}
+        ${infoBar('Load', loadPct, `${s.cpu.load_1} / ${s.cpu.load_5} / ${s.cpu.load_15} · ${loadPct}% of ${s.cpu.cores} cores`)}
+        ${workerTotal ? infoBar('Workers', workerPct, `${s.panel.running_workers} active / ${workerTotal}`) : `<div class="full"><span>Workers:</span> ${s.panel.running_workers} active</div>`}
+        <div class="full section-title" style="margin-top:8px">Docker · ${esc(dockerSummary)}</div>
         ${renderDockerGroups(s.docker)}
-        <div class="full" style="color:var(--muted);font-size:.72rem;margin-top:6px">History: ${history.length} samples (~${Math.round(history.length * 2 / 60)} min) · refreshes every 2s</div>`;
+        <div class="full" style="color:var(--muted);font-size:.72rem;margin-top:6px">History: ${history.length} samples · refreshes every 2s</div>`;
     }
 
     function openMetricsModal() {
@@ -436,6 +642,7 @@
       if (range) range.value = chartRange;
       document.getElementById('metrics-modal').classList.remove('hidden');
       document.getElementById('server-details').classList.add('open');
+      requestAnimationFrame(redrawCharts);
     }
     function closeMetricsModal() { document.getElementById('metrics-modal').classList.add('hidden'); }
     function openSettingsModal() {
@@ -443,6 +650,64 @@
       loadSettingsPanel();
     }
     function closeSettingsModal() { document.getElementById('settings-modal').classList.add('hidden'); }
+
+    let featureFlags = { cursor_enabled: true, opencode_enabled: true };
+    let netRouteState = { bridge: false, pool: false };
+
+    function openSessionsModal() {
+      document.getElementById('sessions-modal').classList.remove('hidden');
+      refreshSessionsStatus();
+    }
+    function closeSessionsModal() { document.getElementById('sessions-modal').classList.add('hidden'); }
+    function openCursorModal() {
+      document.getElementById('cursor-modal').classList.remove('hidden');
+      loadSettingsPanel();
+    }
+    function closeCursorModal() { document.getElementById('cursor-modal').classList.add('hidden'); }
+    function openOpencodeModal() {
+      document.getElementById('opencode-modal').classList.remove('hidden');
+      loadSettingsPanel();
+    }
+    function closeOpencodeModal() { document.getElementById('opencode-modal').classList.add('hidden'); }
+
+    async function setFeatureFlag(key, value) {
+      try {
+        const res = await apiFetch('/api/settings/flags', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ [key]: value }),
+        });
+        if (!res.ok) throw new Error('save failed');
+        featureFlags[key] = !!value;
+        toast((key === 'cursor_enabled' ? 'Cursor' : 'OpenCode') + (value ? ' enabled' : ' disabled — related buttons hidden'), 'success');
+        refreshAll();
+      } catch (_) {
+        toast('Could not save the setting', 'error');
+        loadSettingsPanel();
+      }
+    }
+    function toggleCursorEnabled(el) { return setFeatureFlag('cursor_enabled', !!el.checked); }
+    function toggleOpencodeEnabled(el) { return setFeatureFlag('opencode_enabled', !!el.checked); }
+
+    function renderNetRouteSeg() {
+      const seg = document.getElementById('net-route-seg');
+      if (!seg) return;
+      const active = netRouteState.bridge ? 'bridge' : (netRouteState.pool ? 'pool' : 'direct');
+      seg.querySelectorAll('button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.route === active);
+      });
+      const labels = {
+        direct: 'Direct — workers connect to Cursor/edge without a proxy.',
+        bridge: 'Edge bridge — workers stream through the configured TLS bridge.',
+        pool: 'Proxy pool — workers use the local xray proxy pool.',
+      };
+      const status = document.getElementById('net-route-status');
+      if (status) {
+        status.textContent = labels[active];
+        status.className = 'api-key-hint' + (active === 'direct' ? '' : ' ok');
+      }
+    }
+
     function openProxyModal() {
       document.getElementById('proxy-modal').classList.remove('hidden');
       refreshPoolStatus();
@@ -485,6 +750,8 @@
       document.getElementById('pool-status-text').textContent = sel
         ? `Active: ${sel.name || sel.proxy_id || '—'} · ${sel.reason || ''}`
         : (data.recent_logs && data.recent_logs[0] ? data.recent_logs[0].message : '—');
+      netRouteState.pool = !!enabled;
+      renderNetRouteSeg();
     }
 
     async function refreshPoolStatus(live) {
@@ -565,9 +832,18 @@
       await refreshPoolStatus(true);
     }
 
+    function toggleMoreMenu() {
+      document.getElementById('more-menu')?.classList.toggle('hidden');
+    }
+
     function toggleServerDetails() {
       const el = document.getElementById('server-details');
       el.classList.toggle('open');
+      if (el.classList.contains('open')) requestAnimationFrame(redrawCharts);
+    }
+
+    function redrawCharts() {
+      if (lastSystem) renderSystem(lastSystem);
     }
 
     function esc(s) {
@@ -581,14 +857,16 @@
 
     function renderProjectActions(folder) {
       const parts = [];
-      if (folder.running && folder.agent_url) {
+      if (folder.running && folder.agent_url && featureFlags.cursor_enabled) {
         const encUrl = encodeURIComponent(folder.agent_url);
         parts.push(`<button type="button" class="btn btn-primary btn-sm" data-action="openCursorUrl" data-url="${esc(folder.agent_url)}">Cursor</button>`);
       }
       const dis = busy ? ' disabled' : '';
       parts.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="details">Details</button>`);
       parts.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="logs">Logs</button>`);
-      parts.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="opencode"${dis}>OpenCode</button>`);
+      if (featureFlags.opencode_enabled) {
+        parts.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="opencode"${dis}>OpenCode</button>`);
+      }
       parts.push(`<button type="button" class="btn btn-primary btn-sm" data-action="start"${dis}>Start</button>`);
       parts.push(`<button type="button" class="btn btn-danger btn-sm" data-action="stop"${dis}>Stop</button>`);
       parts.push(`<button type="button" class="btn btn-sm restart" data-action="restart"${dis}>Restart</button>`);
@@ -756,7 +1034,14 @@
       });
       filter?.addEventListener('change', () => { projectFilter = filter.value; lastFoldersJson = ''; refreshAll(); });
       sort?.addEventListener('change', () => { projectSort = sort.value; lastFoldersJson = ''; refreshAll(); });
-      document.getElementById('chart-range')?.addEventListener('change', (e) => { chartRange = e.target.value; refreshAll(); });
+      document.getElementById('chart-range')?.addEventListener('change', (e) => {
+        chartRange = e.target.value;
+        document.getElementById('charts-grid')?.classList.add('loading');
+        refreshAll();
+      });
+      document.getElementById('audit-search')?.addEventListener('input', () => renderAudit());
+      document.getElementById('audit-filter')?.addEventListener('change', () => renderAudit());
+      document.getElementById('notify-severity-slider')?.addEventListener('input', renderSeverityHint);
     }
 
     let pendingAgentUrl = null;
@@ -858,6 +1143,12 @@
           apiFetch('/api/models'),
         ]);
         const settings = await settingsRes.json();
+        featureFlags.cursor_enabled = settings.cursor_enabled !== false;
+        featureFlags.opencode_enabled = settings.opencode_enabled !== false;
+        const cursorToggle = document.getElementById('cursor-enabled-toggle');
+        if (cursorToggle) cursorToggle.checked = featureFlags.cursor_enabled;
+        const ocToggle = document.getElementById('opencode-enabled-toggle');
+        if (ocToggle) ocToggle.checked = featureFlags.opencode_enabled;
         const select = document.getElementById('settings-model');
         const models = (await modelsRes.json()).models || [];
         const current = select.value;
@@ -876,6 +1167,8 @@
           statusEl.className = 'api-key-hint' + (settings.api_key_set ? ' ok' : '');
         }
         const bridge = settings.cursor_bridge || {};
+        netRouteState.bridge = !!bridge.enabled;
+        renderNetRouteSeg();
         document.getElementById('bridge-enabled').checked = !!bridge.enabled;
         document.getElementById('bridge-edge-ip').value = bridge.edge_ip || '';
         document.getElementById('bridge-port').value = bridge.port || 33443;
@@ -1631,14 +1924,19 @@
         if (el) el.textContent = `${data.count || 0} active session(s) · ${data.ttl_days || 0} day(s)`;
         const listEl = document.getElementById('sessions-list');
         if (listEl) {
-          const rows = (data.sessions || []).map((s) => `
+          const rows = (data.sessions || []).map((s) => {
+            const ua = s.ua || 'unknown client';
+            const browser = ua.length > 90 ? ua.slice(0, 90) + '…' : ua;
+            return `
             <div class="session-row">
               <div>
-                <div>${s.current ? '<strong>This device</strong>' : esc((s.ip || 'unknown') + ' · ' + (s.ua || 'unknown client').slice(0, 60))}</div>
-                <div class="meta">last seen ${new Date(s.last_seen * 1000).toLocaleString()} · expires ${new Date(s.expires_at * 1000).toLocaleDateString()}</div>
+                <div>${s.current ? '<strong>This device</strong>' : esc(ua)}</div>
+                <div class="meta">IP ${esc(s.ip || 'unknown')} · last seen ${relTime(s.last_seen)} (${new Date(s.last_seen * 1000).toLocaleString()}) · expires ${new Date(s.expires_at * 1000).toLocaleDateString()}</div>
+                ${s.current ? '' : `<div class="meta">${esc(browser)}</div>`}
               </div>
               ${s.current ? '' : `<button class="btn btn-ghost btn-sm" type="button" data-action="revokeSession" data-arg="${esc(s.id)}">Revoke</button>`}
-            </div>`).join('');
+            </div>`;
+          }).join('');
           listEl.innerHTML = rows || '<div class="empty-state">No active sessions.</div>';
         }
       } catch (_) {}
@@ -1690,6 +1988,44 @@
       set('notify-ntfy-topic', ch.ntfy?.topic);
       document.getElementById('notify-msg').textContent = '';
       document.getElementById('notifications-modal').classList.remove('hidden');
+      renderNotifyHistory();
+    }
+
+    const SEVERITY_HINTS = [
+      { v: 'info', label: 'Info & up', example: 'Everything is sent — including informational notices like a finished backup or a worker recovery.' },
+      { v: 'warning', label: 'Warning & up', example: 'Recommended. Sends warnings (disk above threshold, high CPU) and critical errors, but skips routine info.' },
+      { v: 'critical', label: 'Critical only', example: 'Only serious failures — worker crashes, certificate expiry, disk nearly full.' },
+    ];
+    function renderSeverityHint() {
+      const slider = document.getElementById('notify-severity-slider');
+      if (!slider) return;
+      const val = Number(slider.value);
+      document.getElementById('notify-severity').value = SEVERITY_HINTS[val].v;
+      const hint = document.getElementById('notify-severity-hint');
+      if (hint) hint.textContent = SEVERITY_HINTS[val].example;
+      const labels = document.querySelectorAll('#notify-severity-labels span');
+      labels.forEach((l, i) => l.classList.toggle('active', i === val));
+    }
+
+    async function renderNotifyHistory() {
+      const el = document.getElementById('notify-history');
+      if (!el) return;
+      el.textContent = 'Loading…';
+      try {
+        const res = await apiFetch('/api/notifications/history?days=30');
+        const data = await res.json();
+        const events = data.events || [];
+        el.innerHTML = events.length ? events.slice(0, 80).map((e) => {
+          const cls = e.ok ? 'ok' : (e.status === 'sent' ? 'ok' : '');
+          return `<div class="notify-hist-row ${cls}">
+            <span class="muted" title="${new Date(e.ts * 1000).toLocaleString()}">${relTime(e.ts)}</span>
+            <span><strong>${esc(e.channel === '-' ? 'Suppressed' : e.channel)}</strong> <span class="muted">· ${esc(e.event)}</span> ${esc(e.title || '')}</span>
+            <span class="muted">${esc(e.ok ? 'sent' : e.status || 'failed')}</span>
+          </div>`;
+        }).join('') : '<div class="empty-state">Nothing sent or attempted in the last 30 days.</div>';
+      } catch (e) {
+        el.textContent = 'Could not load history';
+      }
     }
 
     function closeNotificationsModal() { document.getElementById('notifications-modal').classList.add('hidden'); }
@@ -1748,24 +2084,48 @@
     }
 
     // ---- audit -------------------------------------------------------
+    function relTime(ts) {
+      const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+      if (s < 60) return 'just now';
+      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+      if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+      if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
+      return `${Math.floor(s / 86400 / 30)}mo ago`;
+    }
+
+    let auditEvents = [];
     async function openAuditModal() {
       document.getElementById('audit-modal').classList.remove('hidden');
       await refreshAudit();
     }
     function closeAuditModal() { document.getElementById('audit-modal').classList.add('hidden'); }
+    function renderAudit() {
+      const el = document.getElementById('audit-list');
+      const q = (document.getElementById('audit-search')?.value || '').toLowerCase();
+      const act = document.getElementById('audit-filter')?.value || 'all';
+      const rows = auditEvents
+        .filter((e) => (act === 'all' || e.action.startsWith(act)) &&
+          (!q || JSON.stringify([e.action, e.actor, e.role, e.ip, e.ua, e.target]).toLowerCase().includes(q)))
+        .map((e) => {
+          const t = new Date(e.ts * 1000);
+          const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+          return `
+          <div class="audit-row">
+            <span class="muted" title="${t.toLocaleString()}">${relTime(e.ts)}<br><small>${String(t.getDate()).padStart(2, '0')} ${t.toLocaleString('en', { month: 'short' })} ${hm}</small></span>
+            <span>${esc(e.actor)} <span class="muted">(${esc(e.role)})</span><br><small class="muted">${esc(e.ua || '—')}</small></span>
+            <span><strong>${esc(e.action)}</strong> ${e.target ? '· ' + esc(e.target) : ''} <span class="muted">· ${esc(e.ip || '—')}</span></span>
+          </div>`;
+        }).join('');
+      el.innerHTML = rows || '<div class="empty-state">No matching audit events.</div>';
+    }
     async function refreshAudit() {
       const el = document.getElementById('audit-list');
       el.textContent = 'Loading…';
       try {
-        const res = await apiFetch('/api/audit?limit=200');
+        const res = await apiFetch('/api/audit?limit=300');
         const data = await res.json();
-        const rows = (data.events || []).map((e) => `
-          <div class="audit-row">
-            <span class="muted">${new Date(e.ts * 1000).toLocaleString()}</span>
-            <span>${esc(e.actor)} <span class="muted">(${esc(e.role)})</span></span>
-            <span><strong>${esc(e.action)}</strong> ${e.target ? '· ' + esc(e.target) : ''} <span class="muted">${esc(e.ip || '')}</span></span>
-          </div>`).join('');
-        el.innerHTML = rows || '<div class="empty-state">No audit events yet.</div>';
+        auditEvents = data.events || [];
+        renderAudit();
       } catch (e) {
         el.innerHTML = `<div class="error-state">${esc(e.message || 'Could not load audit')}</div>`;
       }
@@ -1783,13 +2143,22 @@
       try {
         const res = await apiFetch('/api/tokens');
         const data = await res.json();
-        const rows = (data.tokens || []).map((t) => `
+        const tokens = data.tokens || [];
+        const active = tokens.filter((t) => !t.revoked_at)
+          .sort((a, b) => (b.last_used_at || 0) - (a.last_used_at || 0));
+        const revoked = tokens.filter((t) => t.revoked_at);
+        const row = (t) => {
+          const used = t.last_used_at ? relTime(t.last_used_at) : 'never used';
+          return `
           <div class="audit-row">
-            <span class="muted">${new Date(t.created_at * 1000).toLocaleDateString()}</span>
-            <span>${esc(t.name)} <span class="muted">${esc(t.role)}</span></span>
+            <span class="muted" title="Created">${new Date(t.created_at * 1000).toLocaleDateString()}</span>
+            <span>${esc(t.name)} <span class="muted">(${esc(t.role)})</span><br><small class="muted">Last used: ${used}</small></span>
             <span>${t.revoked_at ? '<span class="badge bad">revoked</span>' : `<button class="btn btn-ghost btn-sm" type="button" data-action="revokeToken" data-arg="${esc(t.id)}">Revoke</button>`}</span>
-          </div>`).join('');
-        el.innerHTML = rows || '<div class="empty-state">No API tokens.</div>';
+          </div>`;
+        };
+        el.innerHTML =
+          (active.map(row).join('') || '<div class="empty-state">No active tokens.</div>') +
+          (revoked.length ? `<div class="section-title" style="margin:10px 0 2px">Revoked · ${revoked.length}</div>` + revoked.map(row).join('') : '');
       } catch (e) {
         el.innerHTML = `<div class="error-state">${esc(e.message || 'Could not load tokens')}</div>`;
       }
@@ -1969,7 +2338,15 @@
       openLogsModal: () => refreshLogs(),
       openMetricsModal,
       openNotificationsModal,
+      openOpencodeModal,
+      closeOpencodeModal,
       openProxyModal,
+      openSessionsModal,
+      closeSessionsModal,
+      openCursorModal,
+      closeCursorModal,
+      toggleCursorEnabled,
+      toggleOpencodeEnabled,
       openSettingsModal,
       openTerminal,
       openTokensModal,
@@ -1998,11 +2375,18 @@
       testBridgeConnection,
       testNotifyChannel,
       testPoolProxies,
+      toggleMoreMenu,
       toggleServerDetails,
       unhideProject,
       updateAgent,
       updateOpencode,
     };
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#more-menu-wrap')) {
+        document.getElementById('more-menu')?.classList.add('hidden');
+      }
+    });
 
     document.addEventListener('click', (e) => {
       const el = e.target.closest('[data-action]');
@@ -2012,6 +2396,7 @@
       const fn = ACTIONS[action];
       if (!fn) return;
       e.preventDefault();
+      if (action !== 'toggleMoreMenu') document.getElementById('more-menu')?.classList.add('hidden');
       if (action === 'openCursorUrl') {
         fn(el);
         return;

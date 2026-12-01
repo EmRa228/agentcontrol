@@ -1,5 +1,7 @@
 """Route group: ops."""
 
+import time
+
 from flask import Blueprint
 
 from . import _live
@@ -99,6 +101,13 @@ def api_notifications_save():
     NOTIFIER.reload()
     audit_log.record(STORE, "notifications.updated", detail=config.to_dict(redact=True))
     return jsonify({"ok": True, "config": config.to_dict(redact=True)})
+
+
+@bp.get("/api/notifications/history")
+def api_notifications_history():
+    days = min(30, max(1, int(request.args.get("days", 30))))
+    rows = STORE.notify_log_list(time.time() - days * 86400)
+    return jsonify({"events": rows, "days": days})
 
 
 @bp.post("/api/notifications/test")

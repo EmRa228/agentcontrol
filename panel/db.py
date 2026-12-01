@@ -74,7 +74,8 @@ class Store:
                     disk REAL,
                     swap REAL,
                     net REAL,
-                    docker_running INTEGER
+                    docker_running INTEGER,
+                    io_busy REAL
                 );
                 CREATE TABLE IF NOT EXISTS incidents (
                     key TEXT PRIMARY KEY,
@@ -91,9 +92,23 @@ class Store:
                     ts REAL PRIMARY KEY,
                     payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS notify_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    event TEXT NOT NULL DEFAULT '',
+                    severity TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    channel TEXT NOT NULL DEFAULT '',
+                    ok INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_notify_log_ts ON notify_log(ts);
                 """
             )
             con.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
+            cols = {row[1] for row in con.execute("PRAGMA table_info(metrics)")}
+            if "io_busy" not in cols:
+                con.execute("ALTER TABLE metrics ADD COLUMN io_busy REAL")
             con.commit()
         try:
             self.path.chmod(0o600)
@@ -223,11 +238,12 @@ class Store:
     def metrics_add(self, sample: dict[str, Any]) -> None:
         with self._lock, closing(self._connect()) as con:
             con.execute(
-                """INSERT OR REPLACE INTO metrics (ts, cpu, load_pct, ram, disk, swap, net, docker_running)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT OR REPLACE INTO metrics (ts, cpu, load_pct, ram, disk, swap, net, docker_running, io_busy)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     sample["t"], sample.get("cpu"), sample.get("load_pct"), sample.get("ram"),
                     sample.get("disk"), sample.get("swap"), sample.get("net"), sample.get("docker_running"),
+                    sample.get("io_busy"),
                 ),
             )
             con.commit()
@@ -245,6 +261,27 @@ class Store:
         with self._lock, closing(self._connect()) as con:
             con.execute("DELETE FROM metrics WHERE ts < ?", (cutoff,))
             con.commit()
+
+    # -- notify history ---------------------------------------------------
+    def notify_log_add(self, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        with self._lock, closing(self._connect()) as con:
+            con.executemany(
+                """INSERT INTO notify_log (ts, event, severity, title, channel, ok, status)
+                   VALUES (:ts, :event, :severity, :title, :channel, :ok, :status)""",
+                rows,
+            )
+            con.execute("DELETE FROM notify_log WHERE ts < ?", (time.time() - 31 * 86400,))
+            con.commit()
+
+    def notify_log_list(self, since: float, limit: int = 500) -> list[dict]:
+        with self._lock, closing(self._connect()) as con:
+            rows = con.execute(
+                "SELECT * FROM notify_log WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
+                (since, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # -- incidents -------------------------------------------------------
     def incident_get(self, key: str) -> dict | None:

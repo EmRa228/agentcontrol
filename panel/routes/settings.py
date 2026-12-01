@@ -27,11 +27,30 @@ def api_settings():
             "scan_root": CFG["scan_root"],
             "port": CFG["port"],
             "api_key_set": bool(read_api_key()),
+            "cursor_enabled": CFG.get("cursor_enabled", True) not in {False, "false", "0", 0, "False"},
+            "opencode_enabled": CFG.get("opencode_enabled", True) not in {False, "false", "0", 0, "False"},
             "cursor_bridge": public_bridge_settings(),
             "totp": panel_totp.public_totp_status(socket.gethostname()),
             "opencode": opencode_panel.opencode_status(CFG, STATE_DIR, read_panel_password()),
         }
     )
+
+
+@bp.post("/api/settings/flags")
+def api_settings_flags():
+    data = request.get_json(silent=True) or {}
+    patch = {}
+    for key in ("cursor_enabled", "opencode_enabled"):
+        if key in data:
+            patch[key] = bool(data[key])
+    if not patch:
+        return jsonify({"error": "no flags"}), 400
+    save_config_patch(patch)
+    try:
+        audit_log.record(STORE, "settings.flags", detail=patch)
+    except Exception:
+        pass
+    return jsonify({"ok": True, **patch})
 
 
 @bp.get("/api/settings/bridge")

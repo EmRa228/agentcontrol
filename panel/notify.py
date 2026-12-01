@@ -61,6 +61,17 @@ class Notifier:
         config = self.config()
         incident_key = key or f"{event}:{title}"
         now = time.time()
+
+        def _log(rows: list[dict[str, Any]]) -> None:
+            if self.store is None:
+                return
+            self.store.notify_log_add([
+                {"ts": now, "event": event, "severity": severity, "title": title,
+                 "channel": r.get("channel", "-"), "ok": 1 if r.get("ok") else 0,
+                 "status": r.get("status", "sent" if r.get("ok") else "failed")}
+                for r in rows
+            ])
+
         if self.store is not None:
             current = self.store.incident_get(incident_key)
             self.store.incident_upsert(
@@ -77,15 +88,20 @@ class Notifier:
                 and current.get("last_notified_ts")
                 and now - float(current["last_notified_ts"]) < config.throttle_seconds
             ):
+                _log([{"channel": "-", "ok": False, "status": "throttled"}])
                 return {"sent": False, "reason": "throttled", "incidents": [incident_key]}
         if not force:
             if not config.enabled:
+                _log([{"channel": "-", "ok": False, "status": "disabled"}])
                 return {"sent": False, "reason": "disabled"}
             if not config.event_enabled(event):
+                _log([{"channel": "-", "ok": False, "status": "event_disabled"}])
                 return {"sent": False, "reason": "event_disabled"}
             if not config.severity_allowed(severity):
+                _log([{"channel": "-", "ok": False, "status": "below_threshold"}])
                 return {"sent": False, "reason": "below_threshold"}
         results = self._send_all(event, severity, title, message, detail or {}, force=force)
+        _log(results)
         if any(result.get("ok") for result in results) and self.store is not None:
             self.store.incident_mark_notified(incident_key)
         return {"sent": any(r.get("ok") for r in results), "results": results, "incidents": [incident_key]}
@@ -113,8 +129,16 @@ class Notifier:
         channel = config.channel(name)
         if not channel.enabled:
             return {"ok": False, "error": "channel is disabled"}
-        return self._send_channel(name, channel.options, "info", "AgentControl test",
-                                  f"Test notification from {HOSTNAME}.", {"test": True})
+        result = self._send_channel(name, channel.options, "info", "AgentControl test",
+                                    f"Test notification from {HOSTNAME}.", {"test": True})
+        if self.store is not None:
+            self.store.notify_log_add([{
+                "ts": time.time(), "event": "test", "severity": "info",
+                "title": "Test notification", "channel": name,
+                "ok": 1 if result.get("ok") else 0,
+                "status": "sent" if result.get("ok") else str(result.get("error", "failed"))[:120],
+            }])
+        return result
 
     # -- channels --------------------------------------------------------
     def _send_all(self, event, severity, title, message, detail, *, force: bool) -> list[dict]:
@@ -126,14 +150,17 @@ class Notifier:
             if not force and name == "email" and not channel.get("to"):
                 continue
             results.append(
-                self._send_channel(
-                    name,
-                    channel.options,
-                    severity,
-                    title,
-                    message,
-                    {"event": event, "host": HOSTNAME, **detail},
-                )
+                {
+                    **self._send_channel(
+                        name,
+                        channel.options,
+                        severity,
+                        title,
+                        message,
+                        {"event": event, "host": HOSTNAME, **detail},
+                    ),
+                    "channel": name,
+                }
             )
         return results
 

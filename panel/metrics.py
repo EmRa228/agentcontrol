@@ -57,6 +57,7 @@ class Sampler:
         self.interval = max(5, int(interval))
         self._last = (0, 0, 0.0)
         self._cpu_cache = (0.0, 0.0)
+        self._io = (0, 0.0)
 
     def sample(self) -> dict[str, Any]:
         total1, idle1 = _read_cpu()
@@ -99,7 +100,30 @@ class Sampler:
             "cores": cores,
             "rx_bytes": rx,
             "tx_bytes": tx,
+            "io_busy": self._io_busy(),
         }
+
+    def _io_busy(self) -> float:
+        """Aggregate disk busy % from /proc/diskstats field 13 (io milliseconds)."""
+        try:
+            io_ms = 0
+            with open("/proc/diskstats", encoding="utf-8") as handle:
+                for line in handle:
+                    parts = line.split()
+                    if len(parts) < 13:
+                        continue
+                    if parts[2].startswith(("loop", "ram", "dm-")):
+                        continue
+                    io_ms += int(parts[12])
+        except (OSError, ValueError, IndexError):
+            return 0.0
+        busy = 0.0
+        if self._io[1] > 0:
+            dt = time.time() - self._io[1]
+            if dt > 0:
+                busy = round(min(100.0, (io_ms - self._io[0]) / (dt * 1000) * 100), 1)
+        self._io = (io_ms, time.time())
+        return max(0.0, busy)
 
 
 def record_sample(store, sampler: Sampler) -> dict[str, Any]:
