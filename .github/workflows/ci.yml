@@ -41,7 +41,12 @@ jobs:
       - name: Report test failures as annotations
         if: failure()
         run: |
-          tail -n 80 /tmp/unittest.log 2>/dev/null | while IFS= read -r line; do
+          {
+            grep -E "^(FAIL|ERROR):|^Ran |^FAILED|^OK$" /tmp/unittest.log 2>/dev/null | head -40
+            echo "---- traceback ----"
+            grep -A40 "Exception on /api" /tmp/unittest.log 2>/dev/null | tail -45
+            grep -B2 -A25 "Traceback" /tmp/unittest.log 2>/dev/null | tail -60
+          } | awk '!seen[$0]++' | while IFS= read -r line; do
             echo "::error::${line}"
           done
 
