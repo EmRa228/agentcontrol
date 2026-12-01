@@ -43,9 +43,8 @@ jobs:
         run: |
           {
             grep -E "^(FAIL|ERROR):|^Ran |^FAILED|^OK$" /tmp/unittest.log 2>/dev/null | head -40
-            echo "---- traceback ----"
-            grep -A40 "Exception on /api" /tmp/unittest.log 2>/dev/null | tail -45
-            grep -B2 -A25 "Traceback" /tmp/unittest.log 2>/dev/null | tail -60
+            echo "---- app exceptions ----"
+            awk '/ERROR in app:/{n++; print "===== exception #" n " ====="} n>0' /tmp/unittest.log 2>/dev/null | grep -vE "^\.+$" | head -120
           } | awk '!seen[$0]++' | while IFS= read -r line; do
             echo "::error::${line}"
           done
