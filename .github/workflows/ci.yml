@@ -32,10 +32,18 @@ jobs:
       - name: Version files
         run: python scripts/sync-versions.py --check
       - name: Unit tests
-        run: python -m unittest discover -s tests
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests 2>&1 | tee /tmp/unittest.log
         env:
           STATE_DIR: /tmp/agentcontrol-test
           PANEL_DISABLE_BACKGROUND: "1"
+      - name: Report test failures as annotations
+        if: failure()
+        run: |
+          tail -n 80 /tmp/unittest.log 2>/dev/null | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
 
   fleet:
     runs-on: ubuntu-latest

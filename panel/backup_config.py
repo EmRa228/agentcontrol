@@ -250,10 +250,13 @@ def timer_state() -> dict[str, Any]:
 
 def container_env(container: str, name: str) -> str:
     """Read one env var from a docker container config (empty string if unset)."""
-    result = subprocess.run(
-        ["docker", "inspect", container, "--format", "{{range .Config.Env}}{{println .}}{{end}}"],
-        capture_output=True, text=True, timeout=10,
-    )
+    try:
+        result = subprocess.run(
+            ["docker", "inspect", container, "--format", "{{range .Config.Env}}{{println .}}{{end}}"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
     if result.returncode != 0:
         return ""
     for line in result.stdout.splitlines():
@@ -263,10 +266,13 @@ def container_env(container: str, name: str) -> str:
 
 
 def container_image(container: str) -> str:
-    result = subprocess.run(
-        ["docker", "inspect", container, "--format", "{{.Config.Image}}"],
-        capture_output=True, text=True, timeout=10,
-    )
+    try:
+        result = subprocess.run(
+            ["docker", "inspect", container, "--format", "{{.Config.Image}}"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
     return (result.stdout or "").strip().lower() if result.returncode == 0 else ""
 
 
@@ -278,10 +284,13 @@ def discover_databases(backup_cfg: dict[str, Any]) -> list[dict[str, str]]:
     substrings = [str(s).lower() for s in (dbs_cfg.get("image_substrings") or DEFAULT_BACKUP["databases"]["image_substrings"])]
     containers = explicit
     if not containers and dbs_cfg.get("auto_discover", True):
-        result = subprocess.run(
-            ["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=15,
-        )
-        containers = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        try:
+            result = subprocess.run(
+                ["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=15,
+            )
+            containers = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        except (OSError, subprocess.SubprocessError):
+            containers = []
     found: list[dict[str, str]] = []
     for name in containers:
         if name in skip or not _CONTAINER_RE.match(name):

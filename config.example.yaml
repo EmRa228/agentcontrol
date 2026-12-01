@@ -1,72 +1,31 @@
-# Copy to /etc/agentcontrol/config.yaml (or ./config.yaml for local dev)
-
-# Public port used in browser/Fleet URLs (Caddy listens here when configured).
 port: 30228
-
-# --- Bundled Caddy (default) --------------------------------------------------
-# install.sh and panel-update.sh always set this up. The public `port` is served
-# by scripts/tls_front.py (HTTP -> HTTPS redirect, TLS pass-through) and Caddy
-# terminates TLS on 127.0.0.1:https_internal_port, proxying to Flask on
-# 127.0.0.1:internal_port. Caddy never binds 80/443 for the site itself.
 internal_port: 30328
 https_internal_port: 30443
 bind_host: 127.0.0.1
-# Optional fixed certificate name. When empty, Caddy uses On-Demand TLS for any
-# hostname whose DNS points at this server (it needs inbound 80 for ACME).
-# public_hostname: panel.example.com
-# tls_cert_file: ""          # optional: reuse an existing certificate
-# tls_key_file: ""
-# acme_email: ""             # optional: Let's Encrypt account email
-session_days: 30             # browser session lifetime after password + 2FA
-
+session_days: 30
 scan_root: /root
-idle_release_seconds: 43200  # 12 hours
-
+idle_release_seconds: 43200
 api_key_file: /etc/agentcontrol/api-key
-
 auth_password_file: /etc/agentcontrol/auth-password
-
-# Skip hidden dirs (names starting with any of these prefixes)
 exclude_prefixes:
-  - "."
-
-# Skip these directory names exactly
+- .
 exclude_dirs:
-  - incident-2026-06-27-1224
-  - incident-cleanup-2026-06-27-1323
-  - incident-final-2026-06-27-1317
-  - suspect-
-
-# Where PID/state files are stored
+- incident-2026-06-27-1224
+- incident-cleanup-2026-06-27-1323
+- incident-final-2026-06-27-1317
+- suspect-
 state_dir: /var/lib/agentcontrol
-
-# Default model appended to Cursor redirect URL (e.g. composer-2.5, not composer-2.5-fast)
-default_model: ""
-
-# Optional: auto-set git origin when a project folder has no remote (Cursor repo label).
-# Per-project override: <folder>/.agentcontrol-git-remote (one URL per line)
-# git_remote_template: "git@git.favin.ir:emra/{name}.git"
-# git_remote_overrides:
-#   aksbaz: git@git.favin.ir:emra/aksbaz.git
-
-# Path to agent CLI (empty = search PATH)
-agent_bin: ""
-
-# Shared OpenCode serve (loopback) — UI via panel path /oc/ after sign-in
-opencode_bin: ""
+default_model: ''
+agent_bin: ''
+opencode_bin: ''
 opencode_port: 4096
 opencode_hostname: 127.0.0.1
 opencode_secrets_file: /etc/agentcontrol/opencode-secrets.json
 opencode_env_file: /etc/agentcontrol/opencode-providers.env
 opencode_serve_password_file: /etc/agentcontrol/opencode-serve-password
-
-# Fleet OpenCode button on TOTP-protected panels: one-time launch-token SSO
-# (single-use, short TTL, minted only through authenticated Fleet calls).
 opencode_sso_with_totp: true
-
-# --- Security, monitoring and alerts -----------------------------------------
-max_login_attempts: 10      # per client before a temporary lockout
-lockout_seconds: 300        # 5 minutes
+max_login_attempts: 10
+lockout_seconds: 300
 monitor_interval_seconds: 60
 metrics_interval_seconds: 15
 metrics_retention_hours: 168
@@ -75,43 +34,50 @@ disk_warn_percent: 85
 disk_crit_percent: 95
 cert_warn_days: 21
 cert_crit_days: 7
-status_page_enabled: true   # public read-only /status and /api/public/status
-metrics_public: false       # /metrics requires a token/loopback unless true
-terminal_enabled: true      # admin-only browser terminal at /api/terminal/ws
+status_page_enabled: true
+metrics_public: false
+terminal_enabled: true
 terminal_shell: /bin/bash
 terminal_max_seconds: 3600
 notifications_file: /etc/agentcontrol/notifications.yaml
-
-# Cursor edge bridge: use /etc/agentcontrol/.env (see .env.example), not this file, for IPs.
-
-# --- Backup (restic + DB dumps; enabled by default once a repo is set) --------
-# Schedule uses systemd OnCalendar format in the server's local timezone.
-# Secrets (RESTIC_PASSWORD / AWS keys) live in backup.restic.env_file (0600).
-# backup:
-#   enabled: true
-#   schedule: "*-*-* 02:15:00"          # nightly run
-#   maintain_schedule: "Sun *-*-* 04:30:00"  # weekly forget+prune
-#   timezone: ""                        # optional, e.g. Asia/Tehran
-#   dump_dir: /var/backups/agentcontrol
-#   keep_dumps_days: 7
-#   alert_on_failure: true              # via notifications.yaml channels
-#   healthcheck_url: ""                 # optional ping on start/fail
-#   databases:
-#     auto_discover: true
-#     containers: []                    # explicit list overrides discovery
-#     skip: []
-#     image_substrings: [postgres, pgvector, mariadb, mysql, mongo, redis]
-#   restic:
-#     repository: ""                    # s3:https://... | sftp: | rest: | /path
-#     password: ""
-#     env_file: /etc/agentcontrol/backup.env
-#     paths: [/etc, /opt, /root, /srv, /var/backups/agentcontrol, /var/lib/docker/volumes, /etc/agentcontrol]
-#     excludes_file: /etc/agentcontrol/restic-excludes.txt
-#     keep_last: 1
-#     keep_daily: 7
-#     keep_within_weekly: 30d
-#     keep_within_monthly: 90d
-#     maintain_check_mode: none         # none | metadata | subset
-#     maintain_check_subset: 0.2%
-#     verify_mode: snapshots            # none | snapshots | subset
-#     verify_subset: 0.2%
+backup:
+  enabled: true
+  schedule: '*-*-* 02:15:00'
+  maintain_schedule: Sun *-*-* 04:30:00
+  timezone: ''
+  dump_dir: /var/backups/agentcontrol
+  keep_dumps_days: 7
+  alert_on_failure: true
+  healthcheck_url: ''
+  databases:
+    auto_discover: true
+    containers: []
+    skip: []
+    image_substrings:
+    - postgres
+    - pgvector
+    - mariadb
+    - mysql
+    - mongo
+    - redis
+  restic:
+    repository: s3:https://example/bucket
+    password: s3cret
+    env_file: ''
+    paths:
+    - /etc
+    - /opt
+    - /root
+    - /srv
+    - /var/backups/agentcontrol
+    - /var/lib/docker/volumes
+    - /etc/agentcontrol
+    excludes_file: ''
+    keep_last: 1
+    keep_daily: 9
+    keep_within_weekly: 30d
+    keep_within_monthly: 90d
+    maintain_check_mode: none
+    maintain_check_subset: 0.2%
+    verify_mode: snapshots
+    verify_subset: 0.2%
