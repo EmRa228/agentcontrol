@@ -416,6 +416,8 @@ _DOCKER_CACHE = {"data": None, "at": 0.0}
 _NET_CACHE = {"rx": 0, "tx": 0, "at": 0.0}
 _DISK_IO_CACHE = {"io_ms": 0, "at": 0.0}
 app = Flask(__name__)
+# Serve template edits without requiring a process restart (static files already do).
+app.config["TEMPLATES_AUTO_RELOAD"] = True
 if CFG.get("internal_port"):
     # The bundled Caddy terminates TLS and forwards X-Forwarded-* headers.
     # Only trust a single proxy hop, and only when the app is bound to loopback

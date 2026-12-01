@@ -127,7 +127,8 @@
         const localV = data.local?.version || '?';
         const remoteV = data.remote?.version || '';
         if (btn) {
-          btn.textContent = data.update_available ? `Update v${localV}→${remoteV}` : `Panel v${localV}`;
+          btn.textContent = data.update_available ? `↑ v${remoteV}` : '⟳';
+          btn.classList.toggle('update', !!data.update_available);
         }
         if (!data.update_available) {
           if (apply) {
@@ -609,9 +610,6 @@
       drawChart('chart-swap', swapHist, { max: 100, percent: true, colors: ['#c678dd'], names: ['Swap'], ts: tsHist });
       drawChart('chart-net', netHist, { max: netPeak, percent: false, colors: ['#9b8cff'], names: ['Net'], ts: tsHist });
 
-      const cpuPill = document.getElementById('toolbar-cpu-pill');
-      if (cpuPill) cpuPill.textContent = `CPU ${s.cpu.percent}% · RAM ${s.memory.percent}%`;
-
       const dockerSummary = s.docker.available
         ? `${s.docker.running} running / ${s.docker.total} total · v${s.docker.version || '?'}`
         : 'Docker not installed';
@@ -717,11 +715,12 @@
     function renderPoolStatus(data) {
       const enabled = data.enabled;
       const pill = document.getElementById('toolbar-proxy-pill');
+      netRouteState.pool = !!enabled;
       if (pill) {
-        if (!enabled) pill.textContent = 'Proxy: direct';
-        else if (data.listening) pill.textContent = 'Proxy: ' + (data.active_proxy?.name || 'active');
-        else pill.textContent = 'Proxy: down';
+        pill.textContent = netRouteState.bridge ? 'Route: bridge'
+          : (enabled ? 'Proxy: pool' : 'Proxy: direct');
       }
+      renderNetRouteSeg();
       document.getElementById('pool-enabled').checked = !!enabled;
       const subs = data.subscriptions || [];
       const subList = document.getElementById('pool-sub-list');
@@ -750,8 +749,6 @@
       document.getElementById('pool-status-text').textContent = sel
         ? `Active: ${sel.name || sel.proxy_id || '—'} · ${sel.reason || ''}`
         : (data.recent_logs && data.recent_logs[0] ? data.recent_logs[0].message : '—');
-      netRouteState.pool = !!enabled;
-      renderNetRouteSeg();
     }
 
     async function refreshPoolStatus(live) {
@@ -857,16 +854,14 @@
 
     function renderProjectActions(folder) {
       const parts = [];
+      const dis = busy ? ' disabled' : '';
+      parts.push(`<button type="button" class="btn btn-primary btn-sm" data-action="opencode"${dis}>OpenCode</button>`);
       if (folder.running && folder.agent_url && featureFlags.cursor_enabled) {
         const encUrl = encodeURIComponent(folder.agent_url);
         parts.push(`<button type="button" class="btn btn-primary btn-sm" data-action="openCursorUrl" data-url="${esc(folder.agent_url)}">Cursor</button>`);
       }
-      const dis = busy ? ' disabled' : '';
       parts.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="details">Details</button>`);
       parts.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="logs">Logs</button>`);
-      if (featureFlags.opencode_enabled) {
-        parts.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="opencode"${dis}>OpenCode</button>`);
-      }
       parts.push(`<button type="button" class="btn btn-primary btn-sm" data-action="start"${dis}>Start</button>`);
       parts.push(`<button type="button" class="btn btn-danger btn-sm" data-action="stop"${dis}>Stop</button>`);
       parts.push(`<button type="button" class="btn btn-sm restart" data-action="restart"${dis}>Restart</button>`);
@@ -1881,27 +1876,35 @@
         if (!res.ok) throw new Error(d.error || 'failed');
         const git = d.git || {};
         const item = (label, value) => `<div class="details-item"><b>${esc(String(value ?? '—'))}</b><span>${esc(label)}</span></div>`;
+        const st = d.running ? (d.ready ? ['ok', 'Running · connected'] : ['warn', 'Running · starting']) : ['idle', 'Idle (not running)'];
+        const stColor = { ok: 'var(--green)', warn: 'var(--yellow)', idle: 'var(--muted)' }[st[0]];
         body.innerHTML = `
-          <div class="details-grid">
-            ${item('Status', d.running ? (d.ready ? 'running · connected' : 'running · starting') : 'idle')}
-            ${item('Uptime', fmtDuration(d.uptime_seconds))}
-            ${item('PID', d.pid || '—')}
-            ${item('Worker ID', d.worker_id || '—')}
-            ${item('Log size', d.log_size != null ? (d.log_size / 1024).toFixed(1) + ' KB' : '—')}
-            ${item('Last modified', d.mtime ? new Date(d.mtime * 1000).toLocaleString() : '—')}
+          <div class="dtl-card">
+            <div class="dtl-status" style="color:${stColor}"><i class="dtl-dot" style="background:${stColor}"></i>${esc(st[1])}</div>
+            <div class="details-grid">
+              ${item('Uptime', fmtDuration(d.uptime_seconds))}
+              ${item('PID', d.pid || '—')}
+              ${item('Log size', d.log_size != null ? (d.log_size / 1024).toFixed(1) + ' KB' : '—')}
+              ${item('Last modified', d.mtime ? new Date(d.mtime * 1000).toLocaleString() : '—')}
+            </div>
+            <div class="dtl-sub">Worker ID: ${esc(d.worker_id || '—')}</div>
           </div>
-          <div class="details-grid">
-            ${item('Git branch', git.branch || '—')}
-            ${item('HEAD', git.head || '—')}
-            ${item('Dirty files', git.is_repo ? git.dirty_files : '—')}
-            ${item('Ahead / behind', git.is_repo ? `${git.ahead ?? 0} / ${git.behind ?? 0}` : '—')}
-            ${item('Last commit', git.last_commit || '—')}
-            ${item('Remote', git.remote_url || 'none')}
+          <div class="dtl-card">
+            <div class="section-title">Git</div>
+            <div class="details-grid">
+              ${item('Branch', git.branch || '—')}
+              ${item('Last commit', git.last_commit || '—')}
+              ${item('Dirty files', git.is_repo ? git.dirty_files : '—')}
+              ${item('Ahead / behind', git.is_repo ? `${git.ahead ?? 0} / ${git.behind ?? 0}` : '—')}
+              ${item('HEAD', git.head || '—')}
+              ${item('Remote', git.remote_url || 'none')}
+            </div>
           </div>
           <div class="settings-row">
             <a class="btn btn-primary btn-sm" href="${esc(d.agent_url)}" target="_blank" rel="noopener">Open in Cursor</a>
+            <button class="btn btn-primary btn-sm" type="button" data-action="detailsOpencode">OpenCode</button>
             <button class="btn btn-ghost btn-sm" type="button" data-action="detailsLogs">Logs</button>
-            <button class="btn btn-ghost btn-sm" type="button" data-action="detailsOpencode">OpenCode</button>
+            <button class="btn btn-danger btn-sm" type="button" data-action="detailsHide">Hide</button>
           </div>`;
       } catch (e) {
         body.innerHTML = `<div class="error-state">${esc(e.message || 'Could not load details')}</div>`;
@@ -1968,7 +1971,10 @@
       const cfg = (await res.json()).config || {};
       document.getElementById('notify-enabled').checked = cfg.enabled !== false;
       document.getElementById('notify-severity').value = cfg.min_severity || 'warning';
-      document.getElementById('notify-throttle').value = cfg.throttle_seconds || 900;
+      const slider = document.getElementById('notify-severity-slider');
+      if (slider) slider.value = Math.max(0, SEVERITY_HINTS.findIndex((h) => h.v === (cfg.min_severity || 'warning')));
+      renderSeverityHint();
+      document.getElementById('notify-throttle').value = Math.max(1, Math.round((cfg.throttle_seconds || 900) / 60));
       document.getElementById('notify-events').innerHTML = Object.entries(EVENT_LABELS).map(([key, label]) => `
         <label class="settings-check"><input type="checkbox" data-event="${key}" ${cfg.events?.[key] !== false ? 'checked' : ''}> ${label}</label>`).join('');
       const ch = cfg.channels || {};
@@ -1986,6 +1992,11 @@
       document.getElementById('notify-ntfy-enabled').checked = Boolean(ch.ntfy?.enabled);
       set('notify-ntfy-url', ch.ntfy?.url || 'https://ntfy.sh');
       set('notify-ntfy-topic', ch.ntfy?.topic);
+      const chState = (id, on, txt) => { const el = document.getElementById(id); if (el) { el.textContent = txt; el.style.color = on ? 'var(--green)' : 'var(--muted)'; } };
+      chState('nc-telegram-state', Boolean(ch.telegram?.enabled), ch.telegram?.enabled ? 'enabled' : 'off');
+      chState('nc-webhook-state', Boolean(ch.webhook?.enabled), ch.webhook?.enabled ? 'enabled' : 'off');
+      chState('nc-email-state', Boolean(ch.email?.enabled), ch.email?.enabled ? 'enabled' : 'off');
+      chState('nc-ntfy-state', Boolean(ch.ntfy?.enabled), ch.ntfy?.enabled ? 'enabled' : 'off');
       document.getElementById('notify-msg').textContent = '';
       document.getElementById('notifications-modal').classList.remove('hidden');
       renderNotifyHistory();
@@ -2037,7 +2048,7 @@
       return {
         enabled: document.getElementById('notify-enabled').checked,
         min_severity: document.getElementById('notify-severity').value,
-        throttle_seconds: Number(document.getElementById('notify-throttle').value) || 900,
+        throttle_seconds: (Number(document.getElementById('notify-throttle').value) || 15) * 60,
         events,
         channels: {
           telegram: { enabled: document.getElementById('notify-telegram-enabled').checked, bot_token: document.getElementById('notify-telegram-token').value, chat_id: val('notify-telegram-chat') },
@@ -2326,6 +2337,7 @@
       createToken,
       detailsLogs: () => { const name = detailsProject; closeDetailsModal(); openLogsModal(name); },
       detailsOpencode: () => { const name = detailsProject; closeDetailsModal(); openOpencodeProject(name); },
+      detailsHide: () => { const name = detailsProject; closeDetailsModal(); hideProject(name); },
       disableTotp,
       enableTotpFromSettings,
       ensurePoolProxy,
@@ -2381,12 +2393,6 @@
       updateAgent,
       updateOpencode,
     };
-
-    document.addEventListener('click', (e) => {
-      if (!e.target.closest('#more-menu-wrap')) {
-        document.getElementById('more-menu')?.classList.add('hidden');
-      }
-    });
 
     document.addEventListener('click', (e) => {
       const el = e.target.closest('[data-action]');

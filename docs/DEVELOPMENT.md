@@ -68,6 +68,24 @@ pure-function tests for helpers; mock subprocess/network. There is no coverage g
 - Browser checks: saved-session reload, `/oc/` assets (JS/CSS MIME), SSE
   `/oc/global/event`, terminal WebSocket, mobile width (30228 from a phone).
 
+## Frontend changes & template caching
+
+- `TEMPLATES_AUTO_RELOAD` is enabled in `app.py`, and `GET /` sends
+  `Cache-Control: no-store` (see `panel/routes/auth.py`). Editing
+  `templates/index.html` takes effect on the next page load **without a service
+  restart** — but only because of these two settings. Do not remove them: with
+  Jinja's default production cache the running process kept serving the old
+  `index.html` after edits (which looked like "browser cache" but a hard
+  refresh did not help, because `static/panel.js` was already fresh).
+- `static/panel.js` is always served fresh (versioned query `?v=<version>`); no
+  restart needed. Python changes (`app.py`, `panel/*.py`) still require a
+  restart — follow the restart safety rule in `AGENTS.md` (check running
+  workers first).
+- CSS and shared markup live in `templates/index.html`. Mind CSS rule order:
+  a later class rule silently overrides an earlier one at equal specificity
+  (this once capped `.modal-wide` at the plain `.modal` width). Add overrides
+  as `.modal.modal-wide` or after the base rule.
+
 ## Fleet
 
 ```bash

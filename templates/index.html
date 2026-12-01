@@ -8,7 +8,7 @@
   <meta name="ac-port" content="{{ port }}">
   <meta name="ac-scan-root" content="{{ scan_root }}">
   <meta name="ac-version" content="{{ version.version }}">
-  <title>{{ host_label }} · {{ hostname }}{% if ip %} · {{ ip }}{% endif %} | AgentControl</title>
+  <title>AgentControl · {{ hostname }}</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <style>
     :root {
@@ -47,6 +47,15 @@
     .btn.loading, .btn:disabled { opacity: 0.65; cursor: wait; }
     .err { color: var(--red); font-size: .78rem; min-height: 1.2em; margin-top: 8px; }
     header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+    .header-menu { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    .header-menu .btn { padding: 5px 10px; font-size: .72rem; }
+    #panel-update-btn {
+      padding: 2px 9px; font-size: .62rem; border-radius: 999px; vertical-align: middle;
+      margin-left: 6px; border: 1px solid var(--border); background: transparent; color: var(--muted);
+      font-weight: 600; cursor: pointer; line-height: 1.5;
+    }
+    #panel-update-btn:hover { color: var(--text); border-color: var(--accent); }
+    #panel-update-btn.update { color: var(--yellow); border-color: rgba(232,196,104,.4); }
     h1 { font-size: 1.15rem; }
     .sub { color: var(--muted); font-size: .75rem; margin-top: 2px; }
     .live { font-size: .7rem; color: var(--green); }
@@ -65,7 +74,7 @@
     .sb-status.warn { color: var(--yellow); }
     .sb-status.bad { color: var(--red); }
     .sb-head b { margin-left: auto; font-size: .84rem; }
-    .list-foot { margin-top: 8px; display: flex; justify-content: flex-end; }
+    .list-foot { margin-top: 4px; display: flex; justify-content: flex-start; }
     .sb-sub { font-size: .64rem; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sb-metric canvas { width: 100%; height: 40px; display: block; margin-top: 5px; }
     .status {
@@ -189,9 +198,11 @@
       .modal-overlay { align-items: center; padding: 16px; }
     }
     .modal {
-      width: 100%; max-width: min(520px, 96vw); background: var(--card); border: 1px solid var(--border);
+      width: 100%; max-width: min(720px, 96vw); background: var(--card); border: 1px solid var(--border);
       border-radius: 12px; padding: 16px 18px; margin: auto 0;
     }
+    /* desktop: wide modals keep their full width (the plain .modal rule above would otherwise cap them) */
+    .modal.modal-wide { max-width: min(1400px, 97vw); }
     .modal h3 { font-size: .95rem; margin-bottom: 10px; }
     .modal-steps { list-style: none; display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
     .modal-steps li {
@@ -392,6 +403,11 @@
     .terminal-view { min-height: 320px; max-height: 60vh; outline: none; }
     .terminal-view:focus { border-color: var(--accent); }
     .details-body { display: grid; gap: 10px; font-size: .82rem; }
+    .dtl-card { background: #0d1016; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+    .dtl-card .section-title { margin: 0 0 8px; font-size: .68rem; }
+    .dtl-status { display: flex; align-items: center; gap: 8px; font-size: .92rem; font-weight: 700; margin-bottom: 10px; }
+    .dtl-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
+    .dtl-sub { margin-top: 8px; font-size: .68rem; color: var(--muted); font-family: ui-monospace, monospace; word-break: break-all; }
     .details-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
     .details-item { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
     .details-item b { display: block; font-size: .92rem; }
@@ -429,6 +445,39 @@
     .api-key-row, .settings-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .api-key-row input, .settings-row input { flex: 1; }
     .notify-channel label { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: .8rem; margin-bottom: 4px; }
+    .seg-control {
+      display: inline-flex; border: 1px solid var(--border); border-radius: 9px; overflow: hidden;
+      background: #0d1016; margin-top: 6px;
+    }
+    .seg-control button {
+      background: none; border: none; color: var(--muted); font: inherit; font-size: .75rem;
+      padding: 8px 14px; cursor: pointer; border-left: 1px solid var(--border);
+    }
+    .seg-control button:first-child { border-left: none; }
+    .seg-control button.active { background: var(--accent); color: #fff; font-weight: 700; }
+    .xray-mode input[type="checkbox"], .seg-control ~ * input[type="checkbox"] { width: auto; }
+    .notify-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; margin: 8px 0;
+    }
+    .nc-head { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: .85rem; }
+    .nc-head .muted { margin-left: auto; font-size: .7rem; }
+    .nc-body { margin-top: 8px; }
+    .nc-body .settings-row { margin-bottom: 6px; }
+    .nc-body .btn { margin-top: 2px; }
+    .severity-wrap { max-width: 420px; }
+    .severity-wrap input[type="range"] { width: 100%; accent-color: var(--accent); padding: 0; border: none; background: none; }
+    .severity-labels { display: flex; justify-content: space-between; font-size: .68rem; color: var(--muted); }
+    .severity-labels span.active { color: var(--text); font-weight: 700; }
+    .notify-history { max-height: 260px; overflow: auto; font-size: .74rem; }
+    .notify-hist-row {
+      display: grid; grid-template-columns: 90px 1fr 110px; gap: 8px;
+      padding: 5px 0; border-bottom: 1px solid rgba(37,43,56,.6); align-items: center;
+    }
+    .notify-hist-row.ok { border-left: 2px solid var(--green); padding-left: 8px; }
+    .notify-hist-row:not(.ok) { border-left: 2px solid var(--red); padding-left: 8px; }
+    .session-row { display: flex; justify-content: space-between; gap: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-size: .75rem; align-items: center; }
+    .session-row .meta { color: var(--muted); font-size: .66rem; margin-top: 2px; }
     @media (max-width: 700px) {
       body { padding: 12px; }
       .modal-overlay { align-items: flex-end; padding: 0; }
@@ -462,29 +511,24 @@
     <header>
       <div>
         <h1>AgentControl</h1>
-        <p class="sub">Port {{ port }} · {{ scan_root }} · v{{ version.version }} · {{ version.updated }}</p>
+        <p class="sub">Port {{ port }} · {{ scan_root }} · v{{ version.version }} · {{ version.updated }}<button id="panel-update-btn" type="button" data-action="checkAndApplyUpdate" data-arg="1" title="Check panel updates">⟳</button></p>
       </div>
-      <div class="live" id="live-indicator">● live</div>
+      <div class="header-menu">
+        <span class="live" id="live-indicator">● live</span>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="openSettingsModal">Settings</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="openSessionsModal">Sessions</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="openCursorModal">Cursor</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="openOpencodeModal">OpenCode</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="openAuditModal">Audit log</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="openTokensModal">API tokens</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="openNotificationsModal">Notifications</button>
+        <span class="pill" id="toolbar-proxy-pill">Proxy: …</span>
+      </div>
     </header>
     <p id="update-banner" class="update-banner hidden"></p>
 
     <div class="toolbar">
       <input id="project-search" class="search-input" type="search" placeholder="Search projects…" autocomplete="off" aria-label="Search projects">
-      <button class="btn btn-primary btn-sm" type="button" data-action="refreshAll">Refresh</button>
-      <button class="btn btn-ghost btn-sm" type="button" id="panel-update-btn" data-action="checkAndApplyUpdate" data-arg="1">Update panel</button>
-      <div class="menu-wrap" id="more-menu-wrap">
-        <button class="btn btn-ghost btn-sm" type="button" data-action="toggleMoreMenu">More ▾</button>
-        <div id="more-menu" class="dropdown hidden">
-          <button type="button" data-action="openSettingsModal">Settings</button>
-          <button type="button" data-action="openAuditModal">Audit log</button>
-          <button type="button" data-action="openTokensModal">API tokens</button>
-          <button type="button" data-action="openNotificationsModal">Notifications</button>
-        </div>
-      </div>
-      <span class="pill" id="toolbar-proxy-pill">Proxy: …</span>
-      <span class="pill" id="toolbar-cpu-pill">CPU: …</span>
-    </div>
-    <div class="toolbar toolbar-filters">
       <select id="project-filter" class="toolbar-select" aria-label="Filter projects">
         <option value="all">All projects</option>
         <option value="running">Running</option>
@@ -496,9 +540,10 @@
         <option value="name">Name</option>
         <option value="status">Status</option>
       </select>
+      <button class="btn btn-primary btn-sm" type="button" data-action="refreshAll">Refresh</button>
     </div>
 
-    <div class="section-title">Projects — right-click or long-press for options</div>
+    <div class="section-title">Projects</div>
     <div class="list-layout">
       <div>
         <div id="list"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div></div></div>
@@ -943,50 +988,76 @@
       </div>
       <p class="settings-note">Alerts for worker stops, disk, certificate expiry and updates. Each channel has its own switch.</p>
       <label class="settings-check"><input type="checkbox" id="notify-enabled"> Enable notifications</label>
-      <div class="settings-row">
-        <label class="settings-check">Minimum severity
-          <select id="notify-severity">
-            <option value="info">Info</option>
-            <option value="warning">Warning</option>
-            <option value="critical">Critical</option>
-          </select>
-        </label>
-        <label class="settings-check">Repeat after (seconds)
-          <input id="notify-throttle" type="number" min="60" step="60" value="900">
-        </label>
-      </div>
-      <div class="settings-grid" id="notify-events"></div>
-      <div class="notify-channel">
-        <label class="settings-check"><input type="checkbox" id="notify-telegram-enabled"> Telegram</label>
-        <input id="notify-telegram-token" type="password" placeholder="Bot token" autocomplete="off">
-        <input id="notify-telegram-chat" placeholder="Chat ID">
-        <button class="btn btn-ghost btn-sm" type="button" data-action="testNotifyChannel" data-arg="telegram">Test</button>
-      </div>
-      <div class="notify-channel">
-        <label class="settings-check"><input type="checkbox" id="notify-webhook-enabled"> Webhook</label>
-        <input id="notify-webhook-url" placeholder="https://hooks.example.com/…">
-        <input id="notify-webhook-secret" type="password" placeholder="Signing secret (optional)" autocomplete="off">
-        <button class="btn btn-ghost btn-sm" type="button" data-action="testNotifyChannel" data-arg="webhook">Test</button>
-      </div>
-      <div class="notify-channel">
-        <label class="settings-check"><input type="checkbox" id="notify-email-enabled"> Email</label>
-        <div class="settings-row">
-          <input id="notify-email-host" placeholder="SMTP host">
-          <input id="notify-email-port" type="number" placeholder="587" value="587">
+      <div class="notify-card">
+        <div class="nc-head">How loud should alerts be?</div>
+        <div class="nc-body">
+          <div class="severity-wrap">
+            <input id="notify-severity-slider" type="range" min="0" max="2" step="1" value="1">
+            <div class="severity-labels" id="notify-severity-labels"><span>Info</span><span>Warning</span><span>Critical</span></div>
+          </div>
+          <p class="settings-note" id="notify-severity-hint" style="margin:6px 0 0">—</p>
+          <input type="hidden" id="notify-severity" value="warning">
+          <div class="settings-row" style="margin-top:8px">
+            <label class="settings-check">Remind again after (minutes)
+              <input id="notify-throttle" type="number" min="1" step="1" value="15" style="width:80px">
+            </label>
+            <span class="settings-note" style="margin:0">The same alert is not repeated more often than this — keeps your inbox quiet.</span>
+          </div>
+          <div class="settings-grid" id="notify-events"></div>
         </div>
-        <div class="settings-row">
-          <input id="notify-email-user" placeholder="SMTP username">
-          <input id="notify-email-pass" type="password" placeholder="SMTP password" autocomplete="off">
-        </div>
-        <input id="notify-email-from" placeholder="From address">
-        <input id="notify-email-to" placeholder="Recipients, comma separated">
-        <button class="btn btn-ghost btn-sm" type="button" data-action="testNotifyChannel" data-arg="email">Test</button>
       </div>
-      <div class="notify-channel">
-        <label class="settings-check"><input type="checkbox" id="notify-ntfy-enabled"> ntfy</label>
-        <input id="notify-ntfy-url" placeholder="https://ntfy.sh">
-        <input id="notify-ntfy-topic" placeholder="Topic">
-        <button class="btn btn-ghost btn-sm" type="button" data-action="testNotifyChannel" data-arg="ntfy">Test</button>
+      <div class="notify-card">
+        <div class="nc-head"><label class="settings-check" style="margin:0"><input type="checkbox" id="notify-telegram-enabled"> Telegram</label><span class="muted" id="nc-telegram-state"></span></div>
+        <div class="nc-body">
+          <p class="settings-note" style="margin-bottom:6px">Instant messages on your phone. Step 1: create a bot with <a href="https://t.me/BotFather" target="_blank" rel="noopener">BotFather</a> and paste its token. Step 2: send any message to that bot, then paste your numeric Chat ID below.</p>
+          <div class="settings-row"><input id="notify-telegram-token" type="password" placeholder="Bot token from BotFather" autocomplete="off"></div>
+          <div class="settings-row"><input id="notify-telegram-chat" placeholder="Chat ID (e.g. 123456789)"></div>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="testNotifyChannel" data-arg="telegram">Send test message</button>
+        </div>
+      </div>
+      <div class="notify-card">
+        <div class="nc-head"><label class="settings-check" style="margin:0"><input type="checkbox" id="notify-webhook-enabled"> Webhook</label><span class="muted" id="nc-webhook-state"></span></div>
+        <div class="nc-body">
+          <p class="settings-note" style="margin-bottom:6px">POSTs a JSON alert to any HTTP endpoint — for Slack/Discord bridges or your own scripts.</p>
+          <div class="settings-row"><input id="notify-webhook-url" placeholder="https://hooks.example.com/…"></div>
+          <div class="settings-row"><input id="notify-webhook-secret" type="password" placeholder="Signing secret (optional)" autocomplete="off"></div>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="testNotifyChannel" data-arg="webhook">Send test webhook</button>
+        </div>
+      </div>
+      <div class="notify-card">
+        <div class="nc-head"><label class="settings-check" style="margin:0"><input type="checkbox" id="notify-email-enabled"> Email</label><span class="muted" id="nc-email-state"></span></div>
+        <div class="nc-body">
+          <p class="settings-note" style="margin-bottom:6px">Uses an SMTP account (from your mail provider). Alerts are throttled, so volume stays low.</p>
+          <div class="settings-row">
+            <input id="notify-email-host" placeholder="SMTP host (e.g. smtp.gmail.com)" style="flex:2">
+            <input id="notify-email-port" type="number" placeholder="587" value="587" style="flex:0 0 90px">
+          </div>
+          <div class="settings-row">
+            <input id="notify-email-user" placeholder="SMTP username">
+            <input id="notify-email-pass" type="password" placeholder="SMTP password" autocomplete="off">
+          </div>
+          <div class="settings-row">
+            <input id="notify-email-from" placeholder="From address">
+            <input id="notify-email-to" placeholder="Recipients, comma separated">
+          </div>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="testNotifyChannel" data-arg="email">Send test email</button>
+        </div>
+      </div>
+      <div class="notify-card">
+        <div class="nc-head"><label class="settings-check" style="margin:0"><input type="checkbox" id="notify-ntfy-enabled"> ntfy</label><span class="muted" id="nc-ntfy-state"></span></div>
+        <div class="nc-body">
+          <p class="settings-note" style="margin-bottom:6px">Push notifications via the free ntfy service — no bot setup needed. Subscribe to the topic in the ntfy app.</p>
+          <div class="settings-row"><input id="notify-ntfy-url" placeholder="https://ntfy.sh" style="flex:1"></div>
+          <div class="settings-row"><input id="notify-ntfy-topic" placeholder="Topic (private random name)"></div>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="testNotifyChannel" data-arg="ntfy">Send test push</button>
+        </div>
+      </div>
+      <div class="notify-card">
+        <div class="nc-head">Delivery history · last 30 days</div>
+        <div class="nc-body">
+          <p class="settings-note" style="margin-bottom:6px">Every attempt — including suppressed or failed ones (e.g. while a channel is misconfigured) — so you never miss why no alert arrived.</p>
+          <div id="notify-history" class="notify-history">Loading…</div>
+        </div>
       </div>
       <p id="notify-msg" class="err"></p>
       <div class="modal-actions">

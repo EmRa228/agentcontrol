@@ -1,6 +1,6 @@
 """Route group: auth."""
 
-from flask import Blueprint
+from flask import Blueprint, make_response
 
 from . import _live
 
@@ -23,10 +23,14 @@ def index():
         "csp_nonce": g.csp_nonce,
     }
     if not auth_enabled():
-        return render_template("gate_setup.html", **ctx)
-    if not panel_session_ok():
-        return render_template("gate_login.html", **ctx)
-    return render_template("index.html", **ctx)
+        resp = render_template("gate_setup.html", **ctx)
+    elif not panel_session_ok():
+        resp = render_template("gate_login.html", **ctx)
+    else:
+        resp = render_template("index.html", **ctx)
+    resp = make_response(resp)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @bp.post("/api/auth/login")
