@@ -85,6 +85,15 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | POST | `/api/opencode/open/<name>` | session/header | ensure serve + launch path |
 | GET | `/api/settings/totp` | session/header | TOTP status |
 | POST | `/api/settings/totp/{begin,enable,rotate,disable}` | session/header | TOTP lifecycle |
+| GET | `/api/settings/sync` | admin | full OpenCode settings blob for Fleet sync |
+| POST | `/api/settings/sync` | admin | apply a shared blob (`applied`/`errors`) |
+| GET/POST | `/api/opencode/model-store` | session/header | model favorites/recent store (browser merge) |
+| GET | `/api/backup` | session/header | backup config (secrets masked), status, timer, found DBs |
+| GET | `/api/backup/history` | session/header | last backup runs from panel.db |
+| POST | `/api/backup/run` | ops | `{kind: daily\|maintain\|verify}` — background run |
+| POST | `/api/backup/settings` | admin | save backup config, rewrite timer drop-ins |
+| POST | `/api/backup/test-alert` | admin | force a `backup` event through channels |
+
 | GET | `/api/update/check` | session/header | compare with GitHub version |
 | GET | `/api/update/status` | session/header | local/remote + log tail |
 | POST | `/api/update/apply` | session/header | detached panel update |
@@ -138,6 +147,11 @@ include passwords.
 | GET | `/api/fleet/health/:id` | hourly health history samples |
 
 Static: `/`, `/index.html`, `/version.json` from `fleet/public`.
+
+| GET/POST | `/api/fleet/settings` | fleet session | shared settings entries (list / manual save) |
+| DELETE | `/api/fleet/settings/:key` | fleet session | delete a shared entry |
+| POST | `/api/fleet/settings/pull` | fleet session | `{server}` — pull `/api/settings/sync` from a panel into KV |
+| POST | `/api/fleet/settings/push` | fleet session | `{key, servers, restart_serve}` — push entry to panels |
 
 ## Error contract
 

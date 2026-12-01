@@ -292,6 +292,83 @@ if not result.get("listening"):
 PY
 }
 
+configure_backup() {
+  local cfg="${CONFIG_DIR}/config.yaml"
+  python3 - <<'PY'
+import os, sys, yaml
+from pathlib import Path
+
+cfg_path = Path(os.environ.get("BACKUP_CFG", "/etc/agentcontrol/config.yaml"))
+cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+backup = cfg.get("backup") if isinstance(cfg.get("backup"), dict) else {}
+enabled = os.environ.get("BACKUP_ENABLED", "1") == "1"
+repository = os.environ.get("BACKUP_REPOSITORY", "").strip()
+password = os.environ.get("BACKUP_PASSWORD", "").strip()
+schedule = os.environ.get("BACKUP_SCHEDULE", "").strip() or str(backup.get("schedule") or "*-*-* 02:15:00")
+if backup.get("restic", {}).get("repository") or repository or not enabled:
+    backup.setdefault("enabled", enabled)
+    backup.setdefault("schedule", schedule)
+    if repository:
+        backup.setdefault("restic", {}).setdefault("repository", repository)
+    cfg["backup"] = backup
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    os.chmod(cfg_path, 0o600)
+    print("backup config written")
+PY
+  # Legacy import first so the prompt can be skipped when a repo already exists.
+  if [[ -f /opt/dockerbackup/.env ]] && ! grep -qE '^backup:' "${cfg}"; then
+    BACKUP_CFG="${cfg}" STATE_DIR="${STATE_DIR}" "${INSTALL_DIR}/venv/bin/python" \
+      "${INSTALL_DIR}/scripts/backup.py" import-legacy || true
+  fi
+}
+
+prompt_backup() {
+  if [[ -n "${BACKUP_ENABLED:-}" || -n "${BACKUP_REPOSITORY:-}" ]]; then
+    return
+  fi
+  if [[ ! -t 0 ]]; then
+    export BACKUP_ENABLED="${BACKUP_ENABLED:-1}"
+    return
+  fi
+  echo "" >&2
+  echo "Backup (restic + DB dumps via docker exec):" >&2
+  echo "  Enabled by default. Nightly restic snapshot + logical dumps of all" >&2
+  echo "  postgres/pgvector/mariadb/mysql/mongo/redis containers." >&2
+  local choice repo
+  read -rp "Enable nightly backups? [Y/n]: " choice || true
+  case "${choice:-y}" in
+    n|N|no) export BACKUP_ENABLED="0" ;;
+    *) export BACKUP_ENABLED="1"
+       if [[ -f /opt/dockerbackup/.env ]]; then
+         log "Existing /opt/dockerbackup/.env found — restic config will be imported"
+       else
+         read -rp "Restic repository (e.g. s3:https://s3.ir-thr-at1.arvanstorage.ir/bucket/restic, Enter to configure later): " repo || true
+         export BACKUP_REPOSITORY="${repo}"
+         if [[ -n "${repo}" ]]; then
+           read -rsp "Restic password: " value; echo ""
+           export BACKUP_PASSWORD="${value}"
+         fi
+       fi ;;
+  esac
+}
+
+prompt_opencode_install() {
+  if [[ -n "${INSTALL_OPENCODE:-}" ]]; then
+    return
+  fi
+  if [[ ! -t 0 ]]; then
+    export INSTALL_OPENCODE="${INSTALL_OPENCODE:-0}"
+    return
+  fi
+  echo "" >&2
+  local choice
+  read -rp "Install/verify OpenCode serve (pinned 2.4.1 + patched web)? [Y/n]: " choice || true
+  case "${choice:-y}" in
+    n|N|no) export INSTALL_OPENCODE="0" ;;
+    *) export INSTALL_OPENCODE="1" ;;
+  esac
+}
+
 main() {
   need_root
   stop_docker_panel
@@ -321,9 +398,18 @@ main() {
   optional_secret CURSOR_API_KEY "Cursor API key" "${CONFIG_DIR}/api-key"
   optional_secret PANEL_PASSWORD "Panel password" "${CONFIG_DIR}/auth-password"
 
+  prompt_backup
+  BACKUP_CFG="${CONFIG_DIR}/config.yaml" configure_backup
+  prompt_opencode_install
+
   export SCAN_ROOT="${scan_root}"
   log "Installing panel on host (systemd) — workers will use host docker.sock"
   bash "${INSTALL_DIR}/install.sh"
+
+  if [[ "${INSTALL_OPENCODE:-0}" == "1" ]] && [[ -x "${INSTALL_DIR}/scripts/install-opencode.sh" ]]; then
+    log "Installing OpenCode (binary + patched web)"
+    bash "${INSTALL_DIR}/scripts/install-opencode.sh" || log "OpenCode install failed — install it later from the panel"
+  fi
 
   local ip
   ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -332,6 +418,7 @@ main() {
   echo "Panel:  http://${ip:-localhost}:30228"
   echo "Config: ${CONFIG_DIR}/config.yaml"
   echo "Network: ${proxy_url:-direct}"
+  echo "Backup: ${BACKUP_ENABLED:-1} (schedule editable in panel Settings → Backup)"
   echo "Logs:   journalctl -u agentcontrol -f"
 }
 

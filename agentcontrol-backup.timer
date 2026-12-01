@@ -1,0 +1,11 @@
+[Unit]
+Description=Run AgentControl backup daily (schedule in Settings → Backup)
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=agentcontrol-backup.service
+
+[Install]
+WantedBy=timers.target

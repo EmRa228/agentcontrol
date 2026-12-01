@@ -152,6 +152,10 @@
     #list { display: block; margin-bottom: 8px; }
     .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
     .toolbar .pill { font-size: .72rem; color: var(--muted); padding: 6px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); }
+    .pill-ok { color: var(--green); border-color: var(--green); }
+    .pill-warn { color: var(--warn, #d97706); border-color: var(--warn, #d97706); }
+    .pill-err { color: var(--red); border-color: var(--red); }
+    .pill-muted { color: var(--muted); border-color: var(--border); }
     .menu-wrap { position: relative; }
     .dropdown {
       position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; min-width: 200px;
@@ -522,6 +526,7 @@
         <button class="btn btn-ghost btn-sm" type="button" data-action="openAuditModal">Audit log</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="openTokensModal">API tokens</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="openNotificationsModal">Notifications</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="openBackupModal">Backup</button>
         <span class="pill" id="toolbar-proxy-pill">Proxy: …</span>
       </div>
     </header>
@@ -851,7 +856,15 @@
           <div class="api-key-hint" id="oc-net-status">—</div>
           <pre class="xray-log hidden" id="oc-net-test-result"></pre>
         </div>
-        <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="closeOpencodeModal">Close</button></div>
+        <div class="modal-actions">
+          <div class="model-store-actions" style="width:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+            <span class="settings-note" style="margin:0">Model favorites (browser):</span>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="pushModelStore" title="Save this browser's favorite/recent models on the panel for Fleet sync">Save to panel</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="applyModelStore" title="Merge the panel-stored favorites into this browser">Merge from panel</button>
+            <span id="oc-model-store-msg" class="settings-note" style="margin:0"></span>
+          </div>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="closeOpencodeModal">Close</button>
+        </div>
       </div>
     </div>
 
@@ -1063,6 +1076,90 @@
       <div class="modal-actions">
         <button class="btn btn-primary btn-sm" type="button" data-action="saveNotifications">Save</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="closeNotificationsModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="backup-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h3>Backup</h3>
+        <button class="modal-close-x" type="button" data-action="closeBackupModal" aria-label="Close">×</button>
+      </div>
+
+      <div class="notify-card">
+        <div class="nc-head">Status</div>
+        <div class="nc-body">
+          <div id="bk-status" class="settings-note">Loading…</div>
+          <div id="bk-databases" class="settings-note"></div>
+        </div>
+      </div>
+
+      <div class="notify-card">
+        <div class="nc-head">Actions</div>
+        <div class="nc-body">
+          <div class="settings-row" style="gap:8px; flex-wrap:wrap">
+            <button class="btn btn-primary btn-sm" type="button" data-action="backupRun" data-arg="daily">Run backup now</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="backupRun" data-arg="verify">Verify repository</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="backupRun" data-arg="maintain">Retention (forget+prune)</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="backupTestAlert">Test alert</button>
+          </div>
+          <p class="settings-note" style="margin:6px 0 0">Runs in the background — the status card refreshes every few seconds while a job is active.</p>
+        </div>
+      </div>
+
+      <div class="notify-card">
+        <div class="nc-head">Settings</div>
+        <div class="nc-body">
+          <div class="settings-row">
+            <label class="settings-check" style="margin:0"><input type="checkbox" id="bk-enabled"> Enable nightly backup (cron timers)</label>
+          </div>
+          <div class="settings-row">
+            <input id="bk-schedule" placeholder="Schedule (systemd OnCalendar, e.g. *-*-* 02:15:00)" style="flex:2">
+            <input id="bk-timezone" placeholder="Timezone (empty = server)" style="flex:1">
+          </div>
+          <div class="settings-row">
+            <input id="bk-maintain-schedule" placeholder="Maintenance schedule (e.g. Sun *-*-* 04:30:00)">
+          </div>
+          <div class="settings-row">
+            <input id="bk-repository" placeholder="Restic repository (s3:https://… | sftp: | rest: | /path)" style="flex:2">
+            <input id="bk-password" type="password" placeholder="Restic password (empty = unchanged)" autocomplete="off" style="flex:1">
+          </div>
+          <div class="settings-row">
+            <input id="bk-env-file" placeholder="Env file with RESTIC_*/AWS_* keys (optional)" style="flex:2">
+            <input id="bk-excludes-file" placeholder="Excludes file (optional)" style="flex:1">
+          </div>
+          <div class="settings-row">
+            <input id="bk-paths" placeholder="Backup paths, space separated (/etc /opt /root …)" style="flex:2">
+          </div>
+          <div class="settings-row">
+            <label class="settings-check">Local dumps kept (days)
+              <input id="bk-keep-dumps" type="number" min="1" max="365" value="7" style="width:70px">
+            </label>
+            <label class="settings-check">keep-daily
+              <input id="bk-keep-daily" type="number" min="0" max="999" value="7" style="width:70px">
+            </label>
+            <label class="settings-check">keep-last
+              <input id="bk-keep-last" type="number" min="0" max="99" value="1" style="width:60px">
+            </label>
+          </div>
+          <div class="settings-row">
+            <input id="bk-dump-dir" placeholder="Dump directory (/var/backups/agentcontrol)" style="flex:2">
+            <input id="bk-healthcheck" placeholder="Healthcheck ping URL (optional)" style="flex:2">
+          </div>
+          <p class="settings-note" style="margin:6px 0 0">Database containers are auto-discovered (postgres, pgvector, mariadb, mysql, mongo, redis) and dumped via docker exec — no runner image, nothing to build.</p>
+          <p id="bk-msg" class="err"></p>
+        </div>
+      </div>
+
+      <div class="notify-card">
+        <div class="nc-head">History · last runs</div>
+        <div class="nc-body"><div id="bk-history" class="notify-history">Loading…</div></div>
+      </div>
+
+      <div class="modal-actions">
+        <button class="btn btn-primary btn-sm" type="button" data-action="saveBackupSettings">Save settings</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="closeBackupModal">Close</button>
       </div>
     </div>
   </div>

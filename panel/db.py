@@ -103,6 +103,16 @@ class Store:
                     status TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_notify_log_ts ON notify_log(ts);
+                CREATE TABLE IF NOT EXISTS backup_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'daily',
+                    status TEXT NOT NULL DEFAULT 'ok',
+                    duration_s REAL,
+                    message TEXT NOT NULL DEFAULT '',
+                    detail TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_backup_runs_ts ON backup_runs(ts DESC);
                 """
             )
             con.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
@@ -338,6 +348,38 @@ class Store:
             cur = con.execute("DELETE FROM health WHERE ts < ?", (cutoff,))
             con.commit()
             return int(cur.rowcount or 0)
+
+    # -- backup runs -----------------------------------------------------
+    def backup_run_add(self, *, kind: str, status: str, duration_s: float, message: str = "", detail: dict | None = None) -> None:
+        with self._lock, closing(self._connect()) as con:
+            con.execute(
+                "INSERT INTO backup_runs (ts, kind, status, duration_s, message, detail) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    time.time(), kind[:20], status[:20], duration_s,
+                    message or "", json.dumps(detail or {}, ensure_ascii=False)[:8000],
+                ),
+            )
+            con.execute("DELETE FROM backup_runs WHERE ts < ?", (time.time() - 60 * 86400,))
+            con.commit()
+
+    def backup_runs_list(self, limit: int = 30) -> list[dict]:
+        with self._lock, closing(self._connect()) as con:
+            rows = con.execute(
+                "SELECT ts, kind, status, duration_s, message FROM backup_runs ORDER BY ts DESC LIMIT ?",
+                (max(1, limit),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def backup_runs_last_success(self, kind: str = "") -> float:
+        query = "SELECT ts FROM backup_runs WHERE status = 'ok'"
+        args: list[Any] = []
+        if kind:
+            query += " AND kind = ?"
+            args.append(kind)
+        query += " ORDER BY ts DESC LIMIT 1"
+        with self._lock, closing(self._connect()) as con:
+            row = con.execute(query, args).fetchone()
+        return float(row["ts"]) if row else 0.0
 
     # -- meta ------------------------------------------------------------
     def meta_get(self, key: str, default: str = "") -> str:

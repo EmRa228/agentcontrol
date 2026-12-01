@@ -223,6 +223,44 @@ install_maintenance() {
   fi
 }
 
+install_backup() {
+  local py="${INSTALL_DIR}/venv/bin/python"
+  [[ -x "${py}" ]] || py="$(command -v python3)"
+
+  for unit in agentcontrol-backup.service agentcontrol-backup.timer \
+              agentcontrol-backup-maintain.service agentcontrol-backup-maintain.timer; do
+    sed -e "s|@INSTALL_DIR@|${INSTALL_DIR}|g" \
+        -e "s|@STATE_DIR@|${STATE_DIR}|g" \
+        "${INSTALL_DIR}/${unit}" > "/etc/systemd/system/${unit}"
+  done
+
+  # One-time migration from the legacy /opt/dockerbackup setup (restic repo,
+  # AWS keys, retention) into the agentcontrol backup config. The importer
+  # itself skips when a repository is already configured.
+  local cfg="${CONFIG_DIR}/config.yaml"
+  if [[ -f /opt/dockerbackup/.env && -f "${cfg}" ]]; then
+    log "Importing legacy dockerbackup config (if not already imported)"
+    CONFIG_FILE="${cfg}" STATE_DIR="${STATE_DIR}" "${py}" "${INSTALL_DIR}/scripts/backup.py" import-legacy || true
+  fi
+
+  systemctl daemon-reload
+
+  # Backup is enabled by default once a repository is configured.
+  if grep -qE '^backup:' "${cfg}" && grep -A2 '^backup:' "${cfg}" | grep -q 'enabled: false'; then
+    log "Backup disabled in config — timers not started"
+    systemctl disable --now agentcontrol-backup.timer agentcontrol-backup-maintain.timer 2>/dev/null || true
+  else
+    systemctl enable --now agentcontrol-backup.timer >/dev/null 2>&1 || log "Could not enable the backup timer"
+    systemctl enable --now agentcontrol-backup-maintain.timer >/dev/null 2>&1 || true
+  fi
+
+  # Retire the legacy vps-backup timers once agentcontrol took over.
+  if systemctl is-enabled vps-backup-daily.timer >/dev/null 2>&1; then
+    log "Disabling legacy vps-backup timers (now handled by agentcontrol)"
+    systemctl disable --now vps-backup-daily.timer vps-backup-maintain.timer vps-backup-verify.timer 2>/dev/null || true
+  fi
+}
+
 write_host_only_guard() {
   mkdir -p "${CONFIG_DIR}"
   cat > "${CONFIG_DIR}/HOST_ONLY" <<EOF
@@ -245,6 +283,7 @@ main() {
   setup_api_key
   setup_panel_password
   install_maintenance
+  install_backup
 
   IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
   echo ""

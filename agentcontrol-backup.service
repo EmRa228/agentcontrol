@@ -1,0 +1,11 @@
+[Unit]
+Description=AgentControl nightly backup (DB dumps + restic)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@INSTALL_DIR@/venv/bin/python @INSTALL_DIR@/scripts/backup.py run
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

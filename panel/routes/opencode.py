@@ -133,7 +133,7 @@ def api_opencode_open(name: str):
         "public_base": request.host_url.rstrip("/"),
         "opencode_version": opencode_panel.pinned_version(),
     }
-    if auth_enabled() and not panel_totp.totp_enabled():
+    if auth_enabled() and (not panel_totp.totp_enabled() or opencode_sso_with_totp()):
         launch_path = opencode_panel.create_launch_path(str(path))
         payload["opencode_launch_path"] = launch_path
         # Older Fleet workers ignore opencode_launch_path and open opencode_path directly.

@@ -1784,6 +1784,7 @@
         'audit-modal': closeAuditModal,
         'tokens-modal': closeTokensModal,
         'notifications-modal': closeNotificationsModal,
+        'backup-modal': closeBackupModal,
         'hidden-modal': closeHiddenModal,
         'terminal-modal': closeTerminal,
       };
@@ -2040,6 +2041,202 @@
     }
 
     function closeNotificationsModal() { document.getElementById('notifications-modal').classList.add('hidden'); }
+
+    // ---- backup ------------------------------------------------------
+    let backupTimer = null;
+
+    function fmtBytes(n) {
+      if (!Number.isFinite(Number(n)) || n <= 0) return '—';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0, v = Number(n);
+      while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+      return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
+    }
+
+    function backupStatusPill(status) {
+      const map = { ok: ['ok', 'OK'], ok_with_errors: ['warn', 'with errors'], failed: ['err', 'failed'], running: ['ok', 'running…'] };
+      const [cls, label] = map[status] || ['muted', status || 'never'];
+      return `<span class="pill pill-${cls}">${esc(label)}</span>`;
+    }
+
+    async function loadBackupPanel() {
+      const statusEl = document.getElementById('bk-status');
+      if (!statusEl) return;
+      try {
+        const [metaRes, histRes] = await Promise.all([
+          apiFetch('/api/backup'),
+          apiFetch('/api/backup/history?limit=20'),
+        ]);
+        const data = await metaRes.json();
+        const runs = (await histRes.json()).runs || [];
+        const s = data.status || {};
+        const timer = data.timer || {};
+        const nextRun = timer.next_run ? new Date(timer.next_run * 1000).toLocaleString() : '—';
+        const lastRun = s.last_run_ts ? `${relTime(s.last_run_ts)} · ${(s.duration_s || 0).toFixed(0)}s` : 'never';
+        statusEl.innerHTML = `
+          <div class="settings-note" style="margin-bottom:6px">
+            Last run: ${lastRun} ${backupStatusPill(s.status)}
+            ${s.message ? `<div class="muted">${esc(String(s.message).slice(0, 300))}</div>` : ''}
+            <div class="muted">Next scheduled run: ${esc(nextRun)} · next maintenance: ${timer.next_maintain ? new Date(timer.next_maintain * 1000).toLocaleString() : '—'}</div>
+          </div>
+          ${(data.databases || []).length ? `<div class="muted">Found databases: ${(data.databases || []).map((d) => `${esc(d.container)} (${esc(d.engine)})`).join(', ')}</div>` : '<div class="muted">No database containers found (still backing up host paths).</div>'}
+          ${(s.containers || []).length ? `<div class="muted">Last dumps: ${(s.containers || []).map((d) => `${esc(d.container)}: ${d.ok ? 'OK' : 'FAILED'} ${fmtBytes(d.size)}`).join(' · ')}</div>` : ''}
+          ${data.problems?.length ? `<div class="err">${esc(data.problems.join(' · '))}</div>` : ''}`;
+        document.getElementById('bk-history').innerHTML = runs.length ? runs.map((r) => `
+          <div class="notify-hist-row ${r.status === 'ok' ? 'ok' : ''}">
+            <span class="muted" title="${new Date(r.ts * 1000).toLocaleString()}">${relTime(r.ts)}</span>
+            <span><strong>${esc(r.kind)}</strong> ${backupStatusPill(r.status)} <span class="muted">${esc((r.message || '').slice(0, 120))}</span></span>
+            <span class="muted">${(r.duration_s || 0).toFixed(0)}s</span>
+          </div>`).join('') : '<div class="empty-state">No backup runs recorded yet.</div>';
+
+        const c = data.config || {};
+        const restic = c.restic || {};
+        document.getElementById('bk-enabled').checked = c.enabled !== false;
+        document.getElementById('bk-schedule').value = c.schedule || '';
+        document.getElementById('bk-timezone').value = c.timezone || '';
+        document.getElementById('bk-maintain-schedule').value = c.maintain_schedule || '';
+        document.getElementById('bk-repository').value = restic.repository || '';
+        document.getElementById('bk-env-file').value = restic.env_file || '';
+        document.getElementById('bk-excludes-file').value = restic.excludes_file || '';
+        document.getElementById('bk-paths').value = (restic.paths || []).join(' ');
+        document.getElementById('bk-dump-dir').value = c.dump_dir || '';
+        document.getElementById('bk-healthcheck').value = c.healthcheck_url || '';
+        document.getElementById('bk-keep-dumps').value = c.keep_dumps_days || 7;
+        document.getElementById('bk-keep-daily').value = restic.keep_daily ?? 7;
+        document.getElementById('bk-keep-last').value = restic.keep_last ?? 1;
+
+        clearTimeout(backupTimer);
+        if (s.status === 'running') backupTimer = setTimeout(loadBackupPanel, 4000);
+      } catch (e) {
+        statusEl.textContent = 'Could not load backup status';
+      }
+    }
+
+    async function openBackupModal() {
+      document.getElementById('backup-modal').classList.remove('hidden');
+      document.getElementById('bk-msg').textContent = '';
+      await loadBackupPanel();
+    }
+
+    function closeBackupModal() {
+      document.getElementById('backup-modal').classList.add('hidden');
+      clearTimeout(backupTimer);
+    }
+
+    async function backupRun(kind) {
+      const msgEl = document.getElementById('bk-msg');
+      msgEl.textContent = '';
+      const res = await apiFetch('/api/backup/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        toast(`Backup ${kind} started`, 'success');
+        await loadBackupPanel();
+      } else {
+        msgEl.textContent = data.error || 'Could not start backup';
+      }
+    }
+
+    function backupSettingsPayload() {
+      const val = (id) => document.getElementById(id)?.value?.trim() || '';
+      const num = (id, def) => { const n = Number(val(id)); return Number.isFinite(n) && val(id) !== '' ? n : def; };
+      return {
+        enabled: document.getElementById('bk-enabled').checked,
+        schedule: val('bk-schedule') || '*-*-* 02:15:00',
+        maintain_schedule: val('bk-maintain-schedule') || 'Sun *-*-* 04:30:00',
+        timezone: val('bk-timezone'),
+        dump_dir: val('bk-dump-dir') || '/var/backups/agentcontrol',
+        keep_dumps_days: num('bk-keep-dumps', 7),
+        healthcheck_url: val('bk-healthcheck'),
+        restic: {
+          repository: val('bk-repository'),
+          password: document.getElementById('bk-password').value,
+          env_file: val('bk-env-file'),
+          excludes_file: val('bk-excludes-file'),
+          paths: val('bk-paths').split(/\s+/).filter(Boolean),
+          keep_daily: num('bk-keep-daily', 7),
+          keep_last: num('bk-keep-last', 1),
+        },
+      };
+    }
+
+    async function saveBackupSettings() {
+      const msgEl = document.getElementById('bk-msg');
+      msgEl.textContent = '';
+      const res = await apiFetch('/api/backup/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(backupSettingsPayload()),
+      });
+      const data = await res.json().catch(() => ({}));
+      msgEl.textContent = res.ok ? 'Saved — timers updated.' : (data.error || 'Save failed');
+      msgEl.style.color = res.ok ? 'var(--green)' : 'var(--red)';
+      if (res.ok) {
+        toast('Backup settings saved', 'success');
+        const pw = document.getElementById('bk-password');
+        if (pw) pw.value = '';
+        await loadBackupPanel();
+      }
+    }
+
+    async function backupTestAlert() {
+      const msgEl = document.getElementById('bk-msg');
+      const res = await apiFetch('/api/backup/test-alert', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      msgEl.textContent = data.ok ? 'Test alert sent through the configured channels.' : (data.error || 'Test failed');
+      msgEl.style.color = data.ok ? 'var(--green)' : 'var(--red)';
+    }
+
+    // ---- opencode model favorites (browser localStorage ↔ panel) ------
+    const MODEL_STORE_KEY = 'opencode.global.dat:model';
+
+    function readBrowserModelStore() {
+      try { return JSON.parse(localStorage.getItem(MODEL_STORE_KEY) || 'null'); } catch { return null; }
+    }
+
+    function mergeModelStores(local, shared) {
+      const clean = (v) => (v && typeof v === 'object') ? v : {};
+      const localS = clean(local), sharedS = clean(shared);
+      const keyOf = (m) => `${m.providerID || ''}/${m.modelID || ''}`;
+      const union = (a, b) => {
+        const seen = new Set((a || []).map(keyOf));
+        return [...(a || []), ...(b || []).filter((m) => m && !seen.has(keyOf(m)))];
+      };
+      const variants = { ...(sharedS.variant || {}), ...(localS.variant || {}) };
+      return {
+        user: union(sharedS.user, localS.user),
+        recent: union(sharedS.recent, localS.recent).slice(0, 30),
+        favorite: union(sharedS.favorite, localS.favorite),
+        variant: variants,
+      };
+    }
+
+    async function pushModelStore() {
+      const msg = document.getElementById('oc-model-store-msg');
+      const store = readBrowserModelStore();
+      if (!store) { msg.textContent = 'No favorites in this browser yet.'; return; }
+      const res = await apiFetch('/api/opencode/model-store', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model_store: store }),
+      });
+      msg.textContent = res.ok ? 'Saved on panel — publish it via Fleet → Shared settings.' : 'Save failed';
+      msg.style.color = res.ok ? 'var(--green)' : 'var(--red)';
+    }
+
+    async function applyModelStore() {
+      const msg = document.getElementById('oc-model-store-msg');
+      const res = await apiFetch('/api/opencode/model-store');
+      const data = await res.json().catch(() => ({}));
+      const shared = data.model_store;
+      if (!shared || !Object.keys(shared).length) { msg.textContent = 'Nothing stored on the panel yet.'; return; }
+      const merged = mergeModelStores(readBrowserModelStore(), shared);
+      localStorage.setItem(MODEL_STORE_KEY, JSON.stringify(merged));
+      msg.textContent = 'Merged into this browser — reload OpenCode to see the favorites.';
+      msg.style.color = 'var(--green)';
+    }
 
     function notificationPayload() {
       const events = {};
@@ -2329,6 +2526,11 @@
       closeLogsModal,
       closeMetricsModal,
       closeNotificationsModal,
+      closeBackupModal,
+      backupRun,
+      backupTestAlert,
+      pushModelStore,
+      applyModelStore,
       closeProxyModal,
       closeSettingsModal,
       closeStartModal,
@@ -2350,6 +2552,7 @@
       openLogsModal: () => refreshLogs(),
       openMetricsModal,
       openNotificationsModal,
+      openBackupModal,
       openOpencodeModal,
       closeOpencodeModal,
       openProxyModal,
@@ -2378,6 +2581,7 @@
       saveBridgeSettings,
       saveDefaultModel,
       saveNotifications,
+      saveBackupSettings,
       saveOpencodeNetwork,
       testOpencodeNetwork,
       saveOpencodeSettings,

@@ -40,6 +40,7 @@ task needs depth. Never read `templates/index.html` (1.9k lines) or
 | Install / update / TLS / rollback / outages | `docs/OPERATIONS.md` |
 | Endpoint list + auth model | `docs/API.md` |
 | Config keys, env vars, state files | `docs/CONFIG.md` |
+| Backup config + ops | `docs/CONFIG.md` § Backup, `docs/OPERATIONS.md` § Backup operations |
 | Process tree, worker/OpenCode/Fleet flows | `docs/ARCHITECTURE.md` |
 | Local dev, tests, release checklist | `docs/DEVELOPMENT.md` |
 | Fleet KV budget + polling rules | `fleet/CLOUDFLARE.md` |
@@ -69,9 +70,10 @@ task needs depth. Never read `templates/index.html` (1.9k lines) or
 | Public status page | `templates/status.html` |
 | HTTPS front + Caddy | `scripts/tls_front.py`, `scripts/install-caddy.sh`, `scripts/enable-caddy.sh` |
 | Install / update / maintenance | `install.sh`, `scripts/panel-update.sh`, `bootstrap.sh`, `scripts/maintenance.py`, `scripts/install-fail2ban.sh`, `scripts/install-logrotate.sh`, `agentcontrol-maintenance.*` |
+| Backup (nightly dumps + restic) | `scripts/backup.py`, `panel/backup_config.py`, `panel/routes/backup.py`, `agentcontrol-backup.*` |
 | OpenCode install/update (pinned) | `scripts/install-opencode.sh`, `scripts/update-opencode.sh`, `scripts/build-opencode-web.sh`, `scripts/opencode-versions.sh`, `scripts/cleanup-builds.sh` |
 | Version sync / password reset | `scripts/sync-versions.py`, `scripts/set-password.py` |
-| Fleet | `fleet/src/index.ts`, `fleet/public/index.html`, `fleet/wrangler.jsonc` |
+| Fleet | `fleet/src/index.ts`, `fleet/src/settings.ts`, `fleet/public/index.html`, `fleet/wrangler.jsonc` |
 | Tests / CI | `tests/`, `.github/workflows/ci.yml` |
 
 ## Runtime (do not change without updating docs/OPERATIONS.md)
@@ -133,6 +135,11 @@ task needs depth. Never read `templates/index.html` (1.9k lines) or
   sends Telegram/webhook/email/ntfy alerts from `notifications.yaml`.
 - CSP uses a per-request nonce; panel JavaScript is external (`static/panel.js`).
   Do not add inline handlers — use `data-action` and the delegated dispatcher.
+- `agentcontrol-backup.timer` runs `scripts/backup.py` nightly: DB dumps via
+  `docker exec` (postgres/pgvector, mariadb, mysql, mongo, redis) + host restic.
+  Config: nested `backup:` in `config.yaml`; secrets in `backup.restic.env_file`
+  (`/etc/agentcontrol/backup.env`, 0600). Status: `state_dir/backup-status.json`,
+  `backup_runs` table; the `backup` health check drives monitor alerts.
 - A daily `agentcontrol-maintenance.timer` prunes metrics/health/audit, backs up
   `/etc/agentcontrol` + SQLite, cleans old OpenCode builds and checks versions.
 - OpenCode upgrades go through `scripts/update-opencode.sh` (digest verification,

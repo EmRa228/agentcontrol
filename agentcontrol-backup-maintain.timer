@@ -1,0 +1,10 @@
+[Unit]
+Description=Run AgentControl backup maintenance weekly (schedule in Settings → Backup)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:30:00
+Persistent=true
+Unit=agentcontrol-backup-maintain.service
+
+[Install]
+WantedBy=timers.target

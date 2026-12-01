@@ -107,6 +107,30 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   http://127.0.0.1:30328/api/status
 ```
 
+## Backup operations
+
+- Nightly: `agentcontrol-backup.timer` → `scripts/backup.py run` (dumps +
+  restic). Weekly: `agentcontrol-backup-maintain.timer` → `run --maintain`
+  (forget + prune). Manual: panel → Backup → Run now / Verify / Retention.
+- Status: panel Backup modal, `/api/backup`, `state_dir/backup-status.json`,
+  `journalctl -u agentcontrol-backup.service`, `state_dir/backup.log`.
+- Discovered DB containers: `scripts/backup.py discover`. Engines: postgres /
+  pgvector (`pg_dump -Fc` + globals), mariadb / mysql (all-databases dump),
+  mongo (archive), redis (`BGSAVE`; volume file is in the restic paths).
+- Restore a DB dump: `docker exec -i <container> pg_restore -U <user> -d <db>
+  --clean < dump.dump` (pg) or `mariadb < all-databases.sql`. Restore host
+  files: `restic restore latest --target / --include <path>` (repository and
+  password from `backup.restic.env_file`).
+- Migrating from the old `/opt/dockerbackup` setup: `install.sh` imports
+  `/opt/dockerbackup/.env` (repository, AWS keys, retention) into
+  `config.yaml backup:` + `/etc/agentcontrol/backup.env` and disables the
+  legacy `vps-backup-*` timers automatically.
+- The runner needs no Docker image and no build step — dumps use `docker exec`
+  and restic runs from the host (`/usr/bin/restic`). If restic is missing,
+  install the static binary before enabling backups.
+- Failures alert via the `backup` event in `notifications.yaml` and store
+  incidents; a stale status (>3 days) also warns in `/api/health`.
+
 ## Common failures
 
 | Symptom | Check |

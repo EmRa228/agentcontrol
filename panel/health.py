@@ -70,6 +70,7 @@ def collect_health(
     cert_warn_days: int = 21,
     cert_crit_days: int = 7,
     update_available: bool = False,
+    backup: dict | None = None,
     extra: dict | None = None,
 ) -> dict[str, Any]:
     disk = disk_usage(disk_path)
@@ -111,6 +112,13 @@ def collect_health(
     add("workers", "ok", f"{workers_running}/{workers_total} workers running", workers_running)
     if update_available:
         add("update", "info", "panel update available")
+    if backup and backup.get("status") != "info":
+        add(
+            str(backup.get("key") or "backup"),
+            str(backup.get("status") or "info"),
+            str(backup.get("message") or ""),
+            backup.get("value"),
+        )
 
     return {
         "status": level,

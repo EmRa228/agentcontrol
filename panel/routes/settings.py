@@ -105,6 +105,117 @@ def api_settings_opencode_save():
     return jsonify({"ok": True, "secrets": secrets})
 
 
+# -- fleet settings sync ----------------------------------------------------
+
+MODEL_STORE_FILE = "opencode-model-store.json"
+
+
+def _model_store_path():
+    from pathlib import Path
+
+    return Path(str(STATE_DIR)) / MODEL_STORE_FILE
+
+
+def _read_opencode_config() -> dict:
+    import json
+
+    from pathlib import Path
+
+    path = opencode_panel.global_config_file(CFG)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+
+
+def _read_model_store() -> dict:
+    import json
+
+    try:
+        return json.loads(_model_store_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+
+
+@bp.get("/api/settings/sync")
+def api_settings_sync_export():
+    """Full OpenCode settings blob for Fleet-based cross-server sync (admin)."""
+    return jsonify(
+        {
+            "version": 1,
+            "opencode_secrets": opencode_panel.load_secrets(CFG),
+            "opencode_json": _read_opencode_config(),
+            "model_store": _read_model_store(),
+        }
+    )
+
+
+@bp.post("/api/settings/sync")
+def api_settings_sync_apply():
+    """Apply a shared settings blob from Fleet (admin)."""
+    import json
+    from pathlib import Path
+
+    data = request.get_json(silent=True) or {}
+    applied: list[str] = []
+    errors: list[str] = []
+    secrets = data.get("opencode_secrets")
+    if isinstance(secrets, dict) and secrets:
+        opencode_panel.save_secrets(CFG, secrets)
+        applied.append("opencode_secrets")
+    opencode_json = data.get("opencode_json")
+    if isinstance(opencode_json, dict) and opencode_json:
+        path = opencode_panel.global_config_file(CFG)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(opencode_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            path.chmod(0o600)
+            applied.append("opencode_json")
+        except OSError as exc:
+            errors.append(f"opencode_json: {exc}")
+    model_store = data.get("model_store")
+    if isinstance(model_store, dict) and model_store:
+        store_path = _model_store_path()
+        try:
+            store_path.parent.mkdir(parents=True, exist_ok=True)
+            store_path.write_text(json.dumps(model_store, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            store_path.chmod(0o600)
+            applied.append("model_store")
+        except OSError as exc:
+            errors.append(f"model_store: {exc}")
+    if data.get("restart_serve"):
+        try:
+            opencode_panel.start_serve_process(CFG, STATE_DIR, serve_password_for_panel(), force=True)
+            applied.append("restart_serve")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"restart_serve: {exc}")
+    audit_log.record(STORE, "settings.sync", target="opencode", detail={"applied": applied, "errors": errors})
+    code = 200 if applied and not errors else (207 if applied else 400)
+    return jsonify({"ok": bool(applied) and not errors, "applied": applied, "errors": errors}), code
+
+
+@bp.get("/api/opencode/model-store")
+def api_model_store_get():
+    return jsonify({"model_store": _read_model_store()})
+
+
+@bp.post("/api/opencode/model-store")
+def api_model_store_put():
+    data = request.get_json(silent=True) or {}
+    store = data.get("model_store")
+    if not isinstance(store, dict):
+        return jsonify({"error": "model_store must be an object"}), 400
+    path = _model_store_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(store, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        path.chmod(0o600)
+    except OSError as exc:
+        return jsonify({"error": str(exc)}), 500
+    audit_log.record(STORE, "opencode.model_store", target="opencode")
+    return jsonify({"ok": True})
+
+
 @bp.post("/api/settings/opencode/remote/refresh")
 def api_settings_opencode_remote_refresh():
     result = opencode_panel.try_refresh_remote_url(CFG, STATE_DIR, read_panel_password())

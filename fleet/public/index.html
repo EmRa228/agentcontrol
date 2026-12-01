@@ -74,6 +74,9 @@
     .section { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; margin-bottom: 16px; }
     .section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
     .section-title { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
+    .shared-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); justify-content: space-between; flex-wrap: wrap; }
+    .shared-servers { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+    .shared-server-row { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; color: var(--text); }
     .overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px; }
     .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
     .stat .label { font-size: .62rem; color: var(--muted); text-transform: uppercase; }
@@ -193,6 +196,7 @@
       <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
       <button class="btn btn-primary btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Shared settings</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>
       <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button>
       <button class="btn btn-ghost btn-sm" type="button" id="panel-update-all-btn" onclick="updateAllPanels()">Update all panels</button>
@@ -311,6 +315,45 @@
         <button class="btn btn-primary btn-sm" type="button" onclick="saveNotify()">Save</button>
       </div>
       <p id="notify-err" class="err"></p>
+    </div>
+  </div>
+
+  <div id="shared-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2>Shared settings</h2><button type="button" class="modal-close-x" onclick="closeSharedModal()" aria-label="Close">×</button></div>
+      <p class="sub">Sync OpenCode settings (provider keys, default model, opencode.json, model favorites) between servers. Secrets are encrypted at rest when FLEET_ENC_KEY is set.</p>
+
+      <div class="section-title">Pull from a server</div>
+      <div class="modal-grid">
+        <div><label>Source server</label><select id="shared-pull-server"></select></div>
+        <div><label>Key (optional)</label><input id="shared-pull-key" placeholder="e.g. opencode-main"></div>
+      </div>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="sharedPull()">Pull settings from server</button>
+
+      <div class="section-title">Shared entries</div>
+      <div id="shared-list" class="shared-list">Loading…</div>
+
+      <div class="section-title">Push an entry to servers</div>
+      <div class="modal-grid">
+        <div><label>Entry</label><select id="shared-push-key"></select></div>
+        <div><label>Restart OpenCode serve after apply</label>
+          <select id="shared-push-restart"><option value="1">Yes</option><option value="0" selected>No</option></select></div>
+      </div>
+      <div id="shared-push-servers" class="shared-servers"></div>
+      <button class="btn btn-primary btn-sm" type="button" onclick="sharedPush()">Push to selected servers</button>
+
+      <div class="section-title">Add / replace manually</div>
+      <div class="modal-grid">
+        <div><label>Key</label><input id="shared-new-key" placeholder="opencode-main"></div>
+        <div><label>Name</label><input id="shared-new-name" placeholder="Main OpenCode settings"></div>
+      </div>
+      <textarea id="shared-new-json" rows="6" placeholder='{"opencode_secrets": {}, "opencode_json": {}, "model_store": {}}'></textarea>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="sharedSaveManual()">Save entry</button>
+
+      <p id="shared-err" class="err"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeSharedModal()">Close</button>
+      </div>
     </div>
   </div>
 
@@ -1070,6 +1113,136 @@
       }
     }
     function closeNotifyModal() { document.getElementById('notify-modal').classList.add('hidden'); }
+
+    // ---- shared settings (opencode sync) ------------------------------
+    let sharedEntries = [];
+
+    function sharedErr(msg, ok) {
+      const el = document.getElementById('shared-err');
+      el.textContent = msg || '';
+      el.style.color = ok ? 'var(--green)' : 'var(--red)';
+    }
+
+    function renderSharedList() {
+      const list = document.getElementById('shared-list');
+      const sel = document.getElementById('shared-push-key');
+      const servers = lastSnapshot?.servers || [];
+      const online = servers.filter(s => s.online && !s.paused);
+      const pullSel = document.getElementById('shared-pull-server');
+      pullSel.innerHTML = servers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}${s.online ? '' : ' (offline)'}</option>`).join('');
+      sel.innerHTML = sharedEntries.length ? sharedEntries.map(e => `<option value="${esc(e.key)}">${esc(e.name)} — from ${esc(e.source)}</option>`).join('') : '<option value="">No shared entries yet</option>';
+      document.getElementById('shared-push-servers').innerHTML = online.length
+        ? online.map(s => `<label class="shared-server-row"><input type="checkbox" value="${esc(s.id)}" style="width:auto"> ${esc(s.name)}</label>`).join('')
+        : '<span class="sub">No online servers to push to.</span>';
+      list.innerHTML = sharedEntries.length ? sharedEntries.map(e => `
+        <div class="shared-row">
+          <span><strong>${esc(e.name)}</strong> <span class="sub">key: ${esc(e.key)}</span></span>
+          <span class="sub">source: ${esc(e.source)} · by ${esc(e.updatedBy)} · ${new Date(e.updatedAt).toLocaleString()}</span>
+          <button class="btn btn-danger btn-sm" type="button" onclick="sharedDelete('${esc(e.key)}')">Delete</button>
+        </div>`).join('') : '<span class="sub">Nothing shared yet — pull from a server above.</span>';
+    }
+
+    async function refreshShared() {
+      try {
+        const res = await api('/api/fleet/settings');
+        sharedEntries = (await res.json()).entries || [];
+        renderSharedList();
+      } catch (e) {
+        sharedErr(e.message || 'Could not load shared settings');
+      }
+    }
+
+    async function openSharedModal() {
+      document.getElementById('shared-modal').classList.remove('hidden');
+      sharedErr('');
+      await refreshShared();
+    }
+
+    function closeSharedModal() { document.getElementById('shared-modal').classList.add('hidden'); }
+
+    async function sharedPull() {
+      const serverId = document.getElementById('shared-pull-server').value;
+      if (!serverId) { sharedErr('Pick a source server'); return; }
+      sharedErr('Pulling…');
+      try {
+        const res = await api('/api/fleet/settings/pull', {
+          method: 'POST',
+          body: JSON.stringify({
+            server: serverId,
+            key: document.getElementById('shared-pull-key').value.trim() || undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) { sharedErr(data.error || 'Pull failed'); return; }
+        sharedEntries = data.entries || [];
+        renderSharedList();
+        sharedErr(`Saved from server. ${sharedEntries.length} shared entr${sharedEntries.length === 1 ? 'y' : 'ies'}.`, true);
+      } catch (e) {
+        sharedErr(e.message || 'Pull failed');
+      }
+    }
+
+    async function sharedPush() {
+      const key = document.getElementById('shared-push-key').value;
+      if (!key) { sharedErr('Nothing to push'); return; }
+      const servers = Array.from(document.querySelectorAll('#shared-push-servers input:checked')).map(i => i.value);
+      if (!servers.length) { sharedErr('Select at least one server'); return; }
+      const restart = document.getElementById('shared-push-restart').value === '1';
+      sharedErr('Pushing…');
+      try {
+        const res = await api('/api/fleet/settings/push', {
+          method: 'POST',
+          body: JSON.stringify({ key, servers, restart_serve: restart }),
+        });
+        const data = await res.json();
+        const bad = (data.results || []).filter(r => !r.ok);
+        if (!data.ok) sharedErr(`Push failed on: ${bad.map(r => `${r.server} (${r.status || r.error})`).join(', ')}`);
+        else sharedErr(`Pushed to ${data.results.length} server${data.results.length === 1 ? '' : 's'}.`, true);
+      } catch (e) {
+        sharedErr(e.message || 'Push failed');
+      }
+    }
+
+    async function sharedSaveManual() {
+      const keyEl = document.getElementById('shared-new-key');
+      const key = keyEl.value.trim();
+      let payload;
+      try {
+        payload = JSON.parse(document.getElementById('shared-new-json').value || '{}');
+      } catch (e) {
+        sharedErr('Invalid JSON payload');
+        return;
+      }
+      if (!key || !Object.keys(payload).length) { sharedErr('Key and payload are required'); return; }
+      try {
+        const res = await api('/api/fleet/settings', {
+          method: 'POST',
+          body: JSON.stringify({ key, name: document.getElementById('shared-new-name').value.trim() || key, payload, source: 'manual' }),
+        });
+        const data = await res.json();
+        if (!res.ok) { sharedErr(data.error || 'Save failed'); return; }
+        sharedEntries = data.entries || [];
+        keyEl.value = '';
+        document.getElementById('shared-new-name').value = '';
+        document.getElementById('shared-new-json').value = '';
+        renderSharedList();
+        sharedErr('Entry saved.', true);
+      } catch (e) {
+        sharedErr(e.message || 'Save failed');
+      }
+    }
+
+    async function sharedDelete(key) {
+      if (!confirm(`Delete shared entry "${key}"?`)) return;
+      try {
+        const res = await api(`/api/fleet/settings/${encodeURIComponent(key)}`, { method: 'DELETE' });
+        if (!res.ok) { sharedErr('Delete failed'); return; }
+        sharedEntries = sharedEntries.filter(e => e.key !== key);
+        renderSharedList();
+      } catch (e) {
+        sharedErr(e.message || 'Delete failed');
+      }
+    }
 
     function notifyPayload() {
       return {

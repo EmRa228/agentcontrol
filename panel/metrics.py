@@ -185,5 +185,11 @@ def prometheus_text(*, sample: dict, health: dict, workers_running: int, workers
         "# HELP agentcontrol_update_available Panel update available (1/0)",
         "# TYPE agentcontrol_update_available gauge",
         f"agentcontrol_update_available {1 if health.get('update_available') else 0}",
+        "# HELP agentcontrol_backup_last_success_ts Epoch time of the last successful backup",
+        "# TYPE agentcontrol_backup_last_success_ts gauge",
+        f"agentcontrol_backup_last_success_ts {health.get('backup', {}).get('last_run_ts') or 0}",
+        "# HELP agentcontrol_backup_ok Last backup finished successfully (1/0)",
+        "# TYPE agentcontrol_backup_ok gauge",
+        f"agentcontrol_backup_ok {1 if health.get('backup', {}).get('status') in ('ok', 'ok_with_errors') else 0}",
     ]
     return "\n".join(lines) + "\n"

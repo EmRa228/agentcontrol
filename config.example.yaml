@@ -60,6 +60,10 @@ opencode_secrets_file: /etc/agentcontrol/opencode-secrets.json
 opencode_env_file: /etc/agentcontrol/opencode-providers.env
 opencode_serve_password_file: /etc/agentcontrol/opencode-serve-password
 
+# Fleet OpenCode button on TOTP-protected panels: one-time launch-token SSO
+# (single-use, short TTL, minted only through authenticated Fleet calls).
+opencode_sso_with_totp: true
+
 # --- Security, monitoring and alerts -----------------------------------------
 max_login_attempts: 10      # per client before a temporary lockout
 lockout_seconds: 300        # 5 minutes
@@ -79,3 +83,35 @@ terminal_max_seconds: 3600
 notifications_file: /etc/agentcontrol/notifications.yaml
 
 # Cursor edge bridge: use /etc/agentcontrol/.env (see .env.example), not this file, for IPs.
+
+# --- Backup (restic + DB dumps; enabled by default once a repo is set) --------
+# Schedule uses systemd OnCalendar format in the server's local timezone.
+# Secrets (RESTIC_PASSWORD / AWS keys) live in backup.restic.env_file (0600).
+# backup:
+#   enabled: true
+#   schedule: "*-*-* 02:15:00"          # nightly run
+#   maintain_schedule: "Sun *-*-* 04:30:00"  # weekly forget+prune
+#   timezone: ""                        # optional, e.g. Asia/Tehran
+#   dump_dir: /var/backups/agentcontrol
+#   keep_dumps_days: 7
+#   alert_on_failure: true              # via notifications.yaml channels
+#   healthcheck_url: ""                 # optional ping on start/fail
+#   databases:
+#     auto_discover: true
+#     containers: []                    # explicit list overrides discovery
+#     skip: []
+#     image_substrings: [postgres, pgvector, mariadb, mysql, mongo, redis]
+#   restic:
+#     repository: ""                    # s3:https://... | sftp: | rest: | /path
+#     password: ""
+#     env_file: /etc/agentcontrol/backup.env
+#     paths: [/etc, /opt, /root, /srv, /var/backups/agentcontrol, /var/lib/docker/volumes, /etc/agentcontrol]
+#     excludes_file: /etc/agentcontrol/restic-excludes.txt
+#     keep_last: 1
+#     keep_daily: 7
+#     keep_within_weekly: 30d
+#     keep_within_monthly: 90d
+#     maintain_check_mode: none         # none | metadata | subset
+#     maintain_check_subset: 0.2%
+#     verify_mode: snapshots            # none | snapshots | subset
+#     verify_subset: 0.2%

@@ -9,6 +9,17 @@ import {
 } from "./notify";
 import { json } from "./http";
 import {
+  emptySharedStore,
+  deleteEntry,
+  putEntry,
+  publicSharedEntry,
+  readSharedStore,
+  revealSharedEntry,
+  sanitizeKey,
+  type SharedStore,
+  type SyncPayload,
+} from "./settings";
+import {
   createFleetSession,
   fleetPasswordConfigured,
   protectSecret,
@@ -702,6 +713,54 @@ async function pushProxyToServers(kv: KVNamespace, config: Record<string, unknow
   return results;
 }
 
+async function pushSharedToServers(
+  kv: KVNamespace,
+  payload: SyncPayload,
+  serverIds: string[],
+  restartServe: boolean,
+  env: Env,
+) {
+  const servers = (await readServers(kv, env)).filter((s) => !s.paused);
+  const targets = serverIds.length ? servers.filter((s) => serverIds.includes(s.id)) : servers;
+  const body = { ...payload, restart_serve: restartServe };
+  const results = [];
+  for (const server of targets) {
+    try {
+      const res = await proxyAgent(server, "/api/settings/sync", "POST", body);
+      results.push({
+        server: server.name,
+        id: server.id,
+        ok: res.ok,
+        status: res.status,
+        body: await readJsonSafe(res),
+      });
+    } catch (e) {
+      results.push({ server: server.name, id: server.id, ok: false, error: String(e) });
+    }
+  }
+  return results;
+}
+
+async function pullSharedFromServer(kv: KVNamespace, serverId: string, env: Env) {
+  const servers = (await readServers(kv, env));
+  const server = servers.find((s) => s.id === serverId);
+  if (!server) return { error: "unknown server id" };
+  try {
+    const res = await proxyAgent(server, "/api/settings/sync", "GET");
+    const data = (await readJsonSafe(res)) as Record<string, unknown>;
+    if (!res.ok) return { error: `panel responded ${res.status}`, detail: data };
+    const payload: SyncPayload = {
+      version: 1,
+      opencode_secrets: (data.opencode_secrets || {}) as Record<string, string>,
+      opencode_json: (data.opencode_json || {}) as Record<string, unknown>,
+      model_store: (data.model_store || {}) as Record<string, unknown>,
+    };
+    return { payload, source: server.name };
+  } catch (e) {
+    return { error: String(e) };
+  }
+}
+
 async function updateAllPanels(kv: KVNamespace, env?: Env) {
   const servers = (await readServers(kv, env)).filter((s) => !s.paused);
   const results: Array<Record<string, unknown>> = [];
@@ -1025,6 +1084,72 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (path === "/api/fleet/proxy/push" && request.method === "POST") {
     const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const results = await pushProxyToServers(env.KV, data, env);
+    return json({ ok: results.every((r) => r.ok), results });
+  }
+
+  // ---- shared settings (opencode sync between servers) ----------------------
+  if (path === "/api/fleet/settings" && request.method === "GET") {
+    const store = await readSharedStore(env.KV);
+    return json({ entries: Object.values(store.entries).map(publicSharedEntry) });
+  }
+
+  if (path === "/api/fleet/settings" && request.method === "POST") {
+    const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const key = sanitizeKey(String(data.key || data.name || ""));
+    if (!key) return json({ error: "key or name is required" }, 400);
+    const payload = (data.payload || {}) as SyncPayload;
+    if (!payload || typeof payload !== "object" || Object.keys(payload).length === 0) {
+      return json({ error: "payload is required" }, 400);
+    }
+    const name = String(data.name || key);
+    await putEntry(env.KV, env, {
+      key,
+      name,
+      source: String(data.source || "manual"),
+      updatedBy: "fleet",
+      payload,
+    });
+    const store: SharedStore = await readSharedStore(env.KV);
+    return json({ ok: true, entries: Object.values(store.entries).map(publicSharedEntry) });
+  }
+
+  if (path.startsWith("/api/fleet/settings/") && request.method === "DELETE") {
+    const key = path.slice("/api/fleet/settings/".length);
+    const removed = await deleteEntry(env.KV, key);
+    return json({ ok: removed }, removed ? 200 : 404);
+  }
+
+  if (path === "/api/fleet/settings/pull" && request.method === "POST") {
+    const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const serverId = String(data.server || "");
+    if (!serverId) return json({ error: "server id is required" }, 400);
+    const result = await pullSharedFromServer(env.KV, serverId, env);
+    if ("error" in result) return json(result, 502);
+    const key = sanitizeKey(String(data.key || result.source || "shared"));
+    await putEntry(env.KV, env, {
+      key,
+      name: String(data.name || key),
+      source: result.source,
+      updatedBy: "fleet",
+      payload: result.payload,
+    });
+    const store = await readSharedStore(env.KV);
+    return json({ ok: true, key, entries: Object.values(store.entries).map(publicSharedEntry) });
+  }
+
+  if (path === "/api/fleet/settings/push" && request.method === "POST") {
+    const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const key = sanitizeKey(String(data.key || ""));
+    const serverIds = Array.isArray(data.servers) ? (data.servers as string[]).map(String) : [];
+    if (!key) return json({ error: "key is required" }, 400);
+    const store = await readSharedStore(env.KV);
+    const entry = store.entries[key];
+    if (!entry) return json({ error: "unknown shared settings key" }, 404);
+    const payload = await revealSharedEntry(entry, env);
+    if (!payload || Object.keys(payload).length === 0) {
+      return json({ error: "shared entry is empty or FLEET_ENC_KEY changed" }, 500);
+    }
+    const results = await pushSharedToServers(env.KV, payload, serverIds, Boolean(data.restart_serve), env);
     return json({ ok: results.every((r) => r.ok), results });
   }
 

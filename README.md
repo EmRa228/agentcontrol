@@ -136,11 +136,31 @@ One shared `opencode serve` on loopback `4096`, opened per project from the pane
 `/var/lib/agentcontrol/opencode-install.log` if it fails. Provider keys are managed
 in Settings → OpenCode; ChatGPT Plus/Pro uses OpenCode's headless OAuth flow.
 
+## Backup
+
+- Host-native: DB dumps via `docker exec` (postgres, pgvector, mariadb, mysql,
+  mongo, redis auto-discovered) + `restic` from the host — no runner image and
+  nothing to build, so nightly runs cannot break on a failed image build.
+- Enabled by default after `install.sh` (timers `agentcontrol-backup.timer` /
+  `-maintain.timer`); schedules, repository and retention are editable in
+  Settings → Backup. Secrets live in `/etc/agentcontrol/backup.env` (0600).
+- Status, history, manual run/verify and alert test in the Backup modal;
+  failures alert through the normal notification channels and `/api/health`.
+- Existing `/opt/dockerbackup` setups are imported automatically and their
+  `vps-backup-*` timers retired on the next `install.sh` run.
+
 ## Fleet (multi-server)
 
 One dashboard for all servers, no central VPS. Deploy steps:
 [fleet/README.md](fleet/README.md). Polling/KV limits:
 [fleet/CLOUDFLARE.md](fleet/CLOUDFLARE.md).
+
+- **Shared settings:** pull OpenCode settings (provider keys, default model,
+  opencode.json, model favorites) from any server into Fleet, then push to any
+  subset of servers — no more per-server drift. Secrets are AES-GCM encrypted
+  in KV when `FLEET_ENC_KEY` is set.
+- TOTP-protected panels keep working: the Fleet OpenCode button uses a one-time
+  launch-token SSO (`opencode_sso_with_totp: false` to disable).
 
 ## API and docs
 

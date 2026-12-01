@@ -55,6 +55,41 @@ Per-project overrides: `<folder>/.agentcontrol-ignore` hides a folder;
 `exclude_dirs` in the shipped example contains incident/scratch names — treat it as
 host-local policy, not product behavior.
 
+## Backup (`backup:` in `config.yaml`)
+
+Host-native backups: DB dumps via `docker exec` (no runner image to build) plus
+host `restic`. Installed by `install.sh` (`agentcontrol-backup.timer` nightly,
+`agentcontrol-backup-maintain.timer` weekly forget+prune; schedules editable in
+Settings → Backup via timer drop-ins).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | master switch; timers are disabled when `false` |
+| `schedule` | `*-*-* 02:15:00` | systemd OnCalendar (server TZ; `timezone` overrides) |
+| `maintain_schedule` | `Sun *-*-* 04:30:00` | restic forget+prune cadence |
+| `timezone` | `""` | optional, e.g. `Asia/Tehran` |
+| `dump_dir` | `/var/backups/agentcontrol` | logical dumps per container |
+| `keep_dumps_days` | `7` | local dump retention |
+| `alert_on_failure` | `true` | alerts via `notifications.yaml` (`backup` event) |
+| `healthcheck_url` | `""` | optional ping (`/fail` suffix on failure) |
+| `databases.auto_discover` | `true` | find DB containers automatically |
+| `databases.containers` | `[]` | explicit list overrides discovery |
+| `databases.skip` | `[]` | container names to skip |
+| `databases.image_substrings` | postgres, pgvector, mariadb, mysql, mongo, redis | discovery matchers |
+| `restic.repository` | `""` | `s3:` / `sftp:` / `rest:` / local path |
+| `restic.password` | `""` | repo password (prefer `env_file`) |
+| `restic.env_file` | `""` | file with `RESTIC_*`/`AWS_*` keys (0600) |
+| `restic.paths` | see example | host paths in every snapshot |
+| `restic.excludes_file` | `""` | restic exclude patterns |
+| `restic.keep_last/daily/within_*` | 1 / 7 / 30d / 90d | retention |
+| `restic.maintain_check_mode` | `none` | `metadata` / `subset` restic check |
+| `restic.verify_mode` | `snapshots` | post-run verification level |
+
+State: `state_dir/backup-status.json` (last run), `backup.log`, `backup_runs`
+table in `panel.db` (60 days). Health check `backup` appears in `/api/health`
+and drives monitor alerts. CLI: `scripts/backup.py run [--maintain|--verify-only]`,
+`discover`, `import-legacy /opt/dockerbackup/.env`, `status`.
+
 ## Environment variables
 
 `PORT`, `SCAN_ROOT`, `IDLE_RELEASE_SECONDS`, `API_KEY_FILE`, `AUTH_PASSWORD_FILE`,

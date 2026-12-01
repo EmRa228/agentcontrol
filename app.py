@@ -68,6 +68,7 @@ import panel_sessions
 import panel_totp
 from panel import audit as audit_log
 from panel import health as health_mod
+from panel import backup_config as backup_mod
 from panel import metrics as metrics_mod
 from panel import security as security_mod
 from panel import terminal as terminal_mod
@@ -552,10 +553,29 @@ def resolve_actor() -> dict | None:
     return None
 
 
+def opencode_sso_with_totp() -> bool:
+    """Allow the one-time launch-token SSO even when TOTP is enabled.
+
+    The token is minted only through authenticated Fleet API calls and is
+    single-use with a short TTL; this keeps the Fleet "OpenCode" button working
+    on TOTP-protected panels. Set `opencode_sso_with_totp: false` to disable.
+    """
+    value = CFG.get("opencode_sso_with_totp", True)
+    if isinstance(value, str):
+        return value.strip().lower() not in {"0", "false", "no", "off"}
+    return bool(value)
+
+
 def required_role(path: str, method: str) -> str:
+    if path.startswith("/api/v1/"):
+        path = "/api" + path[len("/api/v1"):]
     if path.startswith(("/api/tokens", "/api/audit", "/api/notifications", "/api/terminal", "/api/agent")):
         return security_mod.ROLE_ADMIN
     if path.startswith("/api/settings"):
+        return security_mod.ROLE_ADMIN
+    if path.startswith("/api/backup/settings"):
+        return security_mod.ROLE_ADMIN
+    if path.startswith("/api/backup/test-alert"):
         return security_mod.ROLE_ADMIN
     if path.startswith("/api/opencode/update") or path.startswith("/api/opencode/restart"):
         return security_mod.ROLE_ADMIN
@@ -2048,6 +2068,8 @@ def panel_health_snapshot(state: dict | None = None) -> dict:
     running = [name for name, info in state.items() if info.get("pid") and is_running(info["pid"])]
     version = load_version().get("version", "0.0.0")
     update_available = STORE.meta_get("update_available", "0") == "1"
+    backup_cfg = backup_mod.normalize_backup(CFG.get("backup"))
+    backup_status = backup_mod.load_backup_status(STATE_DIR)
     snapshot = health_mod.collect_health(
         state_dir=STATE_DIR,
         version=version,
@@ -2062,7 +2084,17 @@ def panel_health_snapshot(state: dict | None = None) -> dict:
         cert_warn_days=SETTINGS.cert_warn_days,
         cert_crit_days=SETTINGS.cert_crit_days,
         update_available=update_available,
-        extra={"hostname": socket.gethostname(), "public_hostname": CFG.get("public_hostname", "")},
+        backup=backup_mod.backup_check(
+            backup_status, enabled=bool(backup_cfg.get("enabled", True)),
+        ),
+        extra={
+            "hostname": socket.gethostname(),
+            "public_hostname": CFG.get("public_hostname", ""),
+            "backup": {
+                **{k: backup_status.get(k) for k in ("status", "kind", "last_run_ts", "duration_s", "message")},
+                "enabled": bool(backup_cfg.get("enabled", True)),
+            },
+        },
     )
     snapshot["workers"] = {
         name: {"running": bool(info.get("pid") and is_running(info["pid"]))}
@@ -2147,6 +2179,7 @@ MONITOR = Monitor(
 
 
 from panel.routes import auth as _routes_auth  # noqa: E402
+from panel.routes import backup as _routes_backup  # noqa: E402
 from panel.routes import opencode as _routes_opencode  # noqa: E402
 from panel.routes import ops as _routes_ops  # noqa: E402
 from panel.routes import proxy as _routes_proxy  # noqa: E402
@@ -2156,6 +2189,7 @@ from panel.routes import workers as _routes_workers  # noqa: E402
 
 for _routes in (
     _routes_auth,
+    _routes_backup,
     _routes_workers,
     _routes_opencode,
     _routes_proxy,

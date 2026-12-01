@@ -91,7 +91,7 @@ def api_fleet_sso():
             status=401,
             content_type="text/plain",
         )
-    if panel_totp.totp_enabled():
+    if panel_totp.totp_enabled() and not opencode_sso_with_totp():
         return redirect("/")
     response = redirect(opencode_panel.opencode_public_path(directory), code=302)
     set_session_cookie(response, create_session())
