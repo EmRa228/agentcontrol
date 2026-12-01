@@ -75,7 +75,7 @@ git_fetch_timeout() {
 }
 
 ensure_repo() {
-  SCRIPT_DIR="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
   if [[ "${SCRIPT_DIR}" == "${INSTALL_DIR}" ]] && [[ -d "${INSTALL_DIR}/.git" ]]; then
     log "Pulling latest code"
