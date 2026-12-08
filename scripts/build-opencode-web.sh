@@ -10,7 +10,8 @@ if [[ "$("$bun" --version)" != "$bun_version" ]]; then
     exit 1
 fi
 
-work="$(mktemp -d)"
+# /tmp may be a small tmpfs; node_modules does not fit there.
+work="$(mktemp -d "${TMPDIR:-/var/tmp}/opencode-web.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 git clone --depth 1 --branch "v$version" https://github.com/anomalyco/opencode.git "$work/source"
 cd "$work/source"
