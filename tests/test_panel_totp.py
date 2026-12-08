@@ -9,9 +9,12 @@ import panel_totp
 
 
 class PanelTotpTests(unittest.TestCase):
-    def test_verify_disabled_allows_login(self):
+    def test_verify_login_code_rejects_without_secret(self):
+        # The login route gates on totp_enabled(); verify_login_code itself
+        # must not turn into a pass-through when the `enabled` flag is stale
+        # or missing (GitHub CI has no /etc/agentcontrol/totp.json).
         with mock.patch.object(panel_totp, "load_totp_state", return_value={"enabled": False, "secret": ""}):
-            self.assertTrue(panel_totp.verify_login_code(""))
+            self.assertFalse(panel_totp.verify_login_code(""))
 
     def test_enable_and_verify(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -76,9 +76,10 @@ def verify_totp_code(secret: str, code: str, *, valid_window: int = 1) -> bool:
 
 
 def verify_login_code(code: str) -> bool:
+    """Verify a login TOTP code. The caller (auth login route) already gates on
+    totp_enabled(); verify against the stored secret unconditionally so a stale
+    `enabled` flag can never turn TOTP verification into a pass-through."""
     state = load_totp_state()
-    if not state.get("enabled"):
-        return True
     return verify_totp_code(state.get("secret", ""), code)
 
 
