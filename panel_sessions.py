@@ -73,7 +73,7 @@ class SessionStore:
             con.commit()
         return token
 
-    def validate(self, token: str | None) -> bool:
+    def validate(self, token: str | None, *, extend_ttl: float = 0.0) -> bool:
         if not token:
             return False
         digest = self._hash(token)
@@ -91,9 +91,12 @@ class SessionStore:
                 con.commit()
                 return False
             if now - last_seen >= TOUCH_INTERVAL_SECONDS:
+                # Sliding TTL: every validated use pushes the expiry out again so
+                # an actively used session (browser or Fleet) stays signed in.
+                new_expires = now + extend_ttl if extend_ttl > 0 else expires_at
                 con.execute(
-                    "UPDATE sessions SET last_seen = ? WHERE token_hash = ?",
-                    (now, digest),
+                    "UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?",
+                    (now, new_expires, digest),
                 )
                 con.commit()
             return True

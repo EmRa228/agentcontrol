@@ -463,6 +463,12 @@ def header_password() -> str:
 
 
 def session_token() -> str:
+    header = request.headers.get("X-AgentControl-Session", "").strip()
+    if header:
+        # Fleet and other automation hold the opaque session token minted by
+        # POST /api/auth/login (X-AgentControl-Fleet: 1) and send it in a
+        # header, because a browser cookie jar does not exist for them.
+        return header
     return request.cookies.get(SESSION_COOKIE, "").strip()
 
 
@@ -504,9 +510,9 @@ def panel_session_ok() -> bool:
     if not auth_enabled():
         return False
     candidate = header_password()
-    if candidate and password_ok(candidate):
+    if candidate and not panel_totp.totp_enabled() and password_ok(candidate):
         return True
-    return SESSIONS.validate(session_token())
+    return SESSIONS.validate(session_token(), extend_ttl=session_ttl_seconds())
 
 
 def password_ok(candidate: str) -> bool:
@@ -546,9 +552,14 @@ def resolve_actor() -> dict | None:
     if auth_enabled():
         candidate = header_password()
         if candidate and not candidate.startswith(security_mod.TOKEN_PREFIX + "_"):
-            if password_ok(candidate):
+            if panel_totp.totp_enabled():
+                # TOTP is enabled: raw password header auth is closed. Automation
+                # must hold an opaque session token from POST /api/auth/login
+                # (password + authenticator code) or a scoped ac_ token.
+                pass
+            elif password_ok(candidate):
                 return {"name": "panel-password", "role": security_mod.ROLE_ADMIN, "source": "header"}
-        if SESSIONS.validate(session_token()):
+        if SESSIONS.validate(session_token(), extend_ttl=session_ttl_seconds()):
             return {"name": "panel", "role": security_mod.ROLE_ADMIN, "source": "session"}
     return None
 
@@ -681,7 +692,19 @@ def require_panel_auth():
         return jsonify({"error": "cross-origin request rejected", "code": "cross_origin"}), 403
     actor = resolve_actor()
     if actor is None:
-        return jsonify({"error": "unauthorized", "code": "unauthorized"}), 401
+        payload: dict[str, object] = {"error": "unauthorized", "code": "unauthorized"}
+        if (
+            panel_totp.totp_enabled()
+            and header_password()
+            and not token_header()
+            and not SESSIONS.validate(session_token(), extend_ttl=session_ttl_seconds())
+        ):
+            # TOTP panels reject raw password header auth; tell the caller why.
+            payload = {
+                "error": "password header authentication is disabled while TOTP is enabled — sign in with password and authenticator code",
+                "code": "totp_required",
+            }
+        return jsonify(payload), 401
     g.actor_name = actor["name"]
     g.actor_role = actor["role"]
     g.actor_source = actor["source"]

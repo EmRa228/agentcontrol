@@ -123,8 +123,10 @@ jobs:
           echo "- Fleet UI updates automatically — no manual **Update fleet UI** needed." >> "$GITHUB_STEP_SUMMARY"
 
   panels:
-    needs: changes
-    if: needs.changes.outputs.panel == 'true'
+    needs: [changes, fleet]
+    # Fleet deploys first when fleet files changed, so a panel rollout never
+    # hits the old Worker; panel-only changes skip the fleet job.
+    if: needs.changes.outputs.panel == 'true' && (needs.fleet.result == 'success' || needs.fleet.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

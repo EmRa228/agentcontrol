@@ -1,5 +1,6 @@
 import json
 from email.message import Message
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -315,6 +316,7 @@ class SessionAuthTests(unittest.TestCase):
             with (
                 mock.patch.object(panel, "SESSIONS", store),
                 mock.patch.object(panel, "read_panel_password", return_value="panel-password"),
+                mock.patch.object(panel.panel_totp, "totp_enabled", return_value=False),
                 panel.app.test_client() as client,
             ):
                 res = client.get(
@@ -323,3 +325,88 @@ class SessionAuthTests(unittest.TestCase):
                 )
                 self.assertEqual(res.status_code, 200)
                 self.assertEqual(store.count(), 0)
+
+    def test_header_password_rejected_when_totp_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._client(tmp)
+            with (
+                mock.patch.object(panel, "SESSIONS", store),
+                mock.patch.object(panel, "read_panel_password", return_value="panel-password"),
+                mock.patch.object(panel.panel_totp, "totp_enabled", return_value=True),
+                panel.app.test_client() as client,
+            ):
+                res = client.get(
+                    "/api/auth/sessions",
+                    headers={"X-AgentControl-Auth": "panel-password"},
+                )
+                self.assertEqual(res.status_code, 401)
+                self.assertEqual(res.json.get("code"), "totp_required")
+
+    def test_fleet_login_returns_session_token_usable_via_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._client(tmp)
+            with (
+                mock.patch.object(panel, "SESSIONS", store),
+                mock.patch.object(panel, "read_panel_password", return_value="panel-password"),
+                mock.patch.object(panel.panel_totp, "totp_enabled", return_value=False),
+                panel.app.test_client() as client,
+            ):
+                res = client.post(
+                    "/api/auth/login",
+                    json={"password": "panel-password"},
+                    headers={"X-AgentControl-Fleet": "1"},
+                )
+                self.assertEqual(res.status_code, 200)
+                token = res.json.get("session_token", "")
+                self.assertTrue(token)
+                authed = client.get(
+                    "/api/auth/sessions",
+                    headers={"X-AgentControl-Session": token},
+                )
+                self.assertEqual(authed.status_code, 200)
+                # A browser session (cookie) and a Fleet session are separate.
+                other = store.create(3600)
+                self.assertTrue(store.validate(other))
+                out = client.post("/api/auth/logout", headers={"X-AgentControl-Session": token})
+                self.assertEqual(out.status_code, 200)
+                self.assertFalse(store.validate(token))
+                self.assertTrue(store.validate(other))
+
+    def test_fleet_login_requires_totp_code_when_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._client(tmp)
+            with (
+                mock.patch.object(panel, "SESSIONS", store),
+                mock.patch.object(panel, "read_panel_password", return_value="panel-password"),
+                mock.patch.object(panel.panel_totp, "totp_enabled", return_value=True),
+                panel.app.test_client() as client,
+            ):
+                res = client.post(
+                    "/api/auth/login",
+                    json={"password": "panel-password"},
+                    headers={"X-AgentControl-Fleet": "1"},
+                )
+                self.assertEqual(res.status_code, 401)
+                self.assertTrue(res.json.get("totp_required"))
+                self.assertEqual(store.count(), 0)
+
+    def test_session_ttl_extends_on_active_use(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._client(tmp)
+            token = store.create(90.0)
+            con = sqlite3.connect(Path(tmp) / "sessions.db")
+            row = con.execute(
+                "SELECT expires_at FROM sessions WHERE token_hash = ?",
+                (store._hash(token),),
+            ).fetchone()
+            con.close()
+            original_expiry = row[0]
+            with mock.patch.object(panel_sessions, "TOUCH_INTERVAL_SECONDS", 0.0):
+                self.assertTrue(store.validate(token, extend_ttl=3600.0))
+            con = sqlite3.connect(Path(tmp) / "sessions.db")
+            row = con.execute(
+                "SELECT expires_at FROM sessions WHERE token_hash = ?",
+                (store._hash(token),),
+            ).fetchone()
+            con.close()
+            self.assertGreater(row[0], original_expiry + 300)

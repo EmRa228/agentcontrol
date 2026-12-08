@@ -8,7 +8,14 @@ a row and a test is incomplete.
 
 - Browser: cookie `agentcontrol_session` (server-side session).
 - Automation/Fleet: scoped token in `X-AgentControl-Token` (`read` < `ops` <
-  `admin`), or the panel password in `X-AgentControl-Auth` / Bearer (admin).
+  `admin`), or an opaque panel session token in `X-AgentControl-Session`
+  (minted by `POST /api/auth/login` when the request carries
+  `X-AgentControl-Fleet: 1`; treated like a secret, revocable via logout and
+  the sessions endpoints; sliding TTL).
+- **TOTP panels close password header auth:** when TOTP is enabled,
+  `X-AgentControl-Auth` / Bearer with the panel password no longer authorizes
+  `/api/*` — the API answers `401 {"code":"totp_required"}`. Automation must
+  hold a session token (password + authenticator code login) or a scoped token.
 - Every route is also available under `/api/v1/…`.
 - Open routes below work without either. Everything else under `/api/` returns
   `401 {"error":"unauthorized"}`, or `403 {"error":"setup_required"}` until a panel
@@ -31,7 +38,7 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | GET | `/health` | open | `{ok, component, version}` |
 | GET | `/version.json`, `/api/version` | session/header | panel version |
 | GET | `/connectivity-test`, `/connectivity-test-minimal.html` | open | network diagnostics |
-| POST | `/api/auth/login` | open | password + optional `totp`; sets cookie |
+| POST | `/api/auth/login` | open | password + optional `totp`; sets cookie; with `X-AgentControl-Fleet: 1` returns `session_token` |
 | POST | `/api/auth/logout` | open | revokes current session |
 | GET | `/api/auth/status` | open | auth/api-key/TOTP readiness |
 | GET | `/api/auth/sessions` | session/header | count + TTL |

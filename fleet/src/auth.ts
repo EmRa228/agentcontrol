@@ -4,12 +4,24 @@ import { json } from "./http";
 export const KV_AUTH = "fleet_auth";
 export const KV_PASSWORD = "fleet_password";
 export const KV_SESSION_PREFIX = "fleet_session:";
+export const KV_TOTP = "fleet_totp";
+export const KV_LOGIN_PREFIX = "fleet_login:";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+export const LOGIN_TOKEN_TTL_SECONDS = 120;
 
 export interface AuthRecord {
   v: 1;
   salt: string;
   hash: string;
+}
+
+/** Fleet dashboard authenticator state. Secrets are stored like server
+ *  credentials: AES-GCM encrypted when FLEET_ENC_KEY is set. */
+export interface FleetTotpRecord {
+  v: 1;
+  enabled: boolean;
+  secret: string;
+  pending: string;
 }
 
 export function b64(bytes: ArrayBuffer | Uint8Array): string {
@@ -127,6 +139,89 @@ export function sameOriginRequest(request: Request): boolean {
   return origin === new URL(request.url).origin;
 }
 
+export async function readFleetTotp(env: Env): Promise<FleetTotpRecord> {
+  const raw = await env.KV.get(KV_TOTP);
+  if (!raw) return { v: 1, enabled: false, secret: "", pending: "" };
+  try {
+    const parsed = JSON.parse(raw) as FleetTotpRecord;
+    return {
+      v: 1,
+      enabled: Boolean(parsed.enabled),
+      secret: await revealSecret(parsed.secret || "", env),
+      pending: await revealSecret(parsed.pending || "", env),
+    };
+  } catch {
+    return { v: 1, enabled: false, secret: "", pending: "" };
+  }
+}
+
+export async function writeFleetTotp(env: Env, record: FleetTotpRecord): Promise<void> {
+  const payload: FleetTotpRecord = {
+    v: 1,
+    enabled: record.enabled,
+    secret: await protectSecret(record.secret || "", env),
+    pending: await protectSecret(record.pending || "", env),
+  };
+  await env.KV.put(KV_TOTP, JSON.stringify(payload));
+}
+
+export async function fleetTotpEnabled(env: Env): Promise<boolean> {
+  const record = await readFleetTotp(env);
+  return Boolean(record.enabled && record.secret);
+}
+
+/** Short-lived marker that the password step of a TOTP login succeeded. */
+export async function createLoginToken(env: Env): Promise<string> {
+  const token = [...crypto.getRandomValues(new Uint8Array(24))]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  await env.KV.put(`fleet_login:${token}`, "1", { expirationTtl: LOGIN_TOKEN_TTL_SECONDS });
+  return token;
+}
+
+export async function consumeLoginToken(env: Env, token: string): Promise<boolean> {
+  const key = `fleet_login:${token || ""}`;
+  if (!token) return false;
+  const value = await env.KV.get(key);
+  if (!value) return false;
+  await env.KV.delete(key);
+  return true;
+}
+
+export async function revokeOtherFleetSessions(request: Request, env: Env): Promise<number> {
+  const current = requestCookie(request, "fleet_session");
+  const currentHash = current ? await sha256Hex(current) : "";
+  let revoked = 0;
+  let cursor = "";
+  for (;;) {
+    const page = await env.KV.list({ prefix: KV_SESSION_PREFIX, cursor: cursor || undefined });
+    for (const key of page.keys) {
+      if (key.name === KV_SESSION_PREFIX + currentHash) continue;
+      await env.KV.delete(key.name);
+      revoked += 1;
+    }
+    if (page.list_complete || !page.cursor) break;
+    cursor = page.cursor;
+  }
+  return revoked;
+}
+
+/** Revoke every Fleet session, used when TOTP is enabled or the password changes. */
+export async function revokeAllFleetSessions(env: Env): Promise<number> {
+  let revoked = 0;
+  let cursor = "";
+  for (;;) {
+    const page = await env.KV.list({ prefix: KV_SESSION_PREFIX, cursor: cursor || undefined });
+    for (const key of page.keys) {
+      await env.KV.delete(key.name);
+      revoked += 1;
+    }
+    if (page.list_complete || !page.cursor) break;
+    cursor = page.cursor;
+  }
+  return revoked;
+}
+
 export async function requireFleetAuth(request: Request, env: Env): Promise<Response | null> {
   if (!(await fleetPasswordConfigured(env.KV, env))) {
     return json({ error: "setup required", needs_password: true }, 403);
@@ -136,7 +231,10 @@ export async function requireFleetAuth(request: Request, env: Env): Promise<Resp
   }
   if (await fleetSessionValid(request, env)) return null;
   const header = request.headers.get("X-Fleet-Password") || "";
-  if (header && (await verifyFleetPassword(env.KV, env, header)).ok) return null;
+  if (header && !(await fleetTotpEnabled(env)) && (await verifyFleetPassword(env.KV, env, header)).ok) return null;
+  if (header && (await fleetTotpEnabled(env))) {
+    return json({ error: "authenticator enabled — sign in through the dashboard", code: "totp_required" }, 401);
+  }
   return json({ error: "unauthorized" }, 401);
 }
 

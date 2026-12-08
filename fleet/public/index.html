@@ -167,6 +167,10 @@
       <p class="sub">Enter the fleet password. The session is stored in a secure cookie on this device.</p>
       <label>Fleet password</label>
       <input id="login-pw" type="password" autocomplete="current-password">
+      <div id="login-totp-row" class="hidden">
+        <label>Authenticator code</label>
+        <input id="login-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+      </div>
       <button class="btn btn-primary" type="button" id="login-btn" style="width:100%;margin-top:12px" onclick="doLogin()">Sign in</button>
       <p id="login-err" class="err"></p>
     </div>
@@ -197,6 +201,7 @@
       <button class="btn btn-primary btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Shared settings</button>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>
       <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button>
       <button class="btn btn-ghost btn-sm" type="button" id="panel-update-all-btn" onclick="updateAllPanels()">Update all panels</button>
@@ -244,11 +249,73 @@
       <label>Name</label><input id="add-name" placeholder="e.g. iran-1">
       <label>URL</label><input id="add-url" placeholder="https://ac.example.com:30228">
       <label>Panel password</label><input id="add-password" type="password">
+      <div id="add-totp-row" class="hidden">
+        <label>Authenticator code</label>
+        <input id="add-totp" inputmode="numeric" maxlength="6" placeholder="6-digit code">
+      </div>
       <div class="modal-actions">
         <button class="btn btn-ghost btn-sm" type="button" onclick="closeAddModal()">Cancel</button>
         <button class="btn btn-primary btn-sm" type="button" id="add-submit-btn" onclick="addServer()">Add</button>
       </div>
       <p id="add-err" class="err"></p>
+    </div>
+  </div>
+
+  <div id="reauth-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal" style="max-width:420px">
+      <div class="modal-header"><h2>Re-authenticate <span id="reauth-name"></span></h2><button type="button" class="modal-close-x" onclick="closeReauthModal()" aria-label="Close">×</button></div>
+      <p class="sub">Sign in to the panel like a browser would: password, plus the authenticator code if the panel has TOTP. Fleet keeps the resulting session, never the password.</p>
+      <input type="hidden" id="reauth-server-id" value="">
+      <label>Panel password</label><input id="reauth-pw" type="password" autocomplete="current-password">
+      <div id="reauth-totp-row" class="hidden">
+        <label>Authenticator code</label>
+        <input id="reauth-totp" inputmode="numeric" maxlength="6" placeholder="6-digit code">
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeReauthModal()">Cancel</button>
+        <button class="btn btn-primary btn-sm" type="button" id="reauth-btn" onclick="submitReauth()">Sign in</button>
+      </div>
+      <p id="reauth-err" class="err"></p>
+    </div>
+  </div>
+
+  <div id="security-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2>Fleet security</h2><button type="button" class="modal-close-x" onclick="closeSecurityModal()" aria-label="Close">×</button></div>
+      <div class="section-title">Change password</div>
+      <label>Current password</label><input id="sec-current" type="password" autocomplete="current-password">
+      <div class="modal-grid">
+        <div><label>New password</label><input id="sec-new" type="password" autocomplete="new-password"></div>
+        <div><label>Confirm new password</label><input id="sec-new2" type="password" autocomplete="new-password"></div>
+      </div>
+      <div id="sec-totp-row" class="hidden">
+        <label>Authenticator code</label>
+        <input id="sec-totp" inputmode="numeric" maxlength="6">
+      </div>
+      <button class="btn btn-primary btn-sm" type="button" id="sec-password-btn" onclick="changeFleetPassword()">Change password</button>
+      <p id="sec-password-msg" class="err"></p>
+
+      <div class="section-title" style="margin-top:18px">Authenticator (TOTP)</div>
+      <p class="sub" id="sec-totp-status">…</p>
+      <div id="sec-totp-setup" class="hidden">
+        <button class="btn btn-primary btn-sm" type="button" id="sec-totp-begin-btn" onclick="beginFleetTotp()">Start authenticator setup</button>
+        <label>Secret (add it to your authenticator app)</label>
+        <textarea id="sec-totp-secret" readonly rows="1"></textarea>
+        <label>otpauth URI</label>
+        <textarea id="sec-totp-uri" readonly rows="2"></textarea>
+        <label>Enter the 6-digit code to enable</label>
+        <input id="sec-totp-enable-code" inputmode="numeric" maxlength="6">
+        <button class="btn btn-primary btn-sm" type="button" id="sec-totp-enable-btn" onclick="enableFleetTotp()">Enable authenticator</button>
+      </div>
+      <div id="sec-totp-disable-row" class="hidden">
+        <label>Password</label><input id="sec-disable-pw" type="password" autocomplete="current-password">
+        <label>Authenticator code</label><input id="sec-disable-code" inputmode="numeric" maxlength="6">
+        <button class="btn btn-danger btn-sm" type="button" id="sec-totp-disable-btn" onclick="disableFleetTotp()">Disable authenticator</button>
+      </div>
+      <p id="sec-totp-msg" class="err"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeSecurityModal()">Close</button>
+      </div>
     </div>
   </div>
 
@@ -634,22 +701,46 @@
       }
     });
 
+    let pendingLoginToken = '';
     async function doLogin() {
       const btn = document.getElementById('login-btn');
       const p = document.getElementById('login-pw').value;
+      const totpEl = document.getElementById('login-totp');
+      const totpRow = document.getElementById('login-totp-row');
       document.getElementById('login-err').textContent = '';
       await withButtonLoading(btn, async () => {
         try {
-          const res = await fetch('/api/login', {
+          const body = { password: p };
+          if (pendingLoginToken) {
+            body.login_token = pendingLoginToken;
+            body.totp = totpEl.value.trim();
+          }
+          let res = await fetch(pendingLoginToken ? '/api/login/totp' : '/api/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ password: p }),
+            body: JSON.stringify(body),
           });
-          const data = await res.json().catch(() => ({}));
+          let data = await res.json().catch(() => ({}));
+          if (!res.ok && data.totp_required && data.login_token && !pendingLoginToken) {
+            pendingLoginToken = data.login_token;
+            totpRow.classList.remove('hidden');
+            totpEl.focus();
+            document.getElementById('login-err').textContent = 'Enter the authenticator code';
+            return;
+          }
+          if (!res.ok && data.totp_required && pendingLoginToken) {
+            document.getElementById('login-err').textContent = data.error || 'Invalid authenticator code';
+            return;
+          }
           if (!res.ok) {
+            pendingLoginToken = '';
+            totpRow.classList.add('hidden');
             document.getElementById('login-err').textContent = data.error || 'Wrong password';
             return;
           }
+          pendingLoginToken = '';
+          totpEl.value = '';
+          totpRow.classList.add('hidden');
           document.getElementById('login-pw').value = '';
           showApp();
           await checkFleetUpdate(false);
@@ -839,6 +930,7 @@
           <td>
             <span class="btn-group">
               <button class="btn btn-ghost btn-sm" type="button" data-open="${esc(s.id)}">Details</button>
+              ${s.auth_required ? `<button class="btn btn-warn btn-sm" type="button" data-reauth="${esc(s.id)}" title="Password / authenticator required">Re-auth</button>` : ''}
               <button class="btn ${pauseClass} btn-sm" type="button" data-pause="${esc(s.id)}">${pauseLabel}</button>
               <button class="btn btn-danger btn-sm" type="button" data-delete="${esc(s.id)}">Delete</button>
             </span>
@@ -859,6 +951,9 @@
       });
       tbody.querySelectorAll('[data-delete]').forEach(btn => {
         btn.addEventListener('click', e => { e.stopPropagation(); deleteServer(btn.dataset.delete); });
+      });
+      tbody.querySelectorAll('[data-reauth]').forEach(btn => {
+        btn.addEventListener('click', e => { e.stopPropagation(); openReauthModal(btn.dataset.reauth); });
       });
     }
 
@@ -1009,7 +1104,10 @@
       startPoll();
     }
 
-    function openAddModal() { document.getElementById('add-modal').classList.remove('hidden'); }
+    function openAddModal() {
+      document.getElementById('add-totp-row').classList.add('hidden');
+      document.getElementById('add-modal').classList.remove('hidden');
+    }
     function closeAddModal() { document.getElementById('add-modal').classList.add('hidden'); }
 
     async function addServer() {
@@ -1017,12 +1115,20 @@
       const name = document.getElementById('add-name').value.trim();
       const url = document.getElementById('add-url').value.trim();
       const password = document.getElementById('add-password').value.trim();
+      const totpRow = document.getElementById('add-totp-row');
+      const totp = document.getElementById('add-totp').value.trim();
       document.getElementById('add-err').textContent = '';
       await withButtonLoading(btn, async () => {
         try {
-          const res = await api('/api/servers', { method: 'POST', body: JSON.stringify({ name, url, password }) });
+          const res = await api('/api/servers', { method: 'POST', body: JSON.stringify({ name, url, password, totp }) });
           const data = await res.json();
           if (!res.ok) {
+            if (data.code === 'totp_required') {
+              totpRow.classList.remove('hidden');
+              document.getElementById('add-totp').focus();
+              document.getElementById('add-err').textContent = data.error || 'This panel requires an authenticator code';
+              return;
+            }
             const msg = res.status === 409
               ? (data.error || 'Server already exists')
               : (data.error || 'Failed');
@@ -1036,9 +1142,157 @@
           document.getElementById('add-name').value = '';
           document.getElementById('add-url').value = '';
           document.getElementById('add-password').value = '';
+          document.getElementById('add-totp').value = '';
+          totpRow.classList.add('hidden');
           closeAddModal();
           await refreshNow();
         } catch (e) { document.getElementById('add-err').textContent = e.message; }
+      });
+    }
+
+    function openReauthModal(serverId) {
+      const s = (lastSnapshot?.servers || []).find(x => x.id === serverId);
+      document.getElementById('reauth-name').textContent = s?.name || 'server';
+      document.getElementById('reauth-server-id').value = serverId;
+      document.getElementById('reauth-totp-row').classList.add('hidden');
+      document.getElementById('reauth-err').textContent = '';
+      document.getElementById('reauth-modal').classList.remove('hidden');
+    }
+    function closeReauthModal() { document.getElementById('reauth-modal').classList.add('hidden'); }
+
+    async function submitReauth() {
+      const btn = document.getElementById('reauth-btn');
+      const serverId = document.getElementById('reauth-server-id').value;
+      const password = document.getElementById('reauth-pw').value;
+      const totpRow = document.getElementById('reauth-totp-row');
+      const totp = document.getElementById('reauth-totp').value.trim();
+      document.getElementById('reauth-err').textContent = '';
+      await withButtonLoading(btn, async () => {
+        try {
+          const res = await api(`/api/servers/${encodeURIComponent(serverId)}/auth`, {
+            method: 'POST',
+            body: JSON.stringify({ password, totp }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            if (data.code === 'totp_required') {
+              totpRow.classList.remove('hidden');
+              document.getElementById('reauth-totp').focus();
+              document.getElementById('reauth-err').textContent = data.error || 'This panel requires an authenticator code';
+              return;
+            }
+            document.getElementById('reauth-err').textContent = data.error || 'Failed';
+            return;
+          }
+          document.getElementById('reauth-pw').value = '';
+          document.getElementById('reauth-totp').value = '';
+          totpRow.classList.add('hidden');
+          closeReauthModal();
+          if (data.snapshot) { renderSnapshot(data.snapshot); saveLocalCache(data.snapshot); }
+          await refreshNow();
+        } catch (e) { document.getElementById('reauth-err').textContent = e.message; }
+      });
+    }
+
+    // ---- Fleet security: change password + authenticator ----------------------
+    let fleetTotpEnabledState = false;
+    function openSecurityModal() { document.getElementById('security-modal').classList.remove('hidden'); refreshSecurityStatus(); }
+    function closeSecurityModal() { document.getElementById('security-modal').classList.add('hidden'); }
+
+    async function refreshSecurityStatus() {
+      const msg = document.getElementById('sec-totp-msg');
+      msg.textContent = '';
+      try {
+        const res = await api('/api/auth/totp/status');
+        const data = await res.json();
+        fleetTotpEnabledState = Boolean(data.enabled);
+        document.getElementById('sec-totp-status').textContent = data.enabled
+          ? 'Authenticator is enabled — signing in requires password + code.'
+          : 'Authenticator is not enabled.';
+        document.getElementById('sec-totp-disable-row').classList.toggle('hidden', !data.enabled);
+        document.getElementById('sec-totp-setup').classList.toggle('hidden', Boolean(data.enabled));
+        document.getElementById('sec-totp-row').classList.toggle('hidden', !data.enabled);
+      } catch (e) { msg.textContent = e.message; }
+    }
+
+    async function changeFleetPassword() {
+      const btn = document.getElementById('sec-password-btn');
+      const msg = document.getElementById('sec-password-msg');
+      const current = document.getElementById('sec-current').value;
+      const p1 = document.getElementById('sec-new').value;
+      const p2 = document.getElementById('sec-new2').value;
+      const totp = document.getElementById('sec-totp').value.trim();
+      msg.textContent = '';
+      if (p1 !== p2) { msg.textContent = 'New passwords do not match'; return; }
+      await withButtonLoading(btn, async () => {
+        try {
+          const res = await api('/api/auth/password', {
+            method: 'POST',
+            body: JSON.stringify({ current_password: current, new_password: p1, totp }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            if (data.totp_required) document.getElementById('sec-totp-row').classList.remove('hidden');
+            msg.textContent = data.error || 'Failed';
+            return;
+          }
+          document.getElementById('sec-current').value = '';
+          document.getElementById('sec-new').value = '';
+          document.getElementById('sec-new2').value = '';
+          document.getElementById('sec-totp').value = '';
+          msg.textContent = `Password changed; ${data.revoked_sessions ?? 0} other session(s) signed out.`;
+        } catch (e) { msg.textContent = e.message; }
+      });
+    }
+
+    async function beginFleetTotp() {
+      const msg = document.getElementById('sec-totp-msg');
+      msg.textContent = '';
+      try {
+        const res = await api('/api/auth/totp/begin', { method: 'POST', body: '{}' });
+        const data = await res.json();
+        if (!res.ok) { msg.textContent = data.error || 'Failed'; return; }
+        document.getElementById('sec-totp-setup').classList.remove('hidden');
+        document.getElementById('sec-totp-secret').value = data.secret || '';
+        document.getElementById('sec-totp-uri').value = data.otpauth_uri || '';
+      } catch (e) { msg.textContent = e.message; }
+    }
+
+    async function enableFleetTotp() {
+      const btn = document.getElementById('sec-totp-enable-btn');
+      const msg = document.getElementById('sec-totp-msg');
+      msg.textContent = '';
+      await withButtonLoading(btn, async () => {
+        try {
+          const res = await api('/api/auth/totp/enable', {
+            method: 'POST',
+            body: JSON.stringify({ code: document.getElementById('sec-totp-enable-code').value.trim() }),
+          });
+          const data = await res.json();
+          if (!res.ok) { msg.textContent = data.error || 'Failed'; return; }
+          // Every session was signed out; start a fresh sign-in.
+          showLogin();
+        } catch (e) { msg.textContent = e.message; }
+      });
+    }
+
+    async function disableFleetTotp() {
+      const btn = document.getElementById('sec-totp-disable-btn');
+      const msg = document.getElementById('sec-totp-msg');
+      msg.textContent = '';
+      await withButtonLoading(btn, async () => {
+        try {
+          const res = await api('/api/auth/totp/disable', {
+            method: 'POST',
+            body: JSON.stringify({
+              password: document.getElementById('sec-disable-pw').value,
+              code: document.getElementById('sec-disable-code').value.trim(),
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) { msg.textContent = data.error || 'Failed'; return; }
+          showLogin();
+        } catch (e) { msg.textContent = e.message; }
       });
     }
 
@@ -1587,6 +1841,8 @@
         'proxy-modal': closeProxyModal,
         'notify-modal': closeNotifyModal,
         'start-modal': closeStartModal,
+        'reauth-modal': closeReauthModal,
+        'security-modal': closeSecurityModal,
       };
       document.querySelectorAll('.modal-overlay[data-modal-closable]').forEach((overlay) => {
         overlay.addEventListener('click', (e) => {

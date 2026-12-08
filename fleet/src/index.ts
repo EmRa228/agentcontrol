@@ -21,16 +21,25 @@ import {
 } from "./settings";
 import {
   createFleetSession,
+  createLoginToken,
+  consumeLoginToken,
   fleetPasswordConfigured,
+  fleetTotpEnabled,
   protectSecret,
+  readFleetTotp,
   requireFleetAuth,
   revealSecret,
+  revokeAllFleetSessions,
   revokeFleetSession,
+  revokeOtherFleetSessions,
   sameOriginRequest,
   sessionCookie,
   verifyFleetPassword,
   writeFleetPassword,
+  writeFleetTotp,
+  type FleetTotpRecord,
 } from "./auth";
+import { generateTotpSecret, provisioningUri, verifyTotpCode } from "./totp";
 
 export interface Env {
   KV: KVNamespace;
@@ -48,6 +57,12 @@ interface StoredServer {
   addedAt: number;
   lastAccessedAt?: number;
   paused?: boolean;
+  /** Opaque credential from the panel's POST /api/auth/login
+   *  (password + TOTP when enabled). Sent as X-AgentControl-Session. */
+  credential?: string;
+  credentialType?: "panel-session" | "token" | "password";
+  /** Set when the panel rejected the stored credential (401). */
+  authRequired?: boolean;
 }
 
 interface ServerRecord {
@@ -262,20 +277,49 @@ async function touchServerAccess(kv: KVNamespace, serverId: string, env?: Env): 
   await writeServers(kv, servers, env);
 }
 
+function authHeadersFor(server: StoredServer): Record<string, string> {
+  if (server.credential && server.credentialType === "panel-session") {
+    // Opaque session minted by the panel's password (+TOTP) login.
+    return { "X-AgentControl-Session": server.credential };
+  }
+  if (server.password.startsWith("ac_")) {
+    return { "X-AgentControl-Token": server.password };
+  }
+  if (server.credential && server.credentialType === "token") {
+    return { "X-AgentControl-Token": server.credential };
+  }
+  // Legacy: plain panel password. Only valid on panels without TOTP.
+  return { "X-AgentControl-Auth": server.password };
+}
+
+async function migrateServerToHttps(kv: KVNamespace, env: Env, server: StoredServer, httpsBase: string): Promise<void> {
+  // First successful HTTPS round-trip for an http:// entry: store the https
+  // origin so every later request is encrypted, without any manual edit.
+  if (!server.id || !server.url.startsWith("http://")) return;
+  try {
+    const servers = await readServers(kv, env);
+    const idx = servers.findIndex((s) => s.id === server.id);
+    if (idx < 0 || servers[idx].url.startsWith("https://")) return;
+    if (servers[idx].url.replace(/\/$/, "") !== server.url.replace(/\/$/, "")) return;
+    servers[idx].url = httpsBase;
+    await writeServers(kv, servers, env);
+  } catch {
+    /* best effort */
+  }
+}
+
 async function proxyAgent(
   server: StoredServer,
   path: string,
   method = "GET",
   body?: unknown,
+  env?: Env,
 ): Promise<Response> {
   const base = server.url.replace(/\/$/, "");
-  const authHeaders: Record<string, string> = server.password.startsWith("ac_")
-    ? { "X-AgentControl-Token": server.password }
-    : { "X-AgentControl-Auth": server.password };
   const init: RequestInit = {
     method,
     headers: {
-      ...authHeaders,
+      ...authHeadersFor(server),
       Accept: "application/json",
     },
     // Handle the panel's HTTP -> HTTPS redirect ourselves so the auth header
@@ -297,19 +341,159 @@ async function proxyAgent(
     // A stored http:// URL may now be a TLS-only panel port. Retry over https
     // so certificates can be enabled without editing every Fleet entry first.
     if (!httpsBase) throw e;
-    return send(httpsBase);
+    res = await send(httpsBase);
+    if (env && res.ok) await migrateServerToHttps(env.KV, env, server, httpsBase);
+    return res;
   }
   // Caddy answers plaintext HTTP sent to its TLS port with 400, and the panel's
   // same-port front answers with a 308 redirect. Retry the https origin directly
   // (custom auth headers are dropped when fetch follows a cross-origin redirect).
   if (httpsBase && (res.status === 400 || [301, 302, 307, 308].includes(res.status))) {
     try {
-      return await send(httpsBase);
+      res = await send(httpsBase);
+      if (env && res.ok) await migrateServerToHttps(env.KV, env, server, httpsBase);
+      return res;
     } catch {
       return res;
     }
   }
   return res;
+}
+
+/** Exchange panel credentials (password + TOTP when enabled) for an opaque
+ *  panel session token. Returns the session token and whether the panel is
+ *  TOTP-protected. */
+async function panelLogin(
+  server: { url: string; password: string },
+  password: string,
+  totp: string,
+): Promise<
+  | { ok: true; sessionToken: string }
+  | { ok: false; status: number; payload: Record<string, unknown> }
+> {
+  const base = server.url.replace(/\/$/, "");
+  const httpsBase = base.startsWith("http://") ? `https://${base.slice("http://".length)}` : "";
+  const init: RequestInit = {
+    method: "POST",
+    headers: { "content-type": "application/json", "X-AgentControl-Fleet": "1", Accept: "application/json" },
+    body: JSON.stringify({ password, totp: totp || "" }),
+    redirect: "manual",
+    signal: AbortSignal.timeout(45000),
+  };
+  const send = (origin: string) => fetch(`${origin}/api/auth/login`, init);
+  let res: Response;
+  try {
+    res = await send(base);
+    if (httpsBase && (res.status === 400 || [301, 302, 307, 308].includes(res.status))) {
+      res = await send(httpsBase);
+    }
+  } catch {
+    try {
+      res = await send(httpsBase || base);
+    } catch (e) {
+      return { ok: false, status: 502, payload: { error: String(e) } };
+    }
+  }
+  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) return { ok: false, status: res.status, payload };
+  const token = typeof payload.session_token === "string" ? payload.session_token : "";
+  if (token) return { ok: true, sessionToken: token };
+  // Older panel: no session_token support. Password-only panels keep working
+  // through the legacy header path; TOTP panels require an updated panel.
+  return { ok: false, status: res.status, payload: { error: "panel does not support fleet sessions; update the panel" } };
+}
+
+/** Shared Add-server / Re-authenticate flow:
+ *  1. ask the panel whether TOTP is enabled (public /api/auth/status)
+ *  2. real login with password (+ authenticator code) -> opaque session token
+ *  3. verify the credential with an authenticated /api/system probe
+ *  The plain password is never persisted; only the session token is stored. */
+async function addOrReauthServer(
+  server: { url: string; id?: string; name?: string; password?: string; addedAt?: number },
+  password: string,
+  totp: string,
+  env: Env,
+): Promise<
+  | { ok: true; url: string; storedPassword: string; credential: string; credentialType: StoredServer["credentialType"] }
+  | { ok: false; status: number; payload: Record<string, unknown> }
+> {
+  const base = server.url.replace(/\/$/, "");
+  const probeUrl = async (): Promise<{ totpEnabled: boolean; url: string; reachable: boolean }> => {
+    const init: RequestInit = { redirect: "manual", signal: AbortSignal.timeout(45000) };
+    const httpsBase = base.startsWith("http://") ? `https://${base.slice("http://".length)}` : "";
+    const send = (origin: string) => fetch(`${origin}/api/auth/status`, init);
+    let res: Response;
+    try {
+      res = await send(base);
+      if (httpsBase && (res.status === 400 || [301, 302, 307, 308].includes(res.status))) {
+        res = await send(httpsBase);
+      }
+    } catch {
+      return { totpEnabled: false, url: base, reachable: false };
+    }
+    const payload = (await res.json().catch(() => ({}))) as { totp?: { enabled?: boolean } };
+    const url = res.url ? new URL(res.url).origin : httpsBase || base;
+    const finalUrl = httpsBase && res.status !== 404 ? httpsBase : url;
+    return { totpEnabled: Boolean(payload?.totp?.enabled), url: finalUrl, reachable: true };
+  };
+
+  const status = await probeUrl();
+  if (!status.reachable) {
+    return { ok: false, status: 400, payload: { error: "cannot reach server" } };
+  }
+  if (status.totpEnabled && !totp) {
+    return {
+      ok: false,
+      status: 400,
+      payload: {
+        error: "this panel requires an authenticator code",
+        code: "totp_required",
+        totp_enabled: true,
+      },
+    };
+  }
+  const login = await panelLogin({ url: status.url, password }, password, totp);
+  if (!login.ok) {
+    const payload = { ...login.payload };
+    if (login.status === 401) {
+      if (payload.totp_required) {
+        return { ok: false, status: 400, payload: { ...payload, code: "totp_required", totp_enabled: true } };
+      }
+      return { ok: false, status: 400, payload: { error: "wrong server password" } };
+    }
+    if (
+      typeof payload.error === "string" &&
+      payload.error.includes("does not support fleet sessions")
+    ) {
+      if (status.totpEnabled) {
+        return {
+          ok: false,
+          status: 400,
+          payload: {
+            error: "panel requires an authenticator code but does not support fleet sessions yet — update the panel",
+          },
+        };
+      }
+      // Older non-TOTP panel: keep the legacy stored-password path working.
+      return { ok: true, url: status.url, storedPassword: password, credential: "", credentialType: "password" };
+    }
+    return { ok: false, status: 400, payload: { error: payload.error || "cannot reach server" } };
+  }
+  // Verify the freshly minted session actually authorizes API access.
+  const probe = await proxyAgent(
+    { id: "", name: "", url: status.url, password: "", credential: login.sessionToken, credentialType: "panel-session", addedAt: 0 },
+    "/api/system",
+    "GET",
+    undefined,
+    env,
+  );
+  if (probe.status === 401) {
+    return { ok: false, status: 400, payload: { error: "panel rejected the new session — try again" } };
+  }
+  if (!probe.ok) {
+    return { ok: false, status: 400, payload: { error: "cannot reach server" } };
+  }
+  return { ok: true, url: status.url, storedPassword: "", credential: login.sessionToken, credentialType: "panel-session" };
 }
 
 function bundleRedirectHint(status: number): string {
@@ -486,7 +670,7 @@ function aggregateRecentProjects(
   return [...merged.values()].sort((a, b) => activityTs(b.touchedAt) - activityTs(a.touchedAt)).slice(0, limit);
 }
 
-async function snapshotOneServer(server: StoredServer) {
+async function snapshotOneServer(server: StoredServer, env?: Env) {
   const base = {
     id: server.id,
     name: server.name,
@@ -498,9 +682,9 @@ async function snapshotOneServer(server: StoredServer) {
     return pausedServerSnapshot(server);
   }
   try {
-    const bundleRes = await proxyAgent(server, "/api/fleet/bundle");
+    const bundleRes = await proxyAgent(server, "/api/fleet/bundle", "GET", undefined, env);
     if (bundleRes.status === 401) {
-      return { ...base, online: false, error: "auth failed" };
+      return { ...base, online: false, error: "auth failed — re-authenticate this server", auth_required: true };
     }
     if (!bundleRes.ok) {
       return {
@@ -576,7 +760,7 @@ async function snapshotOneServer(server: StoredServer) {
 
 async function buildFleetSnapshot(kv: KVNamespace, env?: Env) {
   const servers = await readServers(kv, env);
-  const snapshots = await Promise.all(servers.map(snapshotOneServer));
+  const snapshots = await Promise.all(servers.map((server) => snapshotOneServer(server, env)));
   const sorted = sortSnapshotsByRecent(snapshots);
   const recentKv = await readRecentProjects(kv);
   const recentProjects = aggregateRecentProjects(sorted, recentKv, 10);
@@ -675,7 +859,7 @@ async function refreshFleetServer(kv: KVNamespace, serverId: string, persist = f
   const server = servers.find((s) => s.id === serverId);
   if (!server) return { error: "server not found" };
 
-  const snapshot = server.paused ? pausedServerSnapshot(server) : await snapshotOneServer(server);
+  const snapshot = server.paused ? pausedServerSnapshot(server) : await snapshotOneServer(server, env);
   const cached = (await readCachedSnapshot(kv)) || {
     servers: [],
     recentProjects: [],
@@ -708,7 +892,7 @@ async function pushProxyToServers(kv: KVNamespace, config: Record<string, unknow
   const results = [];
   for (const server of servers.filter((s) => !s.paused)) {
     try {
-      const res = await proxyAgent(server, "/api/proxy/pool", "POST", config);
+      const res = await proxyAgent(server, "/api/proxy/pool", "POST", config, env);
       results.push({
         server: server.name,
         id: server.id,
@@ -736,7 +920,7 @@ async function pushSharedToServers(
   const results = [];
   for (const server of targets) {
     try {
-      const res = await proxyAgent(server, "/api/settings/sync", "POST", body);
+      const res = await proxyAgent(server, "/api/settings/sync", "POST", body, env);
       results.push({
         server: server.name,
         id: server.id,
@@ -756,7 +940,7 @@ async function pullSharedFromServer(kv: KVNamespace, serverId: string, env: Env)
   const server = servers.find((s) => s.id === serverId);
   if (!server) return { error: "unknown server id" };
   try {
-    const res = await proxyAgent(server, "/api/settings/sync", "GET");
+    const res = await proxyAgent(server, "/api/settings/sync", "GET", undefined, env);
     const data = (await readJsonSafe(res)) as Record<string, unknown>;
     if (!res.ok) return { error: `panel responded ${res.status}`, detail: data };
     const payload: SyncPayload = {
@@ -778,7 +962,7 @@ async function updateAllPanels(kv: KVNamespace, env?: Env) {
 
   const updateOne = async (server: StoredServer) => {
     try {
-      const res = await proxyAgent(server, "/api/update/apply", "POST");
+      const res = await proxyAgent(server, "/api/update/apply", "POST", undefined, env);
       return {
         server: server.name,
         id: server.id,
@@ -794,7 +978,7 @@ async function updateAllPanels(kv: KVNamespace, env?: Env) {
   const canary = servers[0];
   let before = "";
   try {
-    const res = await proxyAgent(canary, "/health");
+    const res = await proxyAgent(canary, "/health", "GET", undefined, env);
     if (res.ok) before = String(((await res.json()) as { version?: string }).version || "");
   } catch {
     /* canary may be offline; update result will report it */
@@ -812,7 +996,7 @@ async function updateAllPanels(kv: KVNamespace, env?: Env) {
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 5000));
     try {
-      const res = await proxyAgent(canary, "/health");
+      const res = await proxyAgent(canary, "/health", "GET", undefined, env);
       if (res.ok) {
         const version = String(((await res.json()) as { version?: string }).version || "");
         // A no-op update restarts the panel without changing the version; accept
@@ -873,10 +1057,29 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (await env.KV.get(`fleet_lock:${ip}`)) {
       return json({ error: "too many failed attempts — try again in 5 minutes", retry_after: 300 }, 429);
     }
-    const data = (await request.json().catch(() => ({}))) as { password?: string };
+    const data = (await request.json().catch(() => ({}))) as { password?: string; totp?: string; login_token?: string };
     if (!(await fleetPasswordConfigured(env.KV, env))) {
       return json({ error: "setup required", needs_password: true }, 403);
     }
+
+    // Step 2 of a TOTP login: the password step already succeeded and minted a
+    // short-lived login_token; the code completes the sign-in.
+    if (data.login_token) {
+      const consumed = await consumeLoginToken(env, String(data.login_token));
+      if (!consumed) return json({ error: "login expired — start again with your password", code: "login_expired" }, 401);
+      const totpRecord = await readFleetTotp(env);
+      if (!(await fleetTotpEnabled(env))) {
+        return json({ error: "authenticator is not enabled", code: "totp_disabled" }, 400);
+      }
+      if (!(await verifyTotpCode(totpRecord.secret, String(data.totp || "")))) {
+        return json({ error: "invalid authenticator code", totp_required: true }, 401);
+      }
+      const token = await createFleetSession(request, env);
+      const response = json({ ok: true, totp: true });
+      response.headers.append("Set-Cookie", sessionCookie(request, token));
+      return response;
+    }
+
     const password = data.password || "";
     const result = await verifyFleetPassword(env.KV, env, password);
     if (!result.ok) {
@@ -897,8 +1100,28 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }
     loginAttempts.delete(ip);
     if (result.legacy) await writeFleetPassword(env.KV, password);
+    if (await fleetTotpEnabled(env)) {
+      // Do not open a session until the authenticator code is verified.
+      const loginToken = await createLoginToken(env);
+      return json({ ok: false, totp_required: true, login_token: loginToken }, 401);
+    }
     const token = await createFleetSession(request, env);
     const response = json({ ok: true });
+    response.headers.append("Set-Cookie", sessionCookie(request, token));
+    return response;
+  }
+
+  if (path === "/api/login/totp" && request.method === "POST") {
+    if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+    const data = (await request.json().catch(() => ({}))) as { login_token?: string; totp?: string };
+    const consumed = await consumeLoginToken(env, String(data.login_token || ""));
+    if (!consumed) return json({ error: "login expired — start again with your password", code: "login_expired" }, 401);
+    const totpRecord = await readFleetTotp(env);
+    if (!(await verifyTotpCode(totpRecord.secret, String(data.totp || "")))) {
+      return json({ error: "invalid authenticator code", totp_required: true }, 401);
+    }
+    const token = await createFleetSession(request, env);
+    const response = json({ ok: true, totp: true });
     response.headers.append("Set-Cookie", sessionCookie(request, token));
     return response;
   }
@@ -934,6 +1157,99 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   const authErr = await requireFleetAuth(request, env);
   if (authErr) return authErr;
+
+  // ---- dashboard security: password change + authenticator (TOTP) -----------
+  if (path === "/api/auth/status" && request.method === "GET") {
+    const record = await readFleetTotp(env);
+    return json({ totp_enabled: Boolean(record.enabled && record.secret), totp_pending: Boolean(record.pending) });
+  }
+
+  if (path === "/api/auth/password" && request.method === "POST") {
+    if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+    const data = (await request.json().catch(() => ({}))) as {
+      current_password?: string;
+      new_password?: string;
+      totp?: string;
+    };
+    const current = String(data.current_password || "");
+    const next = String(data.new_password || "").trim();
+    if (!(await verifyFleetPassword(env.KV, env, current)).ok) {
+      return json({ error: "wrong current password" }, 401);
+    }
+    if (await fleetTotpEnabled(env)) {
+      const record = await readFleetTotp(env);
+      if (!(await verifyTotpCode(record.secret, String(data.totp || "")))) {
+        return json({ error: "invalid authenticator code", totp_required: true }, 401);
+      }
+    }
+    if (next.length < 8) return json({ error: "password must be at least 8 characters" }, 400);
+    await writeFleetPassword(env.KV, next);
+    const revoked = await revokeOtherFleetSessions(request, env);
+    await notifyFleet(
+      await readNotifyConfig(env.KV),
+      "info",
+      "Fleet password changed",
+      "The Fleet dashboard password was changed; other sessions were signed out.",
+    );
+    return json({ ok: true, revoked_sessions: revoked });
+  }
+
+  if (path === "/api/auth/totp/status" && request.method === "GET") {
+    const record = await readFleetTotp(env);
+    return json({ enabled: Boolean(record.enabled && record.secret), pending: Boolean(record.pending) });
+  }
+
+  if (path === "/api/auth/totp/begin" && request.method === "POST") {
+    if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+    const record = await readFleetTotp(env);
+    if (record.enabled && record.secret) {
+      return json({ error: "authenticator already enabled" }, 400);
+    }
+    const secret = record.pending || generateTotpSecret();
+    record.pending = secret;
+    await writeFleetTotp(env, record);
+    const host = new URL(request.url).hostname;
+    return json({ secret, otpauth_uri: provisioningUri(secret, host) });
+  }
+
+  if (path === "/api/auth/totp/enable" && request.method === "POST") {
+    if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+    const data = (await request.json().catch(() => ({}))) as { code?: string };
+    const record = await readFleetTotp(env);
+    if (!record.pending) return json({ error: "start the authenticator setup first" }, 400);
+    if (!(await verifyTotpCode(record.pending, String(data.code || "")))) {
+      return json({ error: "invalid authenticator code" }, 401);
+    }
+    record.secret = record.pending;
+    record.pending = "";
+    record.enabled = true;
+    await writeFleetTotp(env, record);
+    // Signing in now needs a fresh code: sign every session out.
+    const revoked = await revokeAllFleetSessions(env);
+    const response = json({ ok: true, revoked_sessions: revoked });
+    response.headers.append("Set-Cookie", sessionCookie(request, "", 0));
+    return response;
+  }
+
+  if (path === "/api/auth/totp/disable" && request.method === "POST") {
+    if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+    const data = (await request.json().catch(() => ({}))) as { password?: string; code?: string };
+    if (!(await verifyFleetPassword(env.KV, env, String(data.password || ""))).ok) {
+      return json({ error: "wrong password" }, 401);
+    }
+    const record = await readFleetTotp(env);
+    if (!(await verifyTotpCode(record.secret, String(data.code || "")))) {
+      return json({ error: "invalid authenticator code", totp_required: true }, 401);
+    }
+    record.enabled = false;
+    record.secret = "";
+    record.pending = "";
+    await writeFleetTotp(env, record);
+    const revoked = await revokeAllFleetSessions(env);
+    const response = json({ ok: true, revoked_sessions: revoked });
+    response.headers.append("Set-Cookie", sessionCookie(request, "", 0));
+    return response;
+  }
 
   if (path === "/api/update/apply" && request.method === "POST") {
     try {
@@ -987,9 +1303,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
 
   if (path === "/api/servers" && request.method === "POST") {
-    const data = (await request.json()) as { name?: string; url?: string; password?: string };
+    const data = (await request.json()) as { name?: string; url?: string; password?: string; totp?: string };
     const name = (data.name || "").trim();
     const password = (data.password || "").trim();
+    const totp = (data.totp || "").trim();
     if (!name || !password) return json({ error: "name and password required" }, 400);
     let baseUrl: string;
     try {
@@ -998,13 +1315,18 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return json({ error: String(e) }, 400);
     }
 
-    const probe = await proxyAgent({ id: "", name, url: baseUrl, password, addedAt: 0 }, "/api/system");
-    if (probe.status === 401) return json({ error: "wrong server password" }, 400);
-    if (!probe.ok) {
-      const err = await readJsonSafe(probe);
-      return json({ error: "cannot reach server", detail: err }, 400);
-    }
-
+    const result = await addOrReauthServer({ id: "", name, url: baseUrl, password, addedAt: 0 }, password, totp, env);
+    if (!result.ok) return json(result.payload, result.status);
+    const entry: StoredServer = {
+      id: crypto.randomUUID(),
+      name,
+      url: result.url,
+      password: result.storedPassword,
+      credential: result.credential,
+      credentialType: result.credentialType,
+      addedAt: Date.now(),
+      lastAccessedAt: Date.now(),
+    };
     const servers = await readServers(env.KV, env);
     const duplicate = findDuplicateServer(servers, name, baseUrl);
     if (duplicate) {
@@ -1016,15 +1338,6 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         409,
       );
     }
-
-    const entry: StoredServer = {
-      id: crypto.randomUUID(),
-      name,
-      url: baseUrl,
-      password,
-      addedAt: Date.now(),
-      lastAccessedAt: Date.now(),
-    };
     servers.push(entry);
     await writeServers(env.KV, servers, env);
     const refreshed = await refreshFleetServer(env.KV, entry.id, true, env);
@@ -1032,6 +1345,29 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return json({ server: publicServer(entry), warning: "saved but snapshot refresh failed" });
     }
     return json({ server: publicServer(entry), snapshot: refreshed.snapshot });
+  }
+
+  // Re-authenticate an existing server (password + TOTP when the panel needs it).
+  const reauthMatch = path.match(/^\/api\/servers\/([^/]+)\/auth$/);
+  if (reauthMatch && request.method === "POST") {
+    if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+    const data = (await request.json().catch(() => ({}))) as { password?: string; totp?: string };
+    const servers = await readServers(env.KV, env);
+    const server = servers.find((s) => s.id === reauthMatch[1]);
+    if (!server) return json({ error: "server not found" }, 404);
+    const password = (data.password || "").trim();
+    if (!password) return json({ error: "password required" }, 400);
+    const result = await addOrReauthServer(server, password, (data.totp || "").trim(), env);
+    if (!result.ok) return json(result.payload, result.status);
+    server.url = result.url;
+    server.password = result.storedPassword;
+    server.credential = result.credential;
+    server.credentialType = result.credentialType;
+    server.authRequired = false;
+    await writeServers(env.KV, servers, env);
+    const refreshed = await refreshFleetServer(env.KV, server.id, true, env);
+    if ("error" in refreshed) return json({ ok: true, server: publicServer(server) });
+    return json({ ok: true, server: publicServer(server), snapshot: refreshed.snapshot });
   }
 
   const deleteMatch = path.match(/^\/api\/servers\/([^/]+)$/);
@@ -1170,7 +1506,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!server) return json({ error: "server not found" }, 404);
     await touchServerAccess(env.KV, serverId, env);
     await touchRecentProject(env.KV, server, decodeURIComponent(project), true);
-    const res = await proxyAgent(server, `/api/start/${encodeURIComponent(project)}`, "POST");
+    const res = await proxyAgent(server, `/api/start/${encodeURIComponent(project)}`, "POST", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
 
@@ -1181,7 +1517,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!server) return json({ error: "server not found" }, 404);
     await touchServerAccess(env.KV, serverId, env);
     await touchRecentProject(env.KV, server, decodeURIComponent(project), true);
-    const res = await proxyAgent(server, `/api/restart/${encodeURIComponent(project)}`, "POST");
+    const res = await proxyAgent(server, `/api/restart/${encodeURIComponent(project)}`, "POST", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
 
@@ -1192,7 +1528,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!server) return json({ error: "server not found" }, 404);
     await touchServerAccess(env.KV, serverId, env);
     await updateRecentProject(env.KV, server, decodeURIComponent(project), { running: false });
-    const res = await proxyAgent(server, `/api/stop/${encodeURIComponent(project)}`, "POST");
+    const res = await proxyAgent(server, `/api/stop/${encodeURIComponent(project)}`, "POST", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
 
@@ -1203,7 +1539,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!server) return json({ error: "server not found" }, 404);
     await touchServerAccess(env.KV, serverId, env);
     await touchRecentProject(env.KV, server, decodeURIComponent(project));
-    await proxyAgent(server, `/api/projects/touch/${encodeURIComponent(project)}`, "POST");
+    await proxyAgent(server, `/api/projects/touch/${encodeURIComponent(project)}`, "POST", undefined, env);
     return json({ ok: true });
   }
 
@@ -1212,7 +1548,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const [, serverId, project] = readyMatch;
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
     if (!server) return json({ error: "server not found" }, 404);
-    const res = await proxyAgent(server, `/api/ready/${encodeURIComponent(project)}`);
+    const res = await proxyAgent(server, `/api/ready/${encodeURIComponent(project)}`, "GET", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
 
@@ -1221,7 +1557,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const [, serverId] = opencodeInstallMatch;
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
     if (!server) return json({ error: "server not found" }, 404);
-    const res = await proxyAgent(server, "/api/opencode/install", request.method);
+    const res = await proxyAgent(server, "/api/opencode/install", request.method, undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
 
@@ -1237,6 +1573,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       server,
       `/api/opencode/open/${encodeURIComponent(project)}`,
       "POST",
+      undefined,
+      env,
     );
     const body = await readJsonSafe(res);
     if (body && typeof body === "object") {
@@ -1298,7 +1636,7 @@ async function scheduledHealthCheck(env: Env): Promise<void> {
       let health: Record<string, unknown> = {};
       let error = "";
       try {
-        const res = await proxyAgent(server, "/api/health");
+        const res = await proxyAgent(server, "/api/health", "GET", undefined, env);
         ok = res.ok;
         if (ok) health = (await res.json()) as Record<string, unknown>;
         else error = bundleRedirectHint(res.status);

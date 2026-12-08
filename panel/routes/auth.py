@@ -89,8 +89,14 @@ def api_auth_login():
     g.actor_role = security_mod.ROLE_ADMIN
     g.actor_source = "session"
     audit_log.record(STORE, "auth.login", target=client, detail={"totp": panel_totp.totp_enabled()})
+    token = create_session()
     resp = jsonify({"ok": True, "auth_required": True})
-    return set_session_cookie(resp, create_session())
+    if request.headers.get("X-AgentControl-Fleet", "").strip() == "1":
+        # Fleet and other automation cannot use a browser cookie jar; hand them
+        # the opaque session token once, right after password (+TOTP) success.
+        # It must be stored like a secret and can be revoked via /api/auth/logout.
+        resp = jsonify({"ok": True, "auth_required": True, "session_token": token})
+    return set_session_cookie(resp, token)
 
 
 @bp.post("/api/auth/logout")

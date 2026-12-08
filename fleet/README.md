@@ -135,11 +135,23 @@ npm run deploy
 
 - The dashboard password is stored as a **PBKDF2 hash**; browsers use an HttpOnly
   session cookie. Login is limited to 10 failures per IP / 5 minutes.
+- **Dashboard authenticator (TOTP)**: Settings → Security lets you enable a TOTP
+  authenticator for the Fleet login itself (password + 6-digit code, like the
+  panels). While it is enabled, the `X-Fleet-Password` header path is closed and
+  CI must use dashboard sessions instead of the header.
+- **Change password**: Settings → Security → Change password (current password,
+  and a TOTP code when the authenticator is on). Other sessions are signed out.
+- Fleet no longer keeps panel passwords: **Add server** signs in to the panel
+  (password + authenticator code when the panel has TOTP) and stores the
+  resulting opaque session token, sent as `X-AgentControl-Session`. If the panel
+  revokes the session, the server row shows **Re-auth**; one click re-signs-in.
+  Legacy `ac_…` tokens (`X-AgentControl-Token`) and older password-only entries
+  keep working.
 - Server credentials are stored in **KV**. Set `FLEET_ENC_KEY` (base64 32 bytes) to
   encrypt them with AES-GCM:
   `npx wrangler secret put FLEET_ENC_KEY`
-- Prefer a scoped **API token** (`read`/`ops`/`admin`) per server instead of the
-  panel password. Fleet sends it as `X-AgentControl-Token`.
+- On panels with TOTP enabled, raw password header auth is closed by the panel
+  itself; Fleet uses the session token flow above.
 - Choose a strong fleet password at first visit and use HTTPS (workers.dev or a
   custom domain). Put Cloudflare Access in front for an extra layer.
 - Per-server health history and down/recovery alerts are sampled hourly; estimate KV
