@@ -1,0 +1,74 @@
+diff --git a/packages/app/src/app.tsx b/packages/app/src/app.tsx
+index 4af7e15e..3011392c 100644
+--- a/packages/app/src/app.tsx
++++ b/packages/app/src/app.tsx
+@@ -7,10 +7,11 @@ import { installFocusRescue } from "@opencode/ui/context/focus-rescue"
+ import { Font } from "@opencode/ui/font"
+ import { ThemeProvider } from "@opencode/ui/theme/context"
+ import { MetaProvider, Title } from "@solidjs/meta"
+-import { type BaseRouterProps, Router } from "@solidjs/router"
++import { type BaseRouterProps, Router, useLocation, useSearchParams } from "@solidjs/router"
+ import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
+ import {
+   type Component,
++  createEffect,
+   createRenderEffect,
+   ErrorBoundary,
+   type JSX,
+@@ -23,12 +24,12 @@ import { CommandProvider } from "@/shell/commands/command"
+ import { DesktopCommands } from "@/shell/commands/desktop"
+ import { KeySequenceHint } from "@/shell/commands/key-sequence"
+ import { ProjectIconsProvider } from "@/shell/layout/project-icons"
+-import { GlobalProvider } from "@/runtime/server/runtime"
++import { GlobalProvider, useGlobal } from "@/runtime/server/runtime"
+ import { SessionTitleRegeneratorProvider } from "@/session/commands/regenerate-title"
+ import { LanguageProvider, UiI18nBridge, type Locale } from "@/runtime/i18n/language"
+-import { ServerConnection, ServersProvider } from "@/runtime/server/registry"
++import { ServerConnection, ServersProvider, useServers } from "@/runtime/server/registry"
+ import { SettingsProvider } from "@/settings/model"
+-import { TabsProvider } from "@/shell/tabs/tabs"
++import { TabsProvider, useTabs } from "@/shell/tabs/tabs"
+ import { ErrorPage } from "@/shell/errors/error"
+ import { AppRoutes, File, preloadRoute } from "@/shell/routes/routes"
+ import { PluginRoot } from "@/runtime/plugin/root"
+@@ -103,6 +104,32 @@ export function AppBaseProviders(
+   )
+ }
+ 
++
++function ProjectLaunch() {
++  const [search, setSearch] = useSearchParams<{ directory?: string }>()
++  const location = useLocation()
++  const global = useGlobal()
++  const servers = useServers()
++  const tabs = useTabs()
++  let launched = false
++
++  createEffect(() => {
++    const directory = search.directory
++    if (launched || location.pathname !== "/" || !directory?.startsWith("/") || !tabs.ready()) return
++    const connection = servers.list.find((conn) => servers.current(conn)) ?? servers.list[0]
++    if (!connection) return
++    const server = ServerConnection.key(connection)
++    const ctx = global.serverCtx(server)
++    if (!ctx) return
++    launched = true
++    void ctx.projects.add(directory)
++    setSearch({ directory: undefined }, { replace: true })
++    void tabs.newDraft({ server, directory })
++  })
++
++  return null
++}
++
+ export function AppInterface(props: {
+   children?: JSX.Element
+   canonicalLocalServer?: ServerConnection.Key
+@@ -115,6 +142,7 @@ export function AppInterface(props: {
+   const Root = (rootProps: ParentProps) => (
+     <TabsProvider>
+       <GlobalProvider>
++        <ProjectLaunch />
+         <SessionTitleRegeneratorProvider>
+           <ProjectIconsProvider>
+             <BodyTypography />
