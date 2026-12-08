@@ -202,6 +202,8 @@ Push to `main` or **Actions** → **Deploy Fleet Worker** → **Run workflow**.
 | `cannot reach server` / `error 1003` | Use a **hostname** (A record, grey cloud), not raw IP — see above |
 | `cannot reach server` (other) | Check firewall allows port 30228 from the internet |
 | `wrong server password` | Use the same password as the single-server AgentControl login |
+| `HTTP 308 … update the panel` | The panel's TLS front redirected API traffic to HTTPS and HTTPS is unreachable from the Worker; roll the panel to the latest version (machine API requests stay on plain HTTP) |
+| TOTP-protected panel | Fleet authenticates with `X-AgentControl-Auth`/`X-AgentControl-Token`, which is not affected by TOTP; TOTP only guards the interactive panel login (the OpenCode SSO button also works on TOTP panels) |
 | `REPLACE_WITH_KV_NAMESPACE_ID` | CI resolves KV id automatically on first deploy |
 | Panel servers not updating after git push | Set GitHub **variable** `FLEET_URL` and **secret** `FLEET_PASSWORD` (setup password) |
 | GitHub Actions deploy failed | Check **Actions** tab logs; verify `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` |

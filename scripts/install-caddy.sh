@@ -277,7 +277,7 @@ fi
 
 # On-demand mode: no fixed certificate name to test yet. Verify that the front
 # answers plain HTTP with a redirect and that TLS is being served upstream.
-code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:${PUBLIC_PORT}/health" -H 'Host: localhost' || true)"
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:${PUBLIC_PORT}/?front-check=1" -H 'Host: localhost' || true)"
 [[ "$code" == "308" ]] || die "HTTP redirect check failed on port ${PUBLIC_PORT} (got ${code:-no response})"
 log "HTTPS front is serving port ${PUBLIC_PORT} with On-Demand ACME (no public_hostname set)."
 log "Point a DNS name at this server, then open https://NAME:${PUBLIC_PORT} to issue its certificate."

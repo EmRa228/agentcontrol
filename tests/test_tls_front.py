@@ -112,6 +112,74 @@ class HandleClientTests(unittest.TestCase):
 
         self.assertIn(b"ip!", asyncio.run(run()))
 
+    def test_plain_api_request_with_hostname_is_proxied_to_flask(self):
+        async def upstream(reader, writer):
+            data = await reader.read(4096)
+            assert b"/api/health" in data
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\napi!")
+            await writer.drain()
+            writer.close()
+
+        async def run():
+            up = await asyncio.start_server(upstream, "127.0.0.1", 0)
+            up_port = up.sockets[0].getsockname()[1]
+            server = await asyncio.start_server(
+                lambda r, w: tls_front.handle_client(
+                    r,
+                    w,
+                    upstream_host="127.0.0.1",
+                    upstream_port=1,
+                    public_port=30228,
+                    default_host="panel.example.com",
+                    timeout=2,
+                    plain_port=up_port,
+                ),
+                "127.0.0.1",
+                0,
+            )
+            port = server.sockets[0].getsockname()[1]
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"GET /api/health HTTP/1.1\r\nHost: panel.example.com\r\n\r\n")
+            await writer.drain()
+            data = await reader.read()
+            writer.close()
+            server.close()
+            up.close()
+            await server.wait_closed()
+            await up.wait_closed()
+            return data
+
+        self.assertIn(b"api!", asyncio.run(run()))
+
+    def test_browser_pages_still_redirect_with_hostname(self):
+        async def run():
+            server = await asyncio.start_server(
+                lambda r, w: tls_front.handle_client(
+                    r,
+                    w,
+                    upstream_host="127.0.0.1",
+                    upstream_port=1,
+                    public_port=30228,
+                    default_host="panel.example.com",
+                    timeout=2,
+                    plain_port=1,
+                ),
+                "127.0.0.1",
+                0,
+            )
+            port = server.sockets[0].getsockname()[1]
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"GET / HTTP/1.1\r\nHost: panel.example.com\r\n\r\n")
+            await writer.drain()
+            data = await reader.read()
+            writer.close()
+            server.close()
+            await server.wait_closed()
+            return data
+
+        data = asyncio.run(run())
+        self.assertIn(b"308 Permanent Redirect", data)
+
     def test_tls_handshake_is_relayed_to_upstream(self):
         async def upstream(reader, writer):
             initial = await reader.read(10)

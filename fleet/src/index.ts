@@ -312,6 +312,16 @@ async function proxyAgent(
   return res;
 }
 
+function bundleRedirectHint(status: number): string {
+  // The panel's TLS front redirects plain-HTTP API traffic to HTTPS. Recent
+  // panel versions proxy machine requests to Flask instead, so a lingering
+  // redirect means the panel predates that fix (or HTTPS is unreachable).
+  if (status >= 300 && status < 400) {
+    return `HTTP ${status} — panel redirected API traffic to HTTPS and HTTPS is unreachable; update the panel to the latest version`;
+  }
+  return `HTTP ${status}`;
+}
+
 async function readJsonSafe(res: Response): Promise<unknown> {
   const text = await res.text();
   if (text.includes("error code: 1003")) {
@@ -496,7 +506,7 @@ async function snapshotOneServer(server: StoredServer) {
       return {
         ...base,
         online: false,
-        error: `HTTP ${bundleRes.status}`,
+        error: bundleRedirectHint(bundleRes.status),
       };
     }
     const raw = await bundleRes.text();
@@ -1291,7 +1301,7 @@ async function scheduledHealthCheck(env: Env): Promise<void> {
         const res = await proxyAgent(server, "/api/health");
         ok = res.ok;
         if (ok) health = (await res.json()) as Record<string, unknown>;
-        else error = `HTTP ${res.status}`;
+        else error = bundleRedirectHint(res.status);
       } catch (e) {
         error = String(e);
       }

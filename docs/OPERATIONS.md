@@ -63,7 +63,8 @@ Back up `/etc/agentcontrol` and `state_dir/sessions.db` before a risky change.
 ```text
 30228 tls_front.py
   TLS        -> 127.0.0.1:30443 Caddy -> 127.0.0.1:30328 Flask
-  HTTP+host  -> 308 https://HOST:30228
+  HTTP+host  -> 308 https://HOST:30228 (browser pages)
+  HTTP+host+API path (/api/, /health, /metrics, /readyz) -> 127.0.0.1:30328
   HTTP+bare IP -> 127.0.0.1:30328 (no ACME for IPs)
 ```
 
@@ -74,7 +75,10 @@ Back up `/etc/agentcontrol` and `state_dir/sessions.db` before a risky change.
   `/api/caddy/allow` (loopback only), which checks that the name resolves here.
 - **HTTP redirect:** the same-port front answers plain HTTP for a hostname with
   `308 https://HOST:30228/…`; bare IPs stay on plain HTTP because ACME does not
-  issue certificates for IPs.
+  issue certificates for IPs. Machine API requests (`/api/…`, `/health`,
+  `/metrics`, `/readyz`) are proxied to Flask over plain HTTP instead, so the
+  Fleet worker and other automation keep working even when HTTPS to the server
+  is unreachable. Browser pages are always redirected onto TLS.
 - **Auto-renew:** Caddy renews the ACME certificate automatically about 30 days
   before expiry (ARI-aware). It uses the HTTP-01 challenge, so **port 80 must stay
   free**; do not run another service there. TLS-ALPN is disabled because the site

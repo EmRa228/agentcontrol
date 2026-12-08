@@ -9,6 +9,11 @@ first byte of every connection:
 * Plain HTTP for a hostname -> answered with a 308 redirect to the HTTPS URL.
 * Plain HTTP for a bare IP -> proxied to Flask, because ACME cannot issue a
   certificate for an IP address.
+* Plain HTTP machine/API requests (paths under /api/, /health, /metrics) are
+  proxied to Flask even for hostnames. Automation such as the Fleet worker,
+  tokens and CI cannot always reach the panel over HTTPS, and they have always
+  been allowed to talk plain HTTP; only interactive browser pages are forced
+  onto TLS.
 
 Only the standard library is used so it can run from any Python 3 install.
 """
@@ -24,6 +29,7 @@ from urllib.parse import urlsplit
 
 TLS_HANDSHAKE_BYTE = 0x16
 MAX_HEADER_BYTES = 16384
+PLAIN_API_PATHS = ("/health", "/metrics", "/readyz")
 
 
 def is_ip_literal(host: str) -> bool:
@@ -89,6 +95,14 @@ def build_redirect(head: bytes, host: str, public_port: int) -> bytes:
         "\r\n"
     ).encode("latin-1") + body
     return response
+
+
+def is_plain_api_request(head: bytes) -> bool:
+    """Machine requests (Fleet, tokens, CI) must work without HTTPS."""
+    target = request_target(head.split(b"\r\n", 1)[0]) if head else "/"
+    if target in PLAIN_API_PATHS:
+        return True
+    return target.startswith("/api/")
 
 
 def host_header(head: bytes) -> str:
@@ -164,7 +178,9 @@ async def handle_client(
         host = host_header(head) or default_host or str(peer[0] or "localhost")
         # ACME cannot issue for a bare IP. Let plain-HTTP IP access reach the
         # panel instead of redirecting to an HTTPS URL with no certificate.
-        if plain_port and is_ip_literal(host):
+        # Machine API requests stay on plain HTTP too: the Fleet worker and
+        # other automation may not be able to complete a TLS handshake here.
+        if plain_port and (is_ip_literal(host) or is_plain_api_request(head)):
             await relay_stream(reader, writer, head, "127.0.0.1", plain_port)
             return
         writer.write(build_redirect(head, host, public_port))
