@@ -77,11 +77,14 @@ State: `/var/lib/agentcontrol` (see `docs/CONFIG.md`).
 
 - One `opencode serve` on `127.0.0.1:4096`, started lazily by `ensure_serve()`; PID
   and log in `state_dir/opencode-serve.json` / `opencode-serve.log`.
-- Binary and web build are pinned in `scripts/opencode-versions.sh` (currently
-  2.4.1 / Bun 1.4.4). The private binary lives in `state_dir/opencode-bin/`; the
+- Binary and web build are pinned in `scripts/opencode-versions.sh` (the version the
+  installer builds). The private binary lives in `state_dir/opencode-bin/`; the
   frontend is `opencode-web` → `.opencode-web-builds/<version>.<random>`.
-- `POST /api/opencode/open/<name>` returns 409 `install_required` when binary or web
-  version differs. Install is asynchronous (`POST /api/opencode/install`), guarded by
+- `POST /api/opencode/open/<name>` returns 409 `install_required` only when the
+  binary or web build is missing. A running build that differs from the pin keeps
+  working; the newer version is offered as an optional, non-blocking upgrade
+  (`GET /api/opencode/versions`, `POST /api/opencode/update`). Install is
+  asynchronous (`POST /api/opencode/install`), guarded by
   `opencode-install.lock`, logged to `opencode-install.log`.
 - `/oc/` serves the patched SPA, proxies API/SSE to 4096 with Basic auth, and bridges
   terminal WebSockets. Navigation falls back to `index.html`; missing `assets/*` 404.

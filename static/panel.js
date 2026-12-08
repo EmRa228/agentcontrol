@@ -2486,15 +2486,27 @@
       try {
         const res = await apiFetch('/api/opencode/versions?refresh=1');
         const data = await res.json();
-        el.textContent = `installed ${data.installed || '—'} · web ${data.web || '—'} · pinned ${data.pinned} · latest ${data.latest || '?'}` +
-          (data.patch_available ? '' : ' · no patch for latest');
-        el.className = 'api-key-hint' + (data.update_available ? '' : ' ok');
+        el.textContent = `installed ${data.installed || '—'} · web ${data.web || '—'} · latest ${data.latest || '?'}`;
+        if (data.update_available) {
+          // Non-blocking: current build keeps working; offer the upgrade once.
+          el.className = 'api-key-hint';
+          const note = data.patch_available ? '' : ' (no patch yet — update may rebuild)';
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-sm';
+          btn.dataset.action = 'updateOpencodeVersion';
+          btn.dataset.arg = data.latest || '';
+          btn.textContent = `Upgrade to ${data.latest || 'latest'} (optional)`;
+          el.append(' · ', btn, note);
+        } else {
+          el.className = 'api-key-hint ok';
+        }
       } catch (e) { el.textContent = 'Check failed: ' + e.message; }
     }
 
-    async function updateOpencode() {
-      const version = prompt('OpenCode version to install (blank = latest):', '');
-      if (version === null) return;
+    async function updateOpencodeVersion(version) {
+      const target = version || 'latest';
+      if (!confirm(`Upgrade OpenCode to ${target}? The current version keeps working; this rebuilds on the server and may take several minutes.`)) return;
       const res = await apiFetch('/api/opencode/update', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }),
       });
@@ -2595,7 +2607,8 @@
       toggleServerDetails,
       unhideProject,
       updateAgent,
-      updateOpencode,
+      updateOpencode: (arg) => updateOpencodeVersion(arg),
+      updateOpencodeVersion: (arg) => updateOpencodeVersion(arg),
     };
 
     document.addEventListener('click', (e) => {

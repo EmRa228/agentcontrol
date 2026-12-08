@@ -116,7 +116,9 @@ Notes:
 
 - `<name>` is a direct child folder name; `/` and `.`/`..` are rejected.
 - Errors are `{"error": "message"}` with 4xx/5xx; OpenCode install uses
-  `409 {"status":"install_required"}`.
+  `409 {"status":"install_required"}` (only when the binary or web build is
+  missing — a version difference from the pin is an optional upgrade offer via
+  `/api/opencode/versions` + `/api/opencode/update`).
 - `/api/fleet/sso` token TTL is 180 s and single use; when TOTP is enabled the
   endpoint redirects to `/` instead of creating a session.
 

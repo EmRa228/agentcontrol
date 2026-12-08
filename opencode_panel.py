@@ -147,11 +147,12 @@ def opencode_web_root() -> Path:
 
 
 def web_install_required(cfg: dict) -> bool:
+    # A version difference from the pin is only advisory (an upgrade offer);
+    # a working binary + web build pair must never be blocked or downgraded.
     binary = find_opencode_bin(cfg)
     if not binary or not (opencode_web_root() / "index.html").is_file():
         return True
-    expected = pinned_version()
-    return binary_version(binary) != expected or web_build_version() != expected
+    return False
 
 
 def install_status(cfg: dict, state_dir: Path) -> dict[str, Any]:

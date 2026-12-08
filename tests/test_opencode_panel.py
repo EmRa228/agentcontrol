@@ -246,7 +246,7 @@ class OpenCodeConfigTests(unittest.TestCase):
             self.assertEqual(config["permission"], {"bash": "ask"})
             self.assertEqual(config["permissions"], [{"action": "bash", "resource": "*", "effect": "deny"}])
 
-    def test_install_required_when_binary_version_differs(self):
+    def test_no_install_required_when_binary_version_differs(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = {"state_dir": tmp, "opencode_bin": str(Path(tmp) / "opencode")}
             with (
@@ -256,6 +256,16 @@ class OpenCodeConfigTests(unittest.TestCase):
                 mock.patch.object(opencode_panel, "opencode_web_root", return_value=Path(tmp)),
             ):
                 (Path(tmp) / "index.html").write_text("ok")
+                # A working binary + web build is never blocked; the pin is advisory.
+                self.assertFalse(opencode_panel.web_install_required(cfg))
+
+    def test_install_required_when_web_build_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {"state_dir": tmp, "opencode_bin": str(Path(tmp) / "opencode")}
+            with (
+                mock.patch.object(opencode_panel, "find_opencode_bin", return_value="/usr/bin/opencode"),
+                mock.patch.object(opencode_panel, "opencode_web_root", return_value=Path(tmp)),
+            ):
                 self.assertTrue(opencode_panel.web_install_required(cfg))
 
 
