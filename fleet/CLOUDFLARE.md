@@ -66,14 +66,18 @@ Constants in `fleet/public/index.html`: `POLL_MS = 60000`, `REGISTRY_POLL_EVERY 
 
 | Key | Purpose | Write when |
 |-----|---------|------------|
-| `servers` | Registered servers (name, url, password/token, paused) | Add / delete / pause / touch |
+| `servers` | Registered servers (name, url, credential/session token or legacy password, paused) | Add / delete / pause / reauth / touch |
 | `fleet_snapshot_cache` | Last full fleet snapshot JSON | Full snapshot, add server, delete, pause, manual refresh |
 | `recent_projects` | Cross-server “recent” touch metadata | Start / stop / touch project |
-| `fleet_auth` | Dashboard password hash (PBKDF2 + salt) | First setup |
-| `fleet_session:<hash>` | One HttpOnly browser session (TTL 30d) | Login / logout |
+| `fleet_auth` | Dashboard password hash (PBKDF2 + salt); legacy `fleet_password` migrated/deleted | First setup / password change |
+| `fleet_totp` | Dashboard TOTP secret/pending/enabled state | TOTP begin/enable/disable |
+| `fleet_session:<hash>` | One HttpOnly browser session (TTL 30d) | Login / logout / revoke |
+| `fleet_login:<token>` | Short-lived TOTP login step token | TOTP login start/consume |
+| `fleet_lock:<ip>` | Login lockout marker (5 min) | After 10 failed logins |
 | `fleet_notifications` | Alert channels/thresholds | Alerts settings |
 | `fleet_health:<id>` | Hourly health samples (max 168) | Cron, at most 1/hour/server |
 | `fleet_health_state:<id>` | Consecutive failures / notified flag | Cron, on change only |
+| `fleet_shared_settings` | Shared settings entries: metadata + AES-GCM encrypted payload (OpenCode settings + credentials) | Explicit pull/save/delete; **not** polling or push |
 | `fleet_ui_html` / `fleet_ui_version` | Cached UI from GitHub | CI deploy, manual “Update fleet UI” |
 
 ### Health cron
@@ -94,6 +98,11 @@ per hour per server. Do not lower the interval without re-estimating writes.
 | `POST /api/servers/:id/pause` | servers + snapshot | servers + optional snapshot |
 | `POST /api/fleet/.../start\|stop` | servers + recent | recent (+ touch server list) |
 | `POST /api/fleet/update-all` | servers | **none** |
+| `GET /api/fleet/settings/preview?server=:id` | servers + proxies source panel `/api/settings/sync` | **none** |
+| `POST /api/fleet/settings/transfer` | servers + pulls source panel + pushes explicit targets | **none** (no saved entry) |
+| `POST /api/fleet/settings/pull` | servers + source panel | **1** (`fleet_shared_settings`) |
+| `POST /api/fleet/settings/push` | servers + 1 shared entry read | **none** |
+| `GET/POST/DELETE /api/fleet/settings` | 1 shared store read (+ servers for save) | POST/DELETE write `fleet_shared_settings` |
 
 ---
 
@@ -108,13 +117,15 @@ per hour per server. Do not lower the interval without re-estimating writes.
 - Use **hostname** URLs for servers (grey-cloud DNS A record), never raw IPs ([error 1003](https://developers.cloudflare.com/workers/platform/known-issues/#fetch-to-ip-addresses)).
 - Normalize activity timestamps: panel sends **Unix seconds**, Fleet KV uses **milliseconds** — always use `activityTs()` before sort/compare.
 - Keep `localStorage` snapshot cache on the client to avoid redundant `/api/fleet/cache` calls after first load.
+- Keep Shared settings operations explicit user actions; never write `fleet_shared_settings` on polling/modal open. Preview and direct transfer should stay read-only in KV; only pull/manual save/delete write.
+- Never expose credential secret values in public summaries/previews; store payloads encrypted via `protectSecret` (AES-GCM when `FLEET_ENC_KEY` is set).
 
 **Don't:**
 
 - Call `KV.put()` on every `/api/fleet/cache` request.
 - Refresh all servers on a fixed short interval in the background.
 - Add per-request writes for `touchServer`, modal open, or hover.
-- Store large blobs in KV beyond the UI HTML (snapshot JSON can grow with many servers — consider trimming `history` in cache if needed).
+- Store large blobs in KV beyond the UI HTML (snapshot JSON can grow with many servers — consider trimming `history` in cache if needed) or store unencrypted Shared settings payloads.
 - Assume users have only one tab open — each tab polls independently.
 
 **Before shipping a Fleet change, estimate:**
@@ -162,4 +173,5 @@ GitHub Actions (`fleet-deploy.yml`) writes `fleet_ui_html` and `fleet_ui_version
 ## Related docs
 
 - [fleet/README.md](README.md) — install and user guide
+- [docs/SHARED_SETTINGS.md](../docs/SHARED_SETTINGS.md) — Shared settings credentials contract and safety rules
 - [AGENTS.md](../AGENTS.md) — agent context and repo map

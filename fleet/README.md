@@ -2,7 +2,10 @@
 
 One dashboard for all your AgentControl servers. No central VPS — runs on **Cloudflare Workers** + **KV**.
 
-Each server stays as-is (public IP + port + panel password). You add them from the fleet UI.
+Each server stays as-is (public hostname + port + panel password/scoped token). You
+add them from the fleet UI; Fleet exchanges the panel password (+ TOTP when enabled)
+for a panel session token and stores that instead of the password (legacy
+non-TOTP panels may fall back to the password path).
 
 ## What you need
 
@@ -96,6 +99,32 @@ Docs: [https://developers.cloudflare.com/workers/configuration/routing/custom-do
 4. Expand a server card → **Start** / **Stop** projects
 5. **Alerts** configures down/recovery notifications (webhook + Telegram) with a
    failure threshold and severity; a cron checks every 5 minutes.
+
+### Shared settings (OpenCode-only sync)
+
+Toolbar → **Shared settings** copies OpenCode state between registered servers with
+per-item and per-target selection:
+
+- **Components:** panel OpenCode API keys/default model (`opencode_secrets`),
+  global `opencode.json`, model favorites/store (`model_store`), and OpenCode
+  credentials (`opencode_credentials`: OpenRouter API key, OAuth accounts such as
+  OpenAI/OpenCode — each credential can be checked individually).
+- **Source → targets:** pick a source server, load items from
+  `GET /api/fleet/settings/preview?server=…` (metadata only — no secrets are shown
+  in the browser), tick what to transfer and which target servers, then copy
+  directly (`POST /api/fleet/settings/transfer`). You can also save the selected
+  items as an encrypted shared entry in KV and push selected items from it later.
+- **Safety:** only OpenCode files/credentials on targets are changed. Panel
+  passwords, TOTP, sessions, API tokens, Cursor settings and panel config are never
+  copied. Credential apply is merge-safe: identical entries are reused, key
+  credentials are replaced in place, OAuth credentials are never deleted (removal
+  can revoke shared refresh tokens) — a changed OAuth credential is added as a new
+  active connection and the old row stays inactive.
+- **Restart:** “Restart OpenCode serve after apply” restarts only the target's
+  `opencode serve` (briefly interrupts OpenCode sessions; does not restart panel
+  login). Usually optional because credential create/activate take effect live.
+- Full contract, payload schema, failure modes and troubleshooting:
+  [docs/SHARED_SETTINGS.md](../docs/SHARED_SETTINGS.md).
 
 The fleet UI keeps data fresh with **low KV usage** (important on Cloudflare free tier):
 
@@ -215,7 +244,8 @@ Push to `main` or **Actions** → **Deploy Fleet Worker** → **Run workflow**.
 | `cannot reach server` (other) | Check firewall allows port 30228 from the internet |
 | `wrong server password` | Use the same password as the single-server AgentControl login |
 | `HTTP 308 … update the panel` | The panel's TLS front redirected API traffic to HTTPS and HTTPS is unreachable from the Worker; roll the panel to the latest version (machine API requests stay on plain HTTP) |
-| TOTP-protected panel | Fleet authenticates with `X-AgentControl-Auth`/`X-AgentControl-Token`, which is not affected by TOTP; TOTP only guards the interactive panel login (the OpenCode SSO button also works on TOTP panels) |
+| TOTP-protected panel asks for Re-auth / login fails | Fleet signs in with panel password + authenticator code and stores the returned panel session token (`X-AgentControl-Session`); raw password header auth is closed while panel TOTP is enabled. Use **Re-auth** with a fresh 6-digit code. |
+| Shared settings copy fails on a target | Check per-target `results[].error` / `results[].body.errors`; OpenCode must be installed/healthy on target for credentials, target must not be paused, and `restart_serve` only restarts OpenCode serve. |
 | `REPLACE_WITH_KV_NAMESPACE_ID` | CI resolves KV id automatically on first deploy |
 | Panel servers not updating after git push | Set GitHub **variable** `FLEET_URL` and **secret** `FLEET_PASSWORD` (setup password) |
 | GitHub Actions deploy failed | Check **Actions** tab logs; verify `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` |
@@ -224,8 +254,8 @@ Push to `main` or **Actions** → **Deploy Fleet Worker** → **Run workflow**.
 ## Architecture
 
 ```
-Browser → fleet.yourdomain.com (Worker)
-              ↓ HTTP + X-AgentControl-Auth
+Browser → fleet.yourdomain.com (Worker) + KV
+              ↓ panel session token / scoped ac_ token / legacy auth header
          https://server1:30228/api/...
          https://server2:30228/api/...
 ```

@@ -45,9 +45,14 @@ defaults below; environment variables can override several.
 | `opencode_bin` | `""` (`OPENCODE_BIN`) | empty = managed binary in `state_dir/opencode-bin` |
 | `opencode_port` | `4096` (`OPENCODE_PORT`) | loopback only |
 | `opencode_hostname` | `127.0.0.1` (`OPENCODE_HOSTNAME`) | keep loopback |
-| `opencode_secrets_file` | `/etc/agentcontrol/opencode-secrets.json` | provider keys |
-| `opencode_env_file` | `/etc/agentcontrol/opencode-providers.env` | provider env |
-| `opencode_serve_password_file` | `/etc/agentcontrol/opencode-serve-password` | Basic auth for serve |
+| `opencode_config_file` | `""` | optional override for OpenCode global config; empty = `$OPENCODE_CONFIG` or `~/.config/opencode/opencode.json` |
+| `opencode_secrets_file` | `/etc/agentcontrol/opencode-secrets.json` | panel-managed provider keys/default model |
+| `opencode_env_file` | `/etc/agentcontrol/opencode-providers.env` | provider env for `opencode serve` |
+| `opencode_serve_password_file` | `/etc/agentcontrol/opencode-serve-password` | Basic auth for loopback serve |
+| `opencode_sso_with_totp` | `true` | when false, TOTP panels disable the one-time Fleet OpenCode launch token and force normal login |
+| `opencode_network_mode` | `direct` | `direct` / `bridge` / `xray` routing for OpenCode model traffic |
+| `opencode_network_bridge_ip` | `193.163.201.14` | bridge host used in `bridge` mode |
+| `opencode_network_domains` | `["api.opencode.ai","opencode.ai","models.dev"]` | domains routed in bridge/xray mode |
 | `caddy_bin` | `""` | optional external Caddy (installer default: `state_dir/bin/caddy`) |
 
 Per-project overrides: `<folder>/.agentcontrol-ignore` hides a folder;
@@ -95,7 +100,8 @@ and drives monitor alerts. CLI: `scripts/backup.py run [--maintain|--verify-only
 `PORT`, `SCAN_ROOT`, `IDLE_RELEASE_SECONDS`, `API_KEY_FILE`, `AUTH_PASSWORD_FILE`,
 `STATE_DIR`, `AGENT_BIN`, `WORKER_READY_TIMEOUT`, `DEFAULT_MODEL`,
 `GIT_REMOTE_TEMPLATE`, `OPENCODE_BIN`, `OPENCODE_PORT`, `OPENCODE_HOSTNAME`,
-`OPENCODE_SECRETS_FILE`, `OPENCODE_ENV_FILE`, `OPENCODE_SERVE_PASSWORD_FILE`,
+`OPENCODE_CONFIG`, `OPENCODE_SECRETS_FILE`, `OPENCODE_ENV_FILE`,
+`OPENCODE_SERVE_PASSWORD_FILE`,
 `INTERNAL_PORT`, `BIND_HOST`, `PUBLIC_HOSTNAME`, `TLS_CERT_FILE`, `TLS_KEY_FILE`,
 `ACME_EMAIL`, `SESSION_DAYS`, `INSTALL_DIR`, `AGENTCONTROL_GITHUB_RAW`,
 `AGENTCONTROL_TOTP_FILE`, `PROXY_POOL_FILE`, `PROXY_POOL_STATUS_FILE`,
@@ -123,6 +129,27 @@ Installer-only: `CURSOR_API_KEY`, `PANEL_PASSWORD`, `AGENTCONTROL_REPO`,
 | `proxy-pool.yaml`, `xray-client.yaml` | proxy/xray settings |
 | `totp.json`, `env` | optional systemd EnvironmentFile |
 | `HOST_ONLY` | guard: panel must not run in Docker |
+
+## OpenCode data and credentials (`~/.config/opencode`, `~/.local/share/opencode`)
+
+| Path | Purpose |
+|---|---|
+| `~/.config/opencode/opencode.json` | global OpenCode config (providers/default model/permissions; synced by Fleet) |
+| `~/.local/share/opencode/opencode.db` | OpenCode SQLite DB; table `credential` stores V2 integration credentials (OpenRouter API keys, OAuth accounts) |
+| `~/.local/share/opencode/auth.json` | legacy V1 credentials; imported once by migration `20260805200742_import_legacy_credentials`, ignored afterwards |
+| `state_dir/opencode-model-store.json` | panel-managed model favorites/recent store (synced by Fleet) |
+
+Never write `opencode.db` directly while `opencode serve` is running and never rely
+on editing `auth.json` after migration. Use OpenCode's loopback `/api/credential`
+API (through `opencode_panel.py` / `GET/POST /api/settings/sync`) or the OpenCode
+CLI (`opencode auth list|export|import|login --server http://127.0.0.1:4096` with
+`OPENCODE_SERVER_PASSWORD` from `opencode-serve-password`). Fleet Shared settings
+covers selective credential copies; see `docs/SHARED_SETTINGS.md`.
+
+> OpenRouter error `401 {"error":{"message":"No cookie auth credentials found"}}`
+> means its request had no `Authorization` header because the active `openrouter`
+> credential is missing in `opencode.db` — copy it via Shared settings or
+> `opencode auth import`, not by restoring `auth.json`.
 
 ## State (`/var/lib/agentcontrol`)
 

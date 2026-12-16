@@ -131,10 +131,13 @@ proxy, set `tls_cert_file` / `tls_key_file` instead. Details:
 ## OpenCode
 
 One shared `opencode serve` on loopback `4096`, opened per project from the panel
-(button → `/oc/?directory=…`). The binary and patched frontend are pinned
-(OpenCode 2.4.1 + Bun 1.4.4) and installed on demand; check
-`/var/lib/agentcontrol/opencode-install.log` if it fails. Provider keys are managed
-in Settings → OpenCode; ChatGPT Plus/Pro uses OpenCode's headless OAuth flow.
+(button → `/oc/?directory=…`). The binary and patched frontend are pinned (see
+`scripts/opencode-versions.sh`; currently OpenCode 2.4.6 + Bun 1.4.4) and installed
+on demand; check `/var/lib/agentcontrol/opencode-install.log` if it fails. Provider
+keys are managed in Settings → OpenCode; ChatGPT Plus/Pro uses OpenCode's headless
+OAuth flow. OpenCode V2 credentials live in `~/.local/share/opencode/opencode.db`
+(not the legacy `auth.json`), and can be copied between servers from Fleet Shared
+settings.
 
 ## Backup
 
@@ -155,12 +158,17 @@ One dashboard for all servers, no central VPS. Deploy steps:
 [fleet/README.md](fleet/README.md). Polling/KV limits:
 [fleet/CLOUDFLARE.md](fleet/CLOUDFLARE.md).
 
-- **Shared settings:** pull OpenCode settings (provider keys, default model,
-  opencode.json, model favorites) from any server into Fleet, then push to any
-  subset of servers — no more per-server drift. Secrets are AES-GCM encrypted
-  in KV when `FLEET_ENC_KEY` is set.
+- **Shared settings:** copy OpenCode-only state between servers with per-item and
+  per-target selection — panel OpenCode provider keys/default model,
+  `opencode.json`, model favorites, OpenRouter API key, and OAuth accounts
+  (OpenAI/OpenCode/etc.). Choose what to copy from any source to any subset of
+  target servers (direct copy or saved entries). Panel login/TOTP/Cursor settings
+  on the target are never touched. Secrets are encrypted in KV when
+  `FLEET_ENC_KEY` is set. Details: [docs/SHARED_SETTINGS.md](docs/SHARED_SETTINGS.md).
 - TOTP-protected panels keep working: the Fleet OpenCode button uses a one-time
-  launch-token SSO (`opencode_sso_with_totp: false` to disable).
+  launch-token SSO (`opencode_sso_with_totp: false` to disable), and Fleet signs
+  in to servers with password + authenticator code and stores the returned panel
+  session token.
 
 ## API and docs
 
@@ -170,6 +178,7 @@ One dashboard for all servers, no central VPS. Deploy steps:
 | [docs/CONFIG.md](docs/CONFIG.md) | config keys, env, secrets, state |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | install/update, TLS, rollback, failures |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | processes, auth, worker/OpenCode/Fleet flows |
+| [docs/SHARED_SETTINGS.md](docs/SHARED_SETTINGS.md) | Fleet Shared settings, OpenCode credential transfer, safety rules, troubleshooting |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | local dev, tests, release checklist |
 | [AGENTS.md](AGENTS.md) | guide for coding agents |
 

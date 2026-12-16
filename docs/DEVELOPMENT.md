@@ -1,7 +1,8 @@
 # Development
 
 Python panel + static UI; Fleet is TypeScript on Cloudflare Workers. No bundler for
-the panel — `templates/index.html` is one file with inline CSS/JS.
+the panel — `templates/index.html` holds markup + inline CSS and `static/panel.js`
+is an external ES module (CSP-safe, no inline JS).
 
 ## Local panel
 
@@ -23,19 +24,34 @@ STATE_DIR=/tmp/agentcontrol ./venv/bin/python app.py
 ## Tests
 
 ```bash
-./venv/bin/python -m unittest discover -s tests          # 101 tests, ~3 s
+./venv/bin/python -m unittest discover -s tests          # full suite (~144 tests, ~15 s)
+./venv/bin/python -m unittest tests.test_settings_sync -v
 ./venv/bin/python -m unittest tests.test_panel_totp -v
 bash tests/test_install_wizard_network.sh
 ```
 
 Coverage: auth/API-key setup, sessions, TOTP, Argon2 passwords, scoped tokens,
 login lockout, SQLite store, notifications config, TLS front redirects, Caddy
-allow, host runtime guards, proxy pool/env, OpenCode panel/URL, worker git/data/log
-parsing, install-wizard defaults, and the panel web routes (headers, CSP, v1
-aliases, health, audit, OpenMetrics, OpenAPI).
+allow, host runtime guards, proxy pool/env, OpenCode panel/URL, Shared settings
+sync (including OpenCode credential export/import), worker git/data/log parsing,
+install-wizard defaults, and the panel web routes (headers, CSP, v1 aliases,
+health, audit, OpenMetrics, OpenAPI).
 
 **Add a test with every endpoint change.** Prefer `app.test_client()` for routes and
 pure-function tests for helpers; mock subprocess/network. There is no coverage gate.
+
+### Testing Shared settings / OpenCode credentials safely
+
+- `tests/test_settings_sync.py` starts a fake OpenCode credential HTTP server on an
+  ephemeral port and sets `app.CFG["opencode_port"]` plus
+  `opencode_serve_password_file` to temp paths. It never talks to the real panel's
+  OpenCode serve on 4096 or writes `/etc/agentcontrol`.
+- If you add sync/credential routes or helpers, mirror that pattern (fake loopback
+  server, temp files) and cover: component selection, idempotent re-apply,
+  key-with-same-ID replacement, OAuth never deleted (no revoke), and activation.
+- Never test against a real `opencode.db`/`auth.json`; never assert on secret values
+  in Fleet preview summaries (preview must contain metadata only).
+- Full contract and safety invariants: `docs/SHARED_SETTINGS.md`.
 
 ## Adding an endpoint
 
@@ -49,9 +65,11 @@ pure-function tests for helpers; mock subprocess/network. There is no coverage g
 4. Return `{"error": "..."}` with a 4xx/5xx; keep payloads small for Fleet.
 5. If it mutates worker state, call `reconcile_state()` and save.
 6. Add a test and a row in `docs/API.md`. If it adds config/env, update
-   `docs/CONFIG.md` and `config.example.yaml`.
-7. User-visible change → bump all version files and update README/AGENTS if the
-   behavior is described there.
+   `docs/CONFIG.md` and `config.example.yaml`. If it changes Shared settings or
+   OpenCode credential flow, update `docs/SHARED_SETTINGS.md` too.
+7. User-visible change → bump all version files (`scripts/sync-versions.py`) and
+   update README/AGENTS/docs if the behavior is described there. Docs-only edits
+   need no bump.
 
 ## UI conventions
 
@@ -93,33 +111,52 @@ cd fleet
 npm ci
 npx wrangler dev            # local worker
 npx wrangler deploy         # CI does this on main when fleet/** changes
+npx tsc --noEmit
+npx wrangler deploy --dry-run --outdir /tmp/fleet-dryrun-dist
 ```
 
 - `wrangler.jsonc` holds the worker name and KV id; `fleet/version.json` is inlined
   at build by `wrangler` (see `src/index.ts` import).
-- CI (`.github/workflows/fleet-deploy.yml`): deploys the Worker, syncs
-  `fleet_ui_html` / `fleet_ui_version` into KV, and (if `FLEET_URL` +
-  `FLEET_PASSWORD` are configured) triggers `/api/fleet/update-all` for panel changes.
+- `fleet/src/settings.ts` owns the Shared settings store/filter/summary; `fleet/src/index.ts`
+  owns HTTP routes and proxy calls; `fleet/public/index.html` is a single HTML file
+  with inline CSS/JS (unlike the panel UI, it uses inline `onclick` handlers).
+  After editing its script, extract `<script>…</script>` and run `node --check`.
+- Fleet has no JS unit-test suite; CI runs `tsc --noEmit` + Wrangler dry-run. Add
+  careful manual/HTTP-level verification for backend changes, and targeted
+  pure-function checks if you extract helpers.
+- CI (`.github/workflows/fleet-deploy.yml`): on `fleet/**` changes deploys the
+  Worker, syncs `fleet_ui_html` / `fleet_ui_version` into KV, then (if `FLEET_URL` +
+  `FLEET_PASSWORD` are configured) triggers `/api/fleet/update-all` for panel
+  changes. `.github/workflows/ci.yml` runs panel ruff/compileall/version check/
+  unittest plus Fleet tsc/dry-run and shell syntax.
 - Any polling/caching/KV change must be estimated against `fleet/CLOUDFLARE.md`.
 - Manual test: add a server, load cache, rotate a server, start/stop a project, open
-  OpenCode, pause/resume, update all.
+  OpenCode, pause/resume, update all, and in Shared settings: preview a source
+  (items + credential checkboxes), copy selected items to one target, save an entry,
+  push selected items from it, and verify a target still logs in normally.
+- Shared settings / credential behavior: `docs/SHARED_SETTINGS.md`.
 
 ## Versioning & release
 
-Four version locations must agree for a release:
+Version locations are synchronized by `scripts/sync-versions.py` from `version.json`:
 
 - `version.json` (panel `/health`, update check)
 - `fleet/version.json` and `fleet/public/version.json` (Fleet UI/update)
-- `fleet/package.json` (metadata; not read at runtime)
+- `fleet/package.json` + `fleet/package-lock.json` (metadata; not read at runtime)
 
 `scripts/panel-update.sh` deploys `origin/main` verbatim, and Fleet pulls UI from
-GitHub — so push first, then trigger rollouts.
+GitHub — so push first, then trigger rollouts. Docs-only changes do not require a
+version bump.
 
 Release checklist:
 
-1. Tests pass; docs updated (`API`, `CONFIG`, `OPERATIONS` if behavior changed).
-2. Bump all four versions; update `updated` date.
+1. Tests pass; docs updated (`AGENTS.md`, `docs/API.md`, `docs/CONFIG.md`,
+   `docs/ARCHITECTURE.md`, `docs/OPERATIONS.md`, `docs/DEVELOPMENT.md`,
+   `docs/SHARED_SETTINGS.md`, `README.md`, `fleet/README.md` / `CLOUDFLARE.md` as
+   applicable).
+2. Bump `version.json` + `updated` date and run `python scripts/sync-versions.py`;
+   verify `python scripts/sync-versions.py --check`.
 3. Commit + push to `main`.
-4. Fleet: verify `/api/version` and UI; Panels: update one canary, check `/health`
-   and `update.log`, then “Update all panels”.
+4. Fleet: CI deploys Worker/UI; verify `/api/version` and UI. Panels: update one
+   canary, check `/health` and `update.log`, then “Update all panels”.
 5. Keep `README.md` user-facing; internal details belong under `docs/`.

@@ -42,6 +42,7 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | POST | `/api/auth/logout` | open | revokes current session |
 | GET | `/api/auth/status` | open | auth/api-key/TOTP readiness |
 | GET | `/api/auth/sessions` | session/header | count + TTL |
+| POST | `/api/auth/sessions/<session_id>/revoke` | session/header | revoke one browser session |
 | POST | `/api/auth/sessions/revoke-all` | session/header | `{keep_current?: true}` |
 | GET | `/api/setup/status` | open | first-run flags |
 | POST | `/api/setup/password` | open until set | create panel password |
@@ -67,6 +68,7 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | GET/POST | `/api/tokens` | admin | list/create scoped tokens |
 | POST | `/api/tokens/<id>/revoke` | admin | revoke token |
 | GET/POST | `/api/notifications` | admin | alert config (secrets redacted) |
+| GET | `/api/notifications/history` | admin | recent notification deliveries |
 | POST | `/api/notifications/test` | admin | `{channel}` test send |
 | GET | `/api/agent/status`, `POST /api/agent/update` | admin | agent CLI version/update |
 | GET | `/api/opencode/versions` | session/header | installed/web/pinned/latest |
@@ -77,6 +79,7 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | GET | `/api/system` | session/header | CPU/RAM/disk/network snapshot |
 | GET | `/api/system/history` | session/header | in-memory metrics points |
 | GET | `/api/settings` | session/header | panel settings |
+| POST | `/api/settings/flags` | session/header | toggle `cursor_enabled` / `opencode_enabled` |
 | GET/POST | `/api/settings/bridge` | session/header | Cursor edge bridge |
 | POST | `/api/settings/bridge/test` | session/header | test Cursor connectivity |
 | POST | `/api/settings/model` | session/header | default model |
@@ -84,8 +87,10 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | POST | `/api/xray/client`, `/toggle`, `/import`, `/parse`, `/test` | session/header | manage xray proxy |
 | GET/POST | `/api/proxy/pool` | session/header | pool settings |
 | POST | `/api/proxy/pool/{subscription,link,refresh,test,ensure,select}` | session/header | pool actions |
-| GET/POST | `/api/settings/opencode` | session/header | provider keys, remote URL |
+| GET/POST | `/api/settings/opencode` | session/header | provider keys, default model, remote URL |
 | POST | `/api/settings/opencode/remote/refresh` | session/header | refresh console URL |
+| GET/POST | `/api/settings/opencode/network` | session/header | OpenCode network mode (`direct`/`bridge`/`xray`) |
+| POST | `/api/settings/opencode/network/test` | session/header | test OpenCode network routes |
 | GET | `/api/opencode/status` | session/header | serve + install state |
 | POST | `/api/opencode/ensure` | session/header | start serve |
 | GET/POST | `/api/opencode/install` | session/header | async install/build |
@@ -100,10 +105,9 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | POST | `/api/backup/run` | ops | `{kind: daily\|maintain\|verify}` — background run |
 | POST | `/api/backup/settings` | admin | save backup config, rewrite timer drop-ins |
 | POST | `/api/backup/test-alert` | admin | force a `backup` event through channels |
-
 | GET | `/api/update/check` | session/header | compare with GitHub version |
 | GET | `/api/update/status` | session/header | local/remote + log tail |
-| POST | `/api/update/apply` | session/header | detached panel update |
+| POST | `/api/update/apply` | admin | detached panel update |
 | GET | `/api/fleet/bundle` | session/header | trimmed payload for Fleet |
 | GET | `/api/fleet/sso?token=` | **open** (single-use) | consume launch token |
 | GET | `/api/caddy/allow?domain=` | loopback only | On-Demand TLS approval |
@@ -122,30 +126,75 @@ Notes:
 - `/api/fleet/sso` token TTL is 180 s and single use; when TOTP is enabled the
   endpoint redirects to `/` instead of creating a session.
 
+## Shared settings sync contract (OpenCode only)
+
+Panel `GET/POST /api/settings/sync` (admin) exchange a version-2 payload:
+
+```json
+{
+  "version": 2,
+  "opencode_secrets": {"anthropic_api_key": "…", "default_model": "…"},
+  "opencode_json": {"$schema": "https://opencode.ai/config.json"},
+  "model_store": {"favorite": []},
+  "opencode_credentials": [
+    {"id": "cred_…", "integrationID": "openrouter", "label": "OpenRouter", "active": true, "value": {"type": "key", "key": "sk-or-…"}}
+  ]
+}
+```
+
+- `opencode_credentials` is read/written through the target's loopback OpenCode
+  `/api/credential` API (V2 credentials live in `opencode.db`, not `auth.json`).
+- `GET` includes `opencode_credentials_error` (and an empty list) if the local
+  OpenCode serve/credential API is unavailable.
+- `POST` applies only non-empty components present in the body. It returns
+  `{"ok": bool, "applied": [...], "errors": [...]}` and HTTP 200 (all good),
+  207 (partial), or 400 (nothing applied). Supported `applied` names:
+  `opencode_secrets`, `opencode_json`, `model_store`, `opencode_credentials`,
+  `restart_serve`.
+- Applying credentials is merge-safe: identical entries are reused, key
+  credentials with the same ID are deleted+recreated, OAuth credentials are never
+  deleted (removal can revoke shared refresh tokens; a new connection is added and
+  activated if the source was active). Panel login/TOTP/sessions/tokens/config are
+  never part of this payload.
+- Fleet selection (`items` in preview/pull/push/transfer):
+  `{"components": ["opencode_secrets", "opencode_json", "model_store", "opencode_credentials"], "credential_ids": ["cred_…"]}`.
+  Omitted `items` means all non-empty components; omitted `credential_ids` means
+  all credentials when `opencode_credentials` is selected.
+- Fleet `preview` returns public metadata only: component names, secret field
+  names, and credential `{id, integrationID, label, active, type, methodID}` — no
+  secret values. Full behavior and troubleshooting: `docs/SHARED_SETTINGS.md`.
+
 ## Fleet endpoints (Worker)
 
 Auth: HttpOnly `fleet_session` cookie after `POST /api/login`, or
-`X-Fleet-Password` for CI/automation. Passwords are stored as PBKDF2 hashes; server
-credentials are AES-GCM encrypted when `FLEET_ENC_KEY` is set. `GET` responses never
-include passwords.
+`X-Fleet-Password` for CI/automation **only while Fleet TOTP is disabled**.
+Passwords are stored as PBKDF2 hashes; server credentials and shared settings are
+AES-GCM encrypted when `FLEET_ENC_KEY` is set. `GET` responses never include
+passwords or credential secret values.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/version` | open; active Fleet UI version from KV |
 | GET | `/api/update/check` | open; compare local vs GitHub |
-| POST | `/api/login` | open; `{password}` → session cookie |
+| POST | `/api/login` | open; `{password, totp?}` or TOTP step `{login_token, totp}` → session cookie |
+| POST | `/api/login/totp` | complete TOTP login with `{login_token, totp}` |
 | POST | `/api/logout` | open; clears the session cookie |
 | GET | `/api/setup/status` | open; first-run flag |
 | POST | `/api/setup` | open until configured; create fleet password |
-| POST | `/api/update/apply` | fetch and activate new UI from GitHub into KV |
-| GET/POST | `/api/servers` | list / add (probes `/api/system`) |
-| DELETE | `/api/servers/:id` | remove + drop snapshot |
+| GET | `/api/auth/status` | fleet session; TOTP enabled/pending state |
+| POST | `/api/auth/password` | fleet session; change password (`current_password`, `new_password`, `totp` if enabled) |
+| GET | `/api/auth/totp/status` | fleet session; authenticator state |
+| POST | `/api/auth/totp/{begin,enable,disable}` | fleet session; dashboard TOTP lifecycle |
+| POST | `/api/update/apply` | fleet session; fetch and activate new UI from GitHub into KV |
+| GET/POST | `/api/servers` | list / add server (signs in to panel; stores session token or legacy token/password) |
+| POST | `/api/servers/:id/auth` | re-authenticate server with panel password + TOTP |
+| DELETE | `/api/servers/:id` | remove server + drop snapshot |
 | POST | `/api/servers/:id/pause` | toggle paused (skipped by polling/rollouts) |
 | POST | `/api/servers/touch` | bump `lastAccessedAt` |
 | GET | `/api/fleet/snapshot` | refresh all + persist cache |
 | GET | `/api/fleet/cache` | cached snapshot, no writes |
 | GET | `/api/fleet/server/:id?persist=1` | refresh one server |
-| POST | `/api/fleet/update-all` | `/api/update/apply` on every non-paused server |
+| POST | `/api/fleet/update-all` | `/api/update/apply` on every non-paused server (canary-first) |
 | POST | `/api/fleet/proxy/push` | push proxy settings to all panels |
 | POST | `/api/fleet/:sid/{start,restart,stop,touch}/:project` | project actions |
 | GET | `/api/fleet/:sid/ready/:project` | readiness |
@@ -154,15 +203,14 @@ include passwords.
 | GET/POST | `/api/notifications` | Fleet alert config (webhook/telegram, threshold) |
 | POST | `/api/notifications/test` | send a test alert |
 | GET | `/api/fleet/health/:id` | hourly health history samples |
+| GET/POST | `/api/fleet/settings` | list entries with public `summary` / save manual entry |
+| DELETE | `/api/fleet/settings/:key` | delete a shared entry |
+| GET | `/api/fleet/settings/preview?server=:id` | metadata of transferable OpenCode items/credentials (no secrets) |
+| POST | `/api/fleet/settings/transfer` | `{server, servers, items, restart_serve}` — copy selected items directly to explicit targets |
+| POST | `/api/fleet/settings/pull` | `{server, key?, name?, items?}` — pull selected items into encrypted KV entry |
+| POST | `/api/fleet/settings/push` | `{key, servers, items?, restart_serve}` — push selected entry items to explicit targets |
 
 Static: `/`, `/index.html`, `/version.json` from `fleet/public`.
-
-| GET/POST | `/api/fleet/settings` | fleet session | shared settings entries (list / manual save) |
-| DELETE | `/api/fleet/settings/:key` | fleet session | delete a shared entry |
-| GET | `/api/fleet/settings/preview?server=:id` | fleet session | metadata of transferable OpenCode items/credentials (no secrets) |
-| POST | `/api/fleet/settings/transfer` | fleet session | `{server, servers, items, restart_serve}` — copy selected items directly |
-| POST | `/api/fleet/settings/pull` | fleet session | `{server, key?, items?}` — pull selected items into KV |
-| POST | `/api/fleet/settings/push` | fleet session | `{key, servers, items?, restart_serve}` — push selected entry items to panels |
 
 ## Error contract
 

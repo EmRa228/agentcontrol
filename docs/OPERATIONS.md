@@ -58,6 +58,45 @@ sudo bash scripts/install-caddy.sh
 
 Back up `/etc/agentcontrol` and `state_dir/sessions.db` before a risky change.
 
+## Shared settings / OpenCode credential transfer
+
+Fleet **Shared settings** copies OpenCode-only state between servers: panel OpenCode
+provider keys/default model, `opencode.json`, model store, and live OpenCode
+credentials (OpenRouter key, OpenAI/OpenCode OAuth accounts). It never touches panel
+password, TOTP, sessions, tokens, panel config, or Cursor settings. Full contract:
+`docs/SHARED_SETTINGS.md`.
+
+Operational flow:
+
+1. Open Fleet → **Shared settings** → choose a **source server**; Fleet loads
+   available items and credentials (metadata only, no secrets).
+2. Tick the components/credentials to copy, tick target servers, choose whether to
+   restart OpenCode serve on targets, then **Copy selected items** (direct) or
+   **Save selected items as shared entry** for later pushes.
+3. Check the per-target result. `results[].body.applied` lists applied components;
+   `errors` lists per-item failures. Partial panel apply returns HTTP 207 and Fleet
+   marks that target failed.
+
+Notes / cautions:
+
+- Restarting OpenCode serve (`restart_serve` or `POST /api/opencode/restart` on the
+  target) does not restart Flask/panel login or Cursor workers, but it briefly
+  interrupts active OpenCode sessions/terminals on that target. Credential
+  create/activate normally takes effect without a restart.
+- Moved OAuth credentials: Fleet reuses identical credentials, replaces key
+  credentials in place, and never deletes an existing OAuth connection (deleting
+  can revoke the shared refresh token remotely); changed OAuth credentials are
+  added as a new active connection and the old row stays inactive.
+- Back up `~/.local/share/opencode/opencode.db` and `~/.config/opencode/` before
+  risky credential work (nightly restic usually covers `/root`). Do not hand-edit
+  `opencode.db` while serve is running; use the loopback `/api/credential` API or
+  OpenCode CLI (`opencode auth list|export|import|login --server
+  http://127.0.0.1:4096` with `OPENCODE_SERVER_PASSWORD` from
+  `/etc/agentcontrol/opencode-serve-password`).
+- Legacy `/root/.local/share/opencode/auth.json` is imported once by the v1→v2
+  migration; editing/restoring it later does not change active credentials.
+- Secrets are encrypted in Fleet KV only when `FLEET_ENC_KEY` is set.
+
 ## TLS / Caddy layout
 
 ```text
@@ -147,6 +186,9 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | Update fails | `update.log`; origin must reach `origin/main`; venv exists |
 | OpenCode button returns `install_required` repeatedly | `opencode-install.log`; needs GitHub + package registry; pinned version/build mismatch |
 | `/oc/` is blank | web build missing/mismatched; run `scripts/install-opencode.sh`; hard reload assets |
+| OpenRouter returns `401 No cookie auth credentials found` | Request had no `Authorization` header: active `openrouter` credential is missing from `~/.local/share/opencode/opencode.db` (restoring `auth.json` will not help after v1→v2 migration). Copy it via Fleet Shared settings or run `opencode auth export/import`/login against the panel's serve; verify with `opencode auth list --server http://127.0.0.1:4096`. |
+| Fleet Shared settings preview shows no credentials | Source/target `opencode serve` is down or its `/api/credential` API failed; check `opencode_credentials_error` warning, port 4096, `state_dir/opencode-serve.log`, `systemctl status agentcontrol`. |
+| Fleet sync succeeded but target still uses old provider key/OAuth | Credential was inactive on source, activation failed (`results[].body.errors`), or OpenCode serve needs refresh/restart; check target `opencode auth list` and DB credential `active`. |
 | Worker fails to start | `agent` binary, `/etc/agentcontrol/api-key`, Docker socket for compose repos, proxy listening |
 | Disk fills | worker logs in `state_dir/*.log` (no rotation), `caddy/`, opencode logs |
 | Fleet returns 429 | KV free-tier writes; read `fleet/CLOUDFLARE.md` |
