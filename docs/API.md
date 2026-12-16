@@ -92,8 +92,8 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | POST | `/api/opencode/open/<name>` | session/header | ensure serve + launch path |
 | GET | `/api/settings/totp` | session/header | TOTP status |
 | POST | `/api/settings/totp/{begin,enable,rotate,disable}` | session/header | TOTP lifecycle |
-| GET | `/api/settings/sync` | admin | full OpenCode settings blob for Fleet sync |
-| POST | `/api/settings/sync` | admin | apply a shared blob (`applied`/`errors`) |
+| GET | `/api/settings/sync` | admin | full OpenCode settings + credentials blob for Fleet sync |
+| POST | `/api/settings/sync` | admin | apply selected OpenCode settings/credentials (`applied`/`errors`) |
 | GET/POST | `/api/opencode/model-store` | session/header | model favorites/recent store (browser merge) |
 | GET | `/api/backup` | session/header | backup config (secrets masked), status, timer, found DBs |
 | GET | `/api/backup/history` | session/header | last backup runs from panel.db |
@@ -159,8 +159,10 @@ Static: `/`, `/index.html`, `/version.json` from `fleet/public`.
 
 | GET/POST | `/api/fleet/settings` | fleet session | shared settings entries (list / manual save) |
 | DELETE | `/api/fleet/settings/:key` | fleet session | delete a shared entry |
-| POST | `/api/fleet/settings/pull` | fleet session | `{server}` — pull `/api/settings/sync` from a panel into KV |
-| POST | `/api/fleet/settings/push` | fleet session | `{key, servers, restart_serve}` — push entry to panels |
+| GET | `/api/fleet/settings/preview?server=:id` | fleet session | metadata of transferable OpenCode items/credentials (no secrets) |
+| POST | `/api/fleet/settings/transfer` | fleet session | `{server, servers, items, restart_serve}` — copy selected items directly |
+| POST | `/api/fleet/settings/pull` | fleet session | `{server, key?, items?}` — pull selected items into KV |
+| POST | `/api/fleet/settings/push` | fleet session | `{key, servers, items?, restart_serve}` — push selected entry items to panels |
 
 ## Error contract
 

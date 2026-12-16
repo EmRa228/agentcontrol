@@ -77,6 +77,8 @@
     .shared-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); justify-content: space-between; flex-wrap: wrap; }
     .shared-servers { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
     .shared-server-row { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; color: var(--text); }
+    .shared-items { display: flex; flex-direction: column; gap: 7px; margin: 6px 0 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+    .shared-items label { margin: 0; font-size: .8rem; color: var(--text); }
     .overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px; }
     .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
     .stat .label { font-size: .62rem; color: var(--muted); text-transform: uppercase; }
@@ -388,33 +390,49 @@
   <div id="shared-modal" class="modal-overlay hidden" data-modal-closable="1">
     <div class="modal modal-wide">
       <div class="modal-header"><h2>Shared settings</h2><button type="button" class="modal-close-x" onclick="closeSharedModal()" aria-label="Close">×</button></div>
-      <p class="sub">Sync OpenCode settings (provider keys, default model, opencode.json, model favorites) between servers. Secrets are encrypted at rest when FLEET_ENC_KEY is set.</p>
+      <p class="sub">Copy OpenCode settings and credentials (provider API keys, default model, opencode.json, model favorites, OpenRouter key, OAuth accounts) between servers. Only OpenCode data is changed on targets — panel login and other server settings are untouched. Secrets are encrypted at rest when FLEET_ENC_KEY is set.</p>
 
-      <div class="section-title">Pull from a server</div>
+      <div class="section-title">Copy from a server to target servers</div>
       <div class="modal-grid">
-        <div><label>Source server</label><select id="shared-pull-server"></select></div>
-        <div><label>Key (optional)</label><input id="shared-pull-key" placeholder="e.g. opencode-main"></div>
+        <div><label>Source server</label><select id="shared-source-server" onchange="sharedLoadSource()"></select></div>
+        <div><label>Restart OpenCode serve after apply</label>
+          <select id="shared-copy-restart"><option value="1">Yes</option><option value="0" selected>No</option></select></div>
       </div>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="sharedPull()">Pull settings from server</button>
+      <div id="shared-source-warning" class="sub" style="color:var(--yellow);margin-top:6px"></div>
+      <label>Items to transfer</label>
+      <div id="shared-source-items" class="shared-items"><span class="sub">Loading source items…</span></div>
+      <label>Target servers</label>
+      <div id="shared-target-servers" class="shared-servers"></div>
+      <div class="btn-group">
+        <button class="btn btn-primary btn-sm" type="button" onclick="sharedCopy()">Copy selected items to selected servers</button>
+      </div>
+      <div class="modal-grid" style="margin-top:10px">
+        <div><label>Save as shared entry key (optional)</label><input id="shared-pull-key" placeholder="e.g. opencode-main"></div>
+        <div><label>Entry name (optional)</label><input id="shared-pull-name" placeholder="Main OpenCode settings"></div>
+      </div>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="sharedPull()">Save selected items as shared entry</button>
 
-      <div class="section-title">Shared entries</div>
+      <div class="section-title" style="margin-top:18px">Saved shared entries</div>
       <div id="shared-list" class="shared-list">Loading…</div>
 
-      <div class="section-title">Push an entry to servers</div>
+      <div class="section-title">Push selected items from an entry to servers</div>
       <div class="modal-grid">
-        <div><label>Entry</label><select id="shared-push-key"></select></div>
+        <div><label>Entry</label><select id="shared-push-key" onchange="sharedEntryChanged()"></select></div>
         <div><label>Restart OpenCode serve after apply</label>
           <select id="shared-push-restart"><option value="1">Yes</option><option value="0" selected>No</option></select></div>
       </div>
+      <label>Items to push</label>
+      <div id="shared-push-items" class="shared-items"><span class="sub">Pick an entry to see its items.</span></div>
+      <label>Target servers</label>
       <div id="shared-push-servers" class="shared-servers"></div>
-      <button class="btn btn-primary btn-sm" type="button" onclick="sharedPush()">Push to selected servers</button>
+      <button class="btn btn-primary btn-sm" type="button" onclick="sharedPush()">Push selected items to selected servers</button>
 
-      <div class="section-title">Add / replace manually</div>
+      <div class="section-title" style="margin-top:18px">Add / replace manually</div>
       <div class="modal-grid">
         <div><label>Key</label><input id="shared-new-key" placeholder="opencode-main"></div>
         <div><label>Name</label><input id="shared-new-name" placeholder="Main OpenCode settings"></div>
       </div>
-      <textarea id="shared-new-json" rows="6" placeholder='{"opencode_secrets": {}, "opencode_json": {}, "model_store": {}}'></textarea>
+      <textarea id="shared-new-json" rows="6" placeholder='{"opencode_secrets": {}, "opencode_json": {}, "model_store": {}, "opencode_credentials": []}'></textarea>
       <button class="btn btn-ghost btn-sm" type="button" onclick="sharedSaveManual()">Save entry</button>
 
       <p id="shared-err" class="err"></p>
@@ -1370,6 +1388,21 @@
 
     // ---- shared settings (opencode sync) ------------------------------
     let sharedEntries = [];
+    let sharedSourceSummary = null;
+
+    const SHARED_COMPONENT_LABELS = {
+      opencode_secrets: 'Panel OpenCode API keys + default model',
+      opencode_json: 'OpenCode config (opencode.json)',
+      model_store: 'Model favorites / model store',
+    };
+    const SHARED_SECRET_FIELDS = {
+      anthropic_api_key: 'Anthropic API key',
+      openai_api_key: 'OpenAI API key',
+      opencode_go_key: 'OpenCode Go key',
+      default_model: 'Default model',
+      remote_enabled: 'Remote enabled',
+      remote_public_url: 'Remote URL',
+    };
 
     function sharedErr(msg, ok) {
       const el = document.getElementById('shared-err');
@@ -1377,14 +1410,79 @@
       el.style.color = ok ? 'var(--green)' : 'var(--red)';
     }
 
+    function sharedCredentialLabel(c) {
+      const type = c.type === 'oauth'
+        ? `OAuth${c.methodID ? ' · ' + c.methodID : ''}`
+        : c.type === 'key' ? 'API key' : (c.type || 'credential');
+      return `${esc(c.integrationID)} — ${esc(c.label || 'default')} <span class="sub">(${esc(type)}${c.active ? ', active' : ''})</span>`;
+    }
+
+    function renderSharedItems(containerId, summary, prefix) {
+      const el = document.getElementById(containerId);
+      if (!el) return;
+      if (!summary) {
+        el.innerHTML = '<span class="sub">No item metadata for this legacy entry — all items will be transferred.</span>';
+        return;
+      }
+      const parts = [];
+      const comps = Array.isArray(summary.components) ? summary.components : [];
+      if (comps.includes('opencode_secrets')) {
+        const fields = (summary.secrets_fields || []).map(f => SHARED_SECRET_FIELDS[f] || f).join(', ');
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_secrets" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_secrets)}${fields ? ` <span class="sub">(${esc(fields)})</span>` : ''}</label>`);
+      }
+      if (comps.includes('opencode_json')) {
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_json" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_json)}</label>`);
+      }
+      if (comps.includes('model_store')) {
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="model_store" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.model_store)}</label>`);
+      }
+      const creds = Array.isArray(summary.credentials) ? summary.credentials : [];
+      for (const c of creds) {
+        if (!c || !c.id) continue;
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-cred" data-credential-id="${esc(c.id)}" checked style="width:auto"> ${sharedCredentialLabel(c)}</label>`);
+      }
+      el.innerHTML = parts.length ? parts.join('') : '<span class="sub">No OpenCode settings or credentials available from this source.</span>';
+    }
+
+    function collectSharedSelection(containerId, prefix) {
+      const el = document.getElementById(containerId);
+      if (!el || !el.querySelector('input[type="checkbox"]')) return undefined;
+      const components = [];
+      const credentialIds = [];
+      el.querySelectorAll(`input.${prefix}-item:checked`).forEach(i => {
+        if (i.dataset.component) components.push(i.dataset.component);
+      });
+      el.querySelectorAll(`input.${prefix}-cred:checked`).forEach(i => {
+        if (i.dataset.credentialId) credentialIds.push(i.dataset.credentialId);
+      });
+      if (credentialIds.length) components.push('opencode_credentials');
+      return { components, credential_ids: credentialIds };
+    }
+
+    function renderSharedTargets(containerId, sourceId) {
+      const el = document.getElementById(containerId);
+      if (!el) return;
+      const servers = (lastSnapshot?.servers || []).filter(s => s.online && !s.paused && s.id !== sourceId);
+      el.innerHTML = servers.length
+        ? servers.map(s => `<label class="shared-server-row"><input type="checkbox" value="${esc(s.id)}" style="width:auto"> ${esc(s.name)}</label>`).join('')
+        : '<span class="sub">No other online servers available.</span>';
+    }
+
     function renderSharedList() {
       const list = document.getElementById('shared-list');
       const sel = document.getElementById('shared-push-key');
       const servers = lastSnapshot?.servers || [];
       const online = servers.filter(s => s.online && !s.paused);
-      const pullSel = document.getElementById('shared-pull-server');
-      pullSel.innerHTML = servers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}${s.online ? '' : ' (offline)'}</option>`).join('');
+      const sourceSel = document.getElementById('shared-source-server');
+      const prevSource = sourceSel.value;
+      sourceSel.innerHTML = servers.length
+        ? servers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}${s.online ? '' : ' (offline)'}</option>`).join('')
+        : '<option value="">No servers</option>';
+      if (prevSource && servers.some(s => s.id === prevSource)) sourceSel.value = prevSource;
+      const prevEntry = sel.value;
       sel.innerHTML = sharedEntries.length ? sharedEntries.map(e => `<option value="${esc(e.key)}">${esc(e.name)} — from ${esc(e.source)}</option>`).join('') : '<option value="">No shared entries yet</option>';
+      if (prevEntry && sharedEntries.some(e => e.key === prevEntry)) sel.value = prevEntry;
+      renderSharedTargets('shared-target-servers', sourceSel.value);
       document.getElementById('shared-push-servers').innerHTML = online.length
         ? online.map(s => `<label class="shared-server-row"><input type="checkbox" value="${esc(s.id)}" style="width:auto"> ${esc(s.name)}</label>`).join('')
         : '<span class="sub">No online servers to push to.</span>';
@@ -1393,7 +1491,7 @@
           <span><strong>${esc(e.name)}</strong> <span class="sub">key: ${esc(e.key)}</span></span>
           <span class="sub">source: ${esc(e.source)} · by ${esc(e.updatedBy)} · ${new Date(e.updatedAt).toLocaleString()}</span>
           <button class="btn btn-danger btn-sm" type="button" onclick="sharedDelete('${esc(e.key)}')">Delete</button>
-        </div>`).join('') : '<span class="sub">Nothing shared yet — pull from a server above.</span>';
+        </div>`).join('') : '<span class="sub">Nothing shared yet — save items from a server above.</span>';
     }
 
     async function refreshShared() {
@@ -1406,52 +1504,136 @@
       }
     }
 
+    async function sharedLoadSource() {
+      const serverId = document.getElementById('shared-source-server')?.value || '';
+      const itemsEl = document.getElementById('shared-source-items');
+      const warnEl = document.getElementById('shared-source-warning');
+      renderSharedTargets('shared-target-servers', serverId);
+      if (!itemsEl) return;
+      warnEl.textContent = '';
+      sharedSourceSummary = null;
+      if (!serverId) {
+        itemsEl.innerHTML = '<span class="sub">Choose a source server.</span>';
+        return;
+      }
+      itemsEl.innerHTML = '<span class="sub">Loading source items…</span>';
+      try {
+        const res = await api('/api/fleet/settings/preview?server=' + encodeURIComponent(serverId));
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          itemsEl.innerHTML = `<span class="sub" style="color:var(--red)">${esc(data.error || 'Could not load source items')}</span>`;
+          return;
+        }
+        sharedSourceSummary = data.summary || null;
+        renderSharedItems('shared-source-items', sharedSourceSummary, 'shared-source');
+        if (data.warning) warnEl.textContent = 'Credentials warning: ' + data.warning;
+      } catch (e) {
+        itemsEl.innerHTML = `<span class="sub" style="color:var(--red)">${esc(e.message || 'Could not load source items')}</span>`;
+      }
+    }
+
+    function sharedEntryChanged() {
+      const key = document.getElementById('shared-push-key')?.value || '';
+      const entry = sharedEntries.find(e => e.key === key);
+      const el = document.getElementById('shared-push-items');
+      if (!el) return;
+      if (!key || !entry) {
+        el.innerHTML = '<span class="sub">No shared entries yet.</span>';
+        return;
+      }
+      renderSharedItems('shared-push-items', entry.summary || null, 'shared-push');
+    }
+
     async function openSharedModal() {
       document.getElementById('shared-modal').classList.remove('hidden');
       sharedErr('');
       await refreshShared();
+      await sharedLoadSource();
+      sharedEntryChanged();
     }
 
     function closeSharedModal() { document.getElementById('shared-modal').classList.add('hidden'); }
 
     async function sharedPull() {
-      const serverId = document.getElementById('shared-pull-server').value;
+      const serverId = document.getElementById('shared-source-server').value;
       if (!serverId) { sharedErr('Pick a source server'); return; }
-      sharedErr('Pulling…');
+      const selection = collectSharedSelection('shared-source-items', 'shared-source');
+      if (selection && !selection.components.length) { sharedErr('Select at least one item to save'); return; }
+      sharedErr('Saving…');
       try {
         const res = await api('/api/fleet/settings/pull', {
           method: 'POST',
           body: JSON.stringify({
             server: serverId,
             key: document.getElementById('shared-pull-key').value.trim() || undefined,
+            name: document.getElementById('shared-pull-name').value.trim() || undefined,
+            items: selection,
           }),
         });
         const data = await res.json();
         if (!res.ok || !data.ok) { sharedErr(data.error || 'Pull failed'); return; }
         sharedEntries = data.entries || [];
         renderSharedList();
-        sharedErr(`Saved from server. ${sharedEntries.length} shared entr${sharedEntries.length === 1 ? 'y' : 'ies'}.`, true);
+        sharedEntryChanged();
+        sharedErr(`Saved as "${data.key}".${data.warning ? ' Warning: ' + data.warning : ''}`, !data.warning);
       } catch (e) {
         sharedErr(e.message || 'Pull failed');
+      }
+    }
+
+    async function sharedCopy() {
+      const serverId = document.getElementById('shared-source-server').value;
+      if (!serverId) { sharedErr('Pick a source server'); return; }
+      const selection = collectSharedSelection('shared-source-items', 'shared-source');
+      if (!selection || !selection.components.length) { sharedErr('Select at least one item to copy'); return; }
+      const servers = Array.from(document.querySelectorAll('#shared-target-servers input:checked')).map(i => i.value);
+      if (!servers.length) { sharedErr('Select at least one target server'); return; }
+      const restart = document.getElementById('shared-copy-restart').value === '1';
+      sharedErr('Copying…');
+      try {
+        const res = await api('/api/fleet/settings/transfer', {
+          method: 'POST',
+          body: JSON.stringify({ server: serverId, servers, items: selection, restart_serve: restart }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          const bad = (data.results || []).filter(r => !r.ok);
+          const detail = bad.length
+            ? bad.map(r => `${r.server} (${r.error || r.status || (r.body && r.body.error) || 'failed'})`).join(', ')
+            : (data.error || 'Copy failed');
+          sharedErr('Copy failed on: ' + detail);
+          return;
+        }
+        sharedErr(`Copied selected items to ${data.results.length} server${data.results.length === 1 ? '' : 's'}.${data.warning ? ' Warning: ' + data.warning : ''}`, !data.warning);
+      } catch (e) {
+        sharedErr(e.message || 'Copy failed');
       }
     }
 
     async function sharedPush() {
       const key = document.getElementById('shared-push-key').value;
       if (!key) { sharedErr('Nothing to push'); return; }
+      const selection = collectSharedSelection('shared-push-items', 'shared-push');
+      if (selection && !selection.components.length) { sharedErr('Select at least one item to push'); return; }
       const servers = Array.from(document.querySelectorAll('#shared-push-servers input:checked')).map(i => i.value);
-      if (!servers.length) { sharedErr('Select at least one server'); return; }
+      if (!servers.length) { sharedErr('Select at least one target server'); return; }
       const restart = document.getElementById('shared-push-restart').value === '1';
       sharedErr('Pushing…');
       try {
         const res = await api('/api/fleet/settings/push', {
           method: 'POST',
-          body: JSON.stringify({ key, servers, restart_serve: restart }),
+          body: JSON.stringify({ key, servers, restart_serve: restart, items: selection }),
         });
         const data = await res.json();
         const bad = (data.results || []).filter(r => !r.ok);
-        if (!data.ok) sharedErr(`Push failed on: ${bad.map(r => `${r.server} (${r.status || r.error})`).join(', ')}`);
-        else sharedErr(`Pushed to ${data.results.length} server${data.results.length === 1 ? '' : 's'}.`, true);
+        if (!res.ok || !data.ok) {
+          const detail = bad.length
+            ? bad.map(r => `${r.server} (${r.error || r.status || (r.body && r.body.error) || 'failed'})`).join(', ')
+            : (data.error || 'Push failed');
+          sharedErr('Push failed on: ' + detail);
+          return;
+        }
+        sharedErr(`Pushed selected items to ${data.results.length} server${data.results.length === 1 ? '' : 's'}.`, true);
       } catch (e) {
         sharedErr(e.message || 'Push failed');
       }
@@ -1480,6 +1662,7 @@
         document.getElementById('shared-new-name').value = '';
         document.getElementById('shared-new-json').value = '';
         renderSharedList();
+        sharedEntryChanged();
         sharedErr('Entry saved.', true);
       } catch (e) {
         sharedErr(e.message || 'Save failed');

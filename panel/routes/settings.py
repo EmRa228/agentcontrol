@@ -140,14 +140,18 @@ def _read_model_store() -> dict:
 @bp.get("/api/settings/sync")
 def api_settings_sync_export():
     """Full OpenCode settings blob for Fleet-based cross-server sync (admin)."""
-    return jsonify(
-        {
-            "version": 1,
-            "opencode_secrets": opencode_panel.load_secrets(CFG),
-            "opencode_json": _read_opencode_config(),
-            "model_store": _read_model_store(),
-        }
-    )
+    payload = {
+        "version": 2,
+        "opencode_secrets": opencode_panel.load_secrets(CFG),
+        "opencode_json": _read_opencode_config(),
+        "model_store": _read_model_store(),
+        "opencode_credentials": [],
+    }
+    try:
+        payload["opencode_credentials"] = opencode_panel.list_credentials(CFG, read_panel_password())
+    except Exception as exc:  # noqa: BLE001
+        payload["opencode_credentials_error"] = str(exc)
+    return jsonify(payload)
 
 
 @bp.post("/api/settings/sync")
@@ -186,6 +190,16 @@ def api_settings_sync_apply():
             applied.append("model_store")
         except OSError as exc:
             errors.append(f"model_store: {exc}")
+    credentials = data.get("opencode_credentials")
+    if isinstance(credentials, list) and credentials:
+        try:
+            result = opencode_panel.apply_credentials(CFG, read_panel_password(), credentials)
+            if result.get("created") or result.get("activated") or result.get("skipped"):
+                applied.append("opencode_credentials")
+            for detail in result.get("errors") or []:
+                errors.append(f"opencode_credentials: {detail}")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"opencode_credentials: {exc}")
     if data.get("restart_serve"):
         try:
             opencode_panel.start_serve_process(CFG, STATE_DIR, serve_password_for_panel(), force=True)

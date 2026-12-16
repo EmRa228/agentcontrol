@@ -11,11 +11,16 @@ import { json } from "./http";
 import {
   emptySharedStore,
   deleteEntry,
+  filterPayload,
+  hasSyncPayload,
+  parseSelection,
   putEntry,
   publicSharedEntry,
   readSharedStore,
   revealSharedEntry,
   sanitizeKey,
+  summarizePayload,
+  type SharedCredential,
   type SharedStore,
   type SyncPayload,
 } from "./settings";
@@ -914,19 +919,30 @@ async function pushSharedToServers(
   restartServe: boolean,
   env: Env,
 ) {
-  const servers = (await readServers(kv, env)).filter((s) => !s.paused);
-  const targets = serverIds.length ? servers.filter((s) => serverIds.includes(s.id)) : servers;
+  const servers = await readServers(kv, env);
   const body = { ...payload, restart_serve: restartServe };
   const results = [];
-  for (const server of targets) {
+  for (const serverId of serverIds) {
+    const server = servers.find((s) => s.id === serverId);
+    if (!server) {
+      results.push({ server: serverId, id: serverId, ok: false, status: 404, error: "server not found" });
+      continue;
+    }
+    if (server.paused) {
+      results.push({ server: server.name, id: server.id, ok: false, status: 409, error: "server is paused" });
+      continue;
+    }
     try {
       const res = await proxyAgent(server, "/api/settings/sync", "POST", body, env);
+      const responseBody = await readJsonSafe(res);
+      const panelOk =
+        !responseBody || typeof responseBody !== "object" || (responseBody as Record<string, unknown>).ok !== false;
       results.push({
         server: server.name,
         id: server.id,
-        ok: res.ok,
+        ok: res.ok && panelOk,
         status: res.status,
-        body: await readJsonSafe(res),
+        body: responseBody,
       });
     } catch (e) {
       results.push({ server: server.name, id: server.id, ok: false, error: String(e) });
@@ -943,13 +959,21 @@ async function pullSharedFromServer(kv: KVNamespace, serverId: string, env: Env)
     const res = await proxyAgent(server, "/api/settings/sync", "GET", undefined, env);
     const data = (await readJsonSafe(res)) as Record<string, unknown>;
     if (!res.ok) return { error: `panel responded ${res.status}`, detail: data };
+    const credentials = Array.isArray(data.opencode_credentials)
+      ? (data.opencode_credentials as SharedCredential[])
+      : [];
     const payload: SyncPayload = {
-      version: 1,
+      version: 2,
       opencode_secrets: (data.opencode_secrets || {}) as Record<string, string>,
       opencode_json: (data.opencode_json || {}) as Record<string, unknown>,
       model_store: (data.model_store || {}) as Record<string, unknown>,
+      opencode_credentials: credentials,
     };
-    return { payload, source: server.name };
+    const warning =
+      typeof data.opencode_credentials_error === "string" && data.opencode_credentials_error
+        ? data.opencode_credentials_error
+        : undefined;
+    return { payload, source: server.name, ...(warning ? { warning } : {}) };
   } catch (e) {
     return { error: String(e) };
   }
@@ -1465,22 +1489,66 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return json({ ok: removed }, removed ? 200 : 404);
   }
 
+  if (path === "/api/fleet/settings/preview" && request.method === "GET") {
+    const serverId = String(url.searchParams.get("server") || "");
+    if (!serverId) return json({ error: "server id is required" }, 400);
+    const result = await pullSharedFromServer(env.KV, serverId, env);
+    if ("error" in result) return json(result, 502);
+    return json({
+      ok: true,
+      source: result.source,
+      summary: summarizePayload(result.payload),
+      ...(result.warning ? { warning: result.warning } : {}),
+    });
+  }
+
+  if (path === "/api/fleet/settings/transfer" && request.method === "POST") {
+    const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const serverId = String(data.server || "");
+    const serverIds = Array.isArray(data.servers) ? (data.servers as string[]).map(String) : [];
+    if (!serverId) return json({ error: "source server is required" }, 400);
+    if (!serverIds.length) return json({ error: "select at least one target server" }, 400);
+    const result = await pullSharedFromServer(env.KV, serverId, env);
+    if ("error" in result) return json(result, 502);
+    const payload = filterPayload(result.payload, parseSelection(data.items));
+    if (!hasSyncPayload(payload)) {
+      return json({ error: "nothing selected or source has no matching settings" }, 400);
+    }
+    const results = await pushSharedToServers(env.KV, payload, serverIds, Boolean(data.restart_serve), env);
+    return json({
+      ok: results.length > 0 && results.every((r) => r.ok),
+      source: result.source,
+      summary: summarizePayload(payload),
+      results,
+      ...(result.warning ? { warning: result.warning } : {}),
+    });
+  }
+
   if (path === "/api/fleet/settings/pull" && request.method === "POST") {
     const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const serverId = String(data.server || "");
     if (!serverId) return json({ error: "server id is required" }, 400);
     const result = await pullSharedFromServer(env.KV, serverId, env);
     if ("error" in result) return json(result, 502);
+    const payload = filterPayload(result.payload, parseSelection(data.items));
+    if (!hasSyncPayload(payload)) {
+      return json({ error: "nothing selected or source has no matching settings" }, 400);
+    }
     const key = sanitizeKey(String(data.key || result.source || "shared"));
     await putEntry(env.KV, env, {
       key,
       name: String(data.name || key),
       source: result.source,
       updatedBy: "fleet",
-      payload: result.payload,
+      payload,
     });
     const store = await readSharedStore(env.KV);
-    return json({ ok: true, key, entries: Object.values(store.entries).map(publicSharedEntry) });
+    return json({
+      ok: true,
+      key,
+      entries: Object.values(store.entries).map(publicSharedEntry),
+      ...(result.warning ? { warning: result.warning } : {}),
+    });
   }
 
   if (path === "/api/fleet/settings/push" && request.method === "POST") {
@@ -1488,15 +1556,20 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const key = sanitizeKey(String(data.key || ""));
     const serverIds = Array.isArray(data.servers) ? (data.servers as string[]).map(String) : [];
     if (!key) return json({ error: "key is required" }, 400);
+    if (!serverIds.length) return json({ error: "select at least one target server" }, 400);
     const store = await readSharedStore(env.KV);
     const entry = store.entries[key];
     if (!entry) return json({ error: "unknown shared settings key" }, 404);
-    const payload = await revealSharedEntry(entry, env);
-    if (!payload || Object.keys(payload).length === 0) {
+    const stored = await revealSharedEntry(entry, env);
+    if (!hasSyncPayload(stored)) {
       return json({ error: "shared entry is empty or FLEET_ENC_KEY changed" }, 500);
     }
+    const payload = filterPayload(stored, parseSelection(data.items));
+    if (!hasSyncPayload(payload)) {
+      return json({ error: "nothing selected from this entry" }, 400);
+    }
     const results = await pushSharedToServers(env.KV, payload, serverIds, Boolean(data.restart_serve), env);
-    return json({ ok: results.every((r) => r.ok), results });
+    return json({ ok: results.length > 0 && results.every((r) => r.ok), results });
   }
 
   const startMatch = path.match(/^\/api\/fleet\/([^/]+)\/start\/([^/]+)$/);

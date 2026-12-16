@@ -735,6 +735,251 @@ def try_refresh_remote_url(cfg: dict, state_dir: Path, panel_password: str | Non
     return {"ok": True, "remote_public_url": remote_url}
 
 
+def _serve_json_request(
+    cfg: dict,
+    panel_password: str | None,
+    method: str,
+    path: str,
+    payload: Any = None,
+    timeout: int = 20,
+) -> tuple[int, Any, bytes]:
+    endpoint = urlsplit(serve_base_url(cfg))
+    password = serve_password(cfg, panel_password)
+    headers = {"Authorization": _basic_auth_header(password), "Accept": "application/json"}
+    body = None
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    conn = HTTPConnection(endpoint.hostname, endpoint.port, timeout=timeout)
+    try:
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        status = resp.status
+    except (OSError, HTTPException) as exc:
+        raise RuntimeError(f"OpenCode server unavailable: {exc}") from exc
+    finally:
+        conn.close()
+    parsed = None
+    if raw:
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            parsed = None
+    return status, parsed, raw
+
+
+def _serve_error_detail(body: Any) -> str:
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict):
+            message = error.get("message")
+            if isinstance(message, str) and message:
+                return message
+        if isinstance(error, str) and error:
+            return error
+    return ""
+
+
+def list_credentials(cfg: dict, panel_password: str | None) -> list[dict[str, Any]]:
+    """Export OpenCode integration credentials through its loopback API."""
+    status, body, _ = _serve_json_request(cfg, panel_password, "GET", "/api/credential")
+    if status != 200 or not isinstance(body, dict) or not isinstance(body.get("data"), list):
+        detail = _serve_error_detail(body)
+        raise RuntimeError(f"credential API returned HTTP {status}" + (f": {detail}" if detail else ""))
+    out: list[dict[str, Any]] = []
+    for item in body["data"]:
+        if not isinstance(item, dict):
+            continue
+        credential_id = item.get("id")
+        integration_id = item.get("integrationID")
+        value = item.get("value")
+        if not isinstance(credential_id, str) or not isinstance(integration_id, str) or not isinstance(value, dict):
+            continue
+        out.append(
+            {
+                "id": credential_id,
+                "integrationID": integration_id,
+                "label": str(item.get("label") or "default"),
+                "active": bool(item.get("active")),
+                "value": value,
+            }
+        )
+    return out
+
+
+def _credential_fingerprint(value: dict[str, Any]) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _normalize_credential(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError("credential entry must be an object")
+    integration_id = raw.get("integrationID")
+    if not isinstance(integration_id, str) or not integration_id.strip():
+        raise ValueError("credential integrationID is required")
+    integration_id = integration_id.strip()
+    value = raw.get("value")
+    if not isinstance(value, dict):
+        raise ValueError(f"{integration_id}: credential value must be an object")
+    kind = value.get("type")
+    if kind not in {"key", "oauth", "external"}:
+        raise ValueError(f"{integration_id}: unsupported credential type {kind!r}")
+    if kind == "key" and (not isinstance(value.get("key"), str) or not value["key"].strip()):
+        raise ValueError(f"{integration_id}: key credential has no key")
+    if kind == "oauth" and not all(
+        isinstance(value.get(field), str) and value[field].strip()
+        for field in ("methodID", "refresh", "access")
+    ):
+        raise ValueError(f"{integration_id}: oauth credential is incomplete")
+    credential_id = raw.get("id")
+    return {
+        "id": credential_id.strip() if isinstance(credential_id, str) and credential_id.strip() else None,
+        "integrationID": integration_id,
+        "label": str(raw.get("label") or "default")[:200],
+        "active": bool(raw.get("active")),
+        "value": value,
+    }
+
+
+def _create_credential(
+    cfg: dict, panel_password: str | None, payload: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str]:
+    status, body, _ = _serve_json_request(cfg, panel_password, "POST", "/api/credential", payload)
+    if status == 409:
+        return None, "conflict"
+    if status not in (200, 201) or not isinstance(body, dict) or not isinstance(body.get("data"), dict):
+        detail = _serve_error_detail(body)
+        raise RuntimeError(f"credential create returned HTTP {status}" + (f": {detail}" if detail else ""))
+    entry = body["data"]
+    if not isinstance(entry.get("id"), str):
+        raise RuntimeError("credential create response did not include an id")
+    return entry, ""
+
+
+def apply_credentials(
+    cfg: dict, panel_password: str | None, entries: list[Any]
+) -> dict[str, Any]:
+    """Merge exported OpenCode credentials without deleting OAuth accounts.
+
+    Existing identical credentials are reused, key credentials with the same id
+    are replaced in place, and conflicting OAuth credentials are added as a new
+    connection (removal can revoke shared refresh tokens remotely). Credentials
+    that were active on the source become active on this server.
+    """
+    if not isinstance(entries, list):
+        raise ValueError("opencode_credentials must be a list")
+    normalized: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for index, raw in enumerate(entries):
+        try:
+            normalized.append(_normalize_credential(raw))
+        except ValueError as exc:
+            errors.append(f"entry {index}: {exc}")
+    if not normalized:
+        return {"processed": 0, "created": 0, "activated": 0, "skipped": 0, "errors": errors}
+
+    current = list_credentials(cfg, panel_password)
+    by_id: dict[str, dict[str, Any]] = {item["id"]: item for item in current if isinstance(item.get("id"), str)}
+    created = 0
+    skipped = 0
+    activated = 0
+    pairs: list[tuple[dict[str, Any], str]] = []
+
+    for entry in normalized:
+        try:
+            existing_same_id = by_id.get(entry["id"]) if entry["id"] else None
+            id_belongs_elsewhere = False
+            if existing_same_id is not None and existing_same_id["integrationID"] != entry["integrationID"]:
+                existing_same_id = None
+                id_belongs_elsewhere = True
+            fingerprint = _credential_fingerprint(entry["value"])
+            existing_same_value = None
+            for candidate in by_id.values():
+                if candidate["integrationID"] != entry["integrationID"]:
+                    continue
+                if _credential_fingerprint(candidate["value"]) == fingerprint:
+                    existing_same_value = candidate
+                    break
+
+            if existing_same_id is not None and _credential_fingerprint(existing_same_id["value"]) == fingerprint:
+                target_id = existing_same_id["id"]
+                skipped += 1
+            elif existing_same_value is not None:
+                target_id = existing_same_value["id"]
+                skipped += 1
+            else:
+                payload: dict[str, Any] = {
+                    "integrationID": entry["integrationID"],
+                    "label": entry["label"],
+                    "value": entry["value"],
+                    "activate": False,
+                }
+                reuse_id = None if id_belongs_elsewhere else entry["id"]
+                if existing_same_id is not None:
+                    existing_type = existing_same_id["value"].get("type") if isinstance(existing_same_id["value"], dict) else None
+                    incoming_type = entry["value"].get("type")
+                    if incoming_type == "key" and existing_type == "key":
+                        status, _, _ = _serve_json_request(
+                            cfg,
+                            panel_password,
+                            "DELETE",
+                            f"/api/credential/{quote(existing_same_id['id'], safe='')}",
+                        )
+                        if status not in (200, 204, 404):
+                            raise RuntimeError(f"could not replace existing key credential (HTTP {status})")
+                        by_id.pop(existing_same_id["id"], None)
+                        reuse_id = existing_same_id["id"]
+                    else:
+                        # Never remove an OAuth connection to replace it: removal can revoke the token remotely.
+                        reuse_id = None
+                if reuse_id:
+                    payload["id"] = reuse_id
+                created_entry, conflict = _create_credential(cfg, panel_password, payload)
+                if conflict:
+                    payload.pop("id", None)
+                    created_entry, conflict = _create_credential(cfg, panel_password, payload)
+                if conflict or created_entry is None:
+                    raise RuntimeError("credential create reported a conflict")
+                target_id = created_entry["id"]
+                by_id[target_id] = {
+                    "id": target_id,
+                    "integrationID": entry["integrationID"],
+                    "label": entry["label"],
+                    "active": bool(created_entry.get("active")),
+                    "value": entry["value"],
+                }
+                created += 1
+            pairs.append((entry, target_id))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{entry['integrationID']}: {exc}")
+
+    for entry, target_id in pairs:
+        if not entry["active"]:
+            continue
+        try:
+            status, body, _ = _serve_json_request(
+                cfg,
+                panel_password,
+                "POST",
+                f"/api/credential/{quote(target_id, safe='')}/activate",
+            )
+            if status not in (200, 204):
+                detail = _serve_error_detail(body)
+                raise RuntimeError(f"credential activate returned HTTP {status}" + (f": {detail}" if detail else ""))
+            activated += 1
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{entry['integrationID']}: {exc}")
+
+    return {
+        "processed": len(pairs),
+        "created": created,
+        "activated": activated,
+        "skipped": skipped,
+        "errors": errors,
+    }
+
+
 def reconcile_serve_state(state_dir: Path) -> None:
     state = load_serve_state(state_dir)
     pid = int(state.get("pid") or 0)
