@@ -88,6 +88,7 @@
     .alert.ok { border-color: rgba(61,214,140,.3); color: var(--green); }
     .alert.warn { border-color: rgba(232,196,104,.35); color: var(--yellow); }
     .alert.error { border-color: rgba(240,113,120,.35); color: var(--red); }
+    .table-wrap{overflow-x:auto;max-width:100%}.section,.proj-list{min-width:0}
     .projects-table, .servers-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
     .projects-table th, .servers-table th { text-align: left; color: var(--muted); font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
     .projects-table td, .servers-table td { padding: 10px; border-bottom: 1px solid rgba(37,43,56,.6); vertical-align: middle; }
@@ -147,6 +148,13 @@
     .server-loading .badge.run { animation: pulse 1.2s ease-in-out infinite; }
     @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
     #msg { text-align: center; color: var(--muted); font-size: .78rem; margin-top: 12px; }
+      #shared-modal .modal{max-width:680px}#copy-form>label{color:var(--text);font-weight:600;margin:16px 0 7px}
+    #copy-search{margin-bottom:8px}.copy-footer{font-size:.85rem}.btn-primary{background:#285bc4;color:#fff}
+    .options,.copy-footer{background:var(--card);padding:12px;display:grid;gap:10px;border:1px solid var(--border);border-radius:12px}
+    .options{position:absolute;z-index:12;right:12px;max-height:70vh;overflow:auto}
+    .copy-footer{position:sticky;bottom:0}.shared-server-row[hidden]{display:none!important}
+    .modal fieldset{min-width:0}.modal{overflow-wrap:anywhere}summary{cursor:pointer}
+    @media(max-width:760px){.btn,.modal :is(input,select){min-height:44px}.modal-overlay{padding:6px}.modal{padding:12px;max-width:100%}}
   </style>
 </head>
 <body>
@@ -185,15 +193,7 @@
         <p class="sub">Multi-server overview · <span id="app-version">v…</span></p>
       </div>
       <div class="header-tools">
-        <select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
-          <option value="midnight">Theme: Midnight</option>
-          <option value="light">Theme: Light</option>
-          <option value="nord">Theme: Nord</option>
-          <option value="dracula">Theme: Dracula</option>
-          <option value="solarized">Theme: Solarized</option>
-          <option value="github">Theme: GitHub</option>
-          <option value="rose">Theme: Rosé Pine</option>
-        </select>
+
         <div class="live" id="live">● connecting…</div>
       </div>
     </header>
@@ -201,30 +201,21 @@
     <div class="toolbar">
       <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
       <button class="btn btn-primary btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Shared settings</button>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>
-      <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button>
-      <button class="btn btn-ghost btn-sm" type="button" id="panel-update-all-btn" onclick="updateAllPanels()">Update all panels</button>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Copy OpenCode settings</button>
+      <details id="fleet-settings"><summary class="btn btn-ghost">Settings</summary><div class="options">
+      <strong>Operations</strong>      <button class="btn btn-ghost btn-sm" type="button" id="panel-update-all-btn" onclick="updateAllPanels()">Update all panels</button><button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>      <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button><strong>Network distribution</strong>      <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button><strong>Appearance</strong><select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
+          <option value="midnight">Theme: Midnight</option>
+          <option value="light">Theme: Light</option>
+          <option value="nord">Theme: Nord</option>
+          <option value="dracula">Theme: Dracula</option>
+          <option value="solarized">Theme: Solarized</option>
+          <option value="github">Theme: GitHub</option>
+          <option value="rose">Theme: Rosé Pine</option>
+        </select></div></details>
       <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
     </div>
     <div id="panel-update-results" class="update-banner hidden" role="status"></div>
-
-    <section class="section" id="recent-section">
-      <div class="section-head">
-        <div>
-          <div class="section-title" id="projects-section-title">Recent projects</div>
-          <span class="search-hint" id="project-search-hint"></span>
-        </div>
-        <button class="btn btn-ghost btn-sm" type="button" id="toggle-all-projects" onclick="toggleAllProjects()">All projects</button>
-      </div>
-      <table class="projects-table">
-        <thead><tr><th>Project</th><th>Server</th><th>Last activity</th><th>Status</th></tr></thead>
-        <tbody id="recent-projects"></tbody>
-      </table>
-    </section>
 
     <section class="section" id="overview-section">
       <div class="section-title" style="margin-bottom:10px">Fleet status</div>
@@ -234,13 +225,28 @@
 
     <section class="section">
       <div class="section-head">
-        <div class="section-title">Servers</div>
+        <div class="section-title">Servers</div><select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
       </div>
-      <table class="servers-table">
+      <div class="table-wrap"><table class="servers-table">
         <thead><tr><th>Name</th><th>Host / IP</th><th>Version</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Disk IO</th><th>Workers</th><th>Proxy</th><th>Actions</th></tr></thead>
         <tbody id="servers-table"></tbody>
-      </table>
+      </table></div>
     </section>
+    <section class="section" id="recent-section"><details open><summary>Project activity</summary>
+      <div class="section-head">
+        <div>
+          <div class="section-title" id="projects-section-title">Recent projects</div>
+          <span class="search-hint" id="project-search-hint"></span>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" id="toggle-all-projects" onclick="toggleAllProjects()">All projects</button>
+      </div>
+      <div class="table-wrap"><table class="projects-table">
+        <thead><tr><th>Project</th><th>Server</th><th>Last activity</th><th>Status</th></tr></thead>
+        <tbody id="recent-projects"></tbody>
+      </table></div></details>
+    </section>
+
+
     <p id="msg"></p>
   </div>
 
@@ -248,9 +254,9 @@
     <div class="modal" style="max-width:420px">
       <div class="modal-header"><h2>Add server</h2><button type="button" class="modal-close-x" onclick="closeAddModal()" aria-label="Close">×</button></div>
       <p class="sub">Use a hostname (not raw IP) — Cloudflare Workers block direct IPs.</p>
-      <label>Name</label><input id="add-name" placeholder="e.g. iran-1">
+      <div id="new-server"><label>Name</label><input id="add-name" placeholder="e.g. iran-1">
       <label>URL</label><input id="add-url" placeholder="https://ac.example.com:30228">
-      <label>Panel password</label><input id="add-password" type="password">
+      </div><label>Panel password</label><input id="add-password" type="password">
       <div id="add-totp-row" class="hidden">
         <label>Authenticator code</label>
         <input id="add-totp" inputmode="numeric" maxlength="6" placeholder="6-digit code">
@@ -260,24 +266,6 @@
         <button class="btn btn-primary btn-sm" type="button" id="add-submit-btn" onclick="addServer()">Add</button>
       </div>
       <p id="add-err" class="err"></p>
-    </div>
-  </div>
-
-  <div id="reauth-modal" class="modal-overlay hidden" data-modal-closable="1">
-    <div class="modal" style="max-width:420px">
-      <div class="modal-header"><h2>Re-authenticate <span id="reauth-name"></span></h2><button type="button" class="modal-close-x" onclick="closeReauthModal()" aria-label="Close">×</button></div>
-      <p class="sub">Sign in to the panel like a browser would: password, plus the authenticator code if the panel has TOTP. Fleet keeps the resulting session, never the password.</p>
-      <input type="hidden" id="reauth-server-id" value="">
-      <label>Panel password</label><input id="reauth-pw" type="password" autocomplete="current-password">
-      <div id="reauth-totp-row" class="hidden">
-        <label>Authenticator code</label>
-        <input id="reauth-totp" inputmode="numeric" maxlength="6" placeholder="6-digit code">
-      </div>
-      <div class="modal-actions">
-        <button class="btn btn-ghost btn-sm" type="button" onclick="closeReauthModal()">Cancel</button>
-        <button class="btn btn-primary btn-sm" type="button" id="reauth-btn" onclick="submitReauth()">Sign in</button>
-      </div>
-      <p id="reauth-err" class="err"></p>
     </div>
   </div>
 
@@ -326,6 +314,7 @@
       <div class="modal-header"><h2 id="server-modal-title">Server</h2><button type="button" class="modal-close-x" onclick="closeServerModal()" aria-label="Close">×</button></div>
       <p class="sub" id="server-modal-url"></p>
       <div class="server-detail-metrics" id="server-modal-metrics"></div>
+      <button class="btn btn-ghost" id="copy-from" onclick="const id=modalServer.id;closeServerModal();openSharedModal(id)">Copy from this server</button>
       <div class="section-title">Projects</div>
       <div class="proj-list" id="server-modal-projects"></div>
       <div class="modal-actions">
@@ -338,15 +327,15 @@
   <div id="proxy-modal" class="modal-overlay hidden" data-modal-closable="1">
     <div class="modal modal-wide">
       <div class="modal-header"><h2>Fleet proxy settings</h2><button type="button" class="modal-close-x" onclick="closeProxyModal()" aria-label="Close">×</button></div>
-      <p class="sub">Push proxy links and subscriptions to all servers. Each server runs failover on worker start.</p>
+      <p class="sub">Replace proxy settings on selected servers. Each server runs failover on worker start.</p>
       <label><input type="checkbox" id="proxy-enabled" style="width:auto;margin-right:6px"> Enable proxy on all servers</label>
       <label>Proxy share links (one per line)</label>
       <textarea id="proxy-links" placeholder="vless://...&#10;trojan://..."></textarea>
-      <label>Subscription URLs (one per line)</label>
+      <div id="proxy-targets"></div><label>Subscription URLs (one per line)</label>
       <textarea id="proxy-subs" placeholder="https://sub.example.com/..."></textarea>
       <div class="modal-actions">
         <button class="btn btn-ghost btn-sm" type="button" onclick="closeProxyModal()">Cancel</button>
-        <button class="btn btn-primary btn-sm" type="button" id="proxy-submit-btn" onclick="pushProxy()">Apply to all servers</button>
+        <button class="btn btn-primary btn-sm" type="button" id="proxy-submit-btn" onclick="pushProxy()">Apply to selected</button>
       </div>
       <div class="proxy-log hidden" id="proxy-push-log"></div>
       <p id="proxy-err" class="err"></p>
@@ -383,58 +372,25 @@
         <button class="btn btn-ghost btn-sm" type="button" onclick="testNotify()">Send test</button>
         <button class="btn btn-primary btn-sm" type="button" onclick="saveNotify()">Save</button>
       </div>
-      <p id="notify-err" class="err"></p>
+      <p id="delivery-history" style="white-space:pre-line"></p><p id="notify-err" class="err"></p>
     </div>
   </div>
 
   <div id="shared-modal" class="modal-overlay hidden" data-modal-closable="1">
     <div class="modal modal-wide">
-      <div class="modal-header"><h2>Shared settings</h2><button type="button" class="modal-close-x" onclick="closeSharedModal()" aria-label="Close">×</button></div>
-      <p class="sub">Copy OpenCode settings and credentials (provider API keys, default model, opencode.json, model favorites, OpenRouter key, OAuth accounts) between servers. Only OpenCode data is changed on targets — panel login and other server settings are untouched. Secrets are encrypted at rest when FLEET_ENC_KEY is set.</p>
-
-      <div class="section-title">Copy from a server to target servers</div>
-      <div class="modal-grid">
-        <div><label>Source server</label><select id="shared-source-server" onchange="sharedLoadSource()"></select></div>
-        <div><label>Restart OpenCode serve after apply</label>
-          <select id="shared-copy-restart"><option value="1">Yes</option><option value="0" selected>No</option></select></div>
-      </div>
-      <div id="shared-source-warning" class="sub" style="color:var(--yellow);margin-top:6px"></div>
-      <label>Items to transfer</label>
-      <div id="shared-source-items" class="shared-items"><span class="sub">Loading source items…</span></div>
-      <label>Target servers</label>
-      <div id="shared-target-servers" class="shared-servers"></div>
-      <div class="btn-group">
-        <button class="btn btn-primary btn-sm" type="button" onclick="sharedCopy()">Copy selected items to selected servers</button>
-      </div>
-      <div class="modal-grid" style="margin-top:10px">
-        <div><label>Save as shared entry key (optional)</label><input id="shared-pull-key" placeholder="e.g. opencode-main"></div>
-        <div><label>Entry name (optional)</label><input id="shared-pull-name" placeholder="Main OpenCode settings"></div>
-      </div>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="sharedPull()">Save selected items as shared entry</button>
-
-      <div class="section-title" style="margin-top:18px">Saved shared entries</div>
-      <div id="shared-list" class="shared-list">Loading…</div>
-
-      <div class="section-title">Push selected items from an entry to servers</div>
-      <div class="modal-grid">
-        <div><label>Entry</label><select id="shared-push-key" onchange="sharedEntryChanged()"></select></div>
-        <div><label>Restart OpenCode serve after apply</label>
-          <select id="shared-push-restart"><option value="1">Yes</option><option value="0" selected>No</option></select></div>
-      </div>
-      <label>Items to push</label>
-      <div id="shared-push-items" class="shared-items"><span class="sub">Pick an entry to see its items.</span></div>
-      <label>Target servers</label>
-      <div id="shared-push-servers" class="shared-servers"></div>
-      <button class="btn btn-primary btn-sm" type="button" onclick="sharedPush()">Push selected items to selected servers</button>
-
-      <div class="section-title" style="margin-top:18px">Add / replace manually</div>
-      <div class="modal-grid">
-        <div><label>Key</label><input id="shared-new-key" placeholder="opencode-main"></div>
-        <div><label>Name</label><input id="shared-new-name" placeholder="Main OpenCode settings"></div>
-      </div>
-      <textarea id="shared-new-json" rows="6" placeholder='{"opencode_secrets": {}, "opencode_json": {}, "model_store": {}, "opencode_credentials": []}'></textarea>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="sharedSaveManual()">Save entry</button>
-
+      <div class="modal-header"><h2>Copy OpenCode settings</h2><button type="button" class="modal-close-x" onclick="closeSharedModal()" aria-label="Close">×</button></div>
+      <fieldset id="copy-form" style="border:0" onchange="reviewCopy()">
+        <label for="shared-source-server">1 · From</label><select id="shared-source-server" onchange="sharedLoadSource()"></select>
+        <label>2 · What to copy</label><div id="shared-source-items" class="shared-items"></div>
+        <p class="sub">Keys and accounts merge. Config (may contain secrets) and model preferences replace the selected files.</p>
+        <label for="copy-search">3 · To</label><input type="search" id="copy-search" placeholder="Filter destinations" oninput="reviewCopy()">
+        <button class="btn btn-ghost" onclick="selectTargets(true)">Select visible eligible</button>
+        <button class="btn btn-ghost" onclick="selectTargets(false)">Clear all</button>
+        <div id="shared-target-servers" class="shared-servers"></div>
+        <label><input type="checkbox" id="shared-copy-restart" style="width:auto"> Restart after copy (interrupts sessions)</label>
+      </fieldset>
+      <div id="copy-results" role="status"></div>
+      <div class="copy-footer"><p id="copy-review"></p><button class="btn btn-primary" id="copy-go" disabled onclick="sharedCopy()">Copy</button></div>
       <p id="shared-err" class="err"></p>
       <div class="modal-actions">
         <button class="btn btn-ghost btn-sm" type="button" onclick="closeSharedModal()">Close</button>
@@ -459,6 +415,7 @@
   </div>
 
   <script>
+
     const CACHE_KEY = 'agentcontrol_fleet_snapshot';
     const THEME_KEY = 'agentcontrol_fleet_theme';
     const POLL_MS = 60000;
@@ -586,7 +543,7 @@
       return `<button class="btn btn-ghost btn-sm" type="button" onclick="openOpencodeWorker('${esc(serverId)}','${encProj}')">OpenCode</button>`;
     }
     async function openOpencodeWorker(serverId, project) {
-      if (busy) return;
+      if (busy||!enabled(serverId,'opencode')) return;
       busy = true;
       const key = actionKey('opencode', serverId, decodeURIComponent(project));
       try {
@@ -621,6 +578,7 @@
           }
           throw new Error(data.error || 'OpenCode failed');
         }
+        if(!enabled(serverId,'opencode'))return;
         const url = data.fleet_opencode_url || data.opencode_url;
         if (url) location.assign(url);
         else if (data.fleet_panel_url) location.assign(data.fleet_panel_url);
@@ -632,17 +590,26 @@
         refreshActionButtons();
       }
     }
+    function enabled(id, name) {
+      const s = lastSnapshot?.servers?.find(x => x.id === id);
+      return s?.online && !s.paused && (!s.features || s.features[name+'_enabled'] === true);
+    }
     function renderProjectActions(serverId, folder) {
-      const enc = encodeURIComponent(folder.name);
+      const enc = encodeURIComponent(folder.name).replace(/'/g,'%27');
       const stopKey = actionKey('stop', serverId, folder.name);
       const startKey = actionKey('start', serverId, folder.name);
       const restartKey = actionKey('restart', serverId, folder.name);
       const parts = [];
-      if (folder.running) {
+      if (enabled(serverId,'cursor') && folder.running) {
         const agentUrl = folder.agent_url || projectAgentUrl(serverId, folder.name);
         if (agentUrl) parts.push(cursorBtn(serverId, folder.name, agentUrl));
       }
-      parts.push(opencodeBtn(serverId, folder.name, folder));
+      if (enabled(serverId,'opencode')) parts.push(opencodeBtn(serverId, folder.name, folder));
+      if (!enabled(serverId,'cursor')) {
+        const server=lastSnapshot?.servers.find(s=>s.id===serverId);
+        if(!parts.length&&server?.online&&!server.paused)parts.push(`<a class="btn btn-ghost" href="${esc(server.url)}/#settings/integrations">Enable integrations</a>`);
+        return parts.join('');
+      }
       parts.push(isLoading(startKey)
         ? loadingBtn('Start', 'btn-primary')
         : `<button class="btn btn-primary btn-sm" type="button" onclick="startWorker('${esc(serverId)}','${enc}')">Start</button>`);
@@ -680,6 +647,7 @@
       return hay.includes(q);
     }
     function onProjectSearchInput() {
+      field('recent-section').querySelector('details').open=true;
       projectSearch = document.getElementById('project-search').value;
       if (lastSnapshot) renderRecentProjects(lastSnapshot);
     }
@@ -809,7 +777,6 @@
     async function touchServer(serverId) {
       try { await api('/api/servers/touch', { method: 'POST', body: JSON.stringify({ serverId }) }); } catch (_) {}
     }
-
     function renderOverview(data) {
       const ov = data.overview || {};
       document.getElementById('overview-stats').innerHTML = `
@@ -870,7 +837,8 @@
     function serverStatusBadge(s) {
       if (s.paused) return '<span class="badge pause">paused</span>';
       if (loadingServers.has(s.id)) return '<span class="badge run">refreshing</span>';
-      return s.online ? '<span class="badge ok">online</span>' : '<span class="badge bad">offline</span>';
+      const status=s.condition||(s.online?'healthy':'offline');
+      return `<span class="badge ${status==='healthy'?'ok':'bad'}">${esc(status.replaceAll('_',' '))}</span> <small>${s.checked_at?relTime(s.checked_at):''}</small>`;
     }
 
     function versionTuple(value) {
@@ -897,9 +865,9 @@
     }
     function healthCell(s) {
       if (s.paused) return '—';
-      if (!s.online) return '<span class="badge bad">down</span>';
+      if (!s.online) return '—';
       const h = s.health || {};
-      const status = h.status || 'ok';
+      const status = s.condition==='unknown'?'unknown':h.status || 'unknown';
       const cls = status === 'ok' ? 'ok' : status === 'warning' ? 'pause' : 'bad';
       const cert = h.certificate?.days_left;
       const disk = h.disk?.percent;
@@ -921,6 +889,13 @@
     }
 
     function renderServersTable(servers) {
+      const filters={'All':()=>true,'Needs attention':s=>!s.paused&&(!s.online||s.condition&&s.condition!=='healthy'||['warning','critical'].includes(s.health?.status)),
+        'Offline':s=>s.condition==='offline','Sign in':s=>s.auth_required||s.error==='credential_error',
+        'Backup':s=>s.health?.checks?.some(c=>c.key==='backup'&&['critical','warning'].includes(c.status)),
+        'Updates':s=>s.health?.checks?.some(c=>c.key==='update'&&c.status!=='ok'),'Paused':s=>s.paused};
+      const control=document.getElementById('status-filter'),selected=control.value||'All';
+      control.innerHTML=Object.entries(filters).map(([k,v])=>`<option value="${k}">${k} (${servers.filter(v).length})</option>`).join('');
+      control.value=selected;servers=servers.filter(filters[selected]).sort((a,b)=>Number(filters['Needs attention'](b))-Number(filters['Needs attention'](a)));
       const tbody = document.getElementById('servers-table');
       if (!servers.length) {
         tbody.innerHTML = '<tr><td colspan="11" class="sub">No servers — click Add server</td></tr>';
@@ -948,7 +923,7 @@
           <td>
             <span class="btn-group">
               <button class="btn btn-ghost btn-sm" type="button" data-open="${esc(s.id)}">Details</button>
-              ${s.auth_required ? `<button class="btn btn-warn btn-sm" type="button" data-reauth="${esc(s.id)}" title="Password / authenticator required">Re-auth</button>` : ''}
+              <button class="btn btn-ghost btn-sm" type="button" data-reauth="${esc(s.id)}">Re-authenticate</button>
               <button class="btn ${pauseClass} btn-sm" type="button" data-pause="${esc(s.id)}">${pauseLabel}</button>
               <button class="btn btn-danger btn-sm" type="button" data-delete="${esc(s.id)}">Delete</button>
             </span>
@@ -980,7 +955,7 @@
       const folders = (s.folders || []).filter(f => matchesProjectSearch(f.name, s.name, projectSearch));
       const rows = folders.map(f => {
         const actions = renderProjectActions(s.id, f);
-        const badge = `<span class="badge ${f.running ? 'run' : ''}">${f.running ? 'on' : 'off'}</span>`;
+        const badge = !enabled(s.id,'cursor')?'—':`<span class="badge ${f.running ? 'run' : ''}">${f.running ? 'on' : 'off'}</span>`;
         return `<tr>
           <td><div class="project-cell"><span class="btn-group">${actions}</span><span class="project-cell-name">${esc(f.name)}</span></div></td>
           <td>${esc(s.name)}</td>
@@ -997,6 +972,7 @@
       const s = (lastSnapshot?.servers || []).find(x => x.id === id);
       if (!s) return;
       modalServer = s;
+      field('copy-from').hidden=!enabled(id,'opencode');
       document.getElementById('server-modal-title').textContent = s.name;
       document.getElementById('server-modal-url').textContent = s.url + (s.ip ? ' · ' + s.ip : '');
       const sm = s.summary || {};
@@ -1015,6 +991,8 @@
     function toggleAllProjects() { showAllProjects = !showAllProjects; if (lastSnapshot) renderRecentProjects(lastSnapshot); }
 
     function renderSnapshot(data, fromCache = false) {
+      if(modalServer){const active=data.servers?.find(s=>s.id===modalServer.id);if(active){modalServer=active;renderServerModalProjects(active);field('copy-from').hidden=active.paused||!active.online||active.features?.opencode_enabled===false;}else closeServerModal();}
+      if(!lastSnapshot&&localStorage.rollout)watchRollout(localStorage.rollout);
       lastSnapshot = data;
       renderOverview(data);
       renderRecentProjects(data);
@@ -1073,7 +1051,21 @@
       } catch (_) {}
     }
 
-    async function pollFleet() {
+    let polling=false;
+    async function pollFleet(){
+      if(polling||document.hidden)return;
+      polling=true;
+      try{
+        const run=async()=>{
+          const last=Number(localStorage.getItem('fleet-sampled')||0);
+          if(Date.now()-last<55000&&lastSnapshot){const local=loadLocalCache();if(local)renderSnapshot(local,true);return;}
+          await sampleFleet();
+          if(lastSnapshot)localStorage.setItem('fleet-sampled',String(Date.now()));
+        };
+        if(navigator.locks)await navigator.locks.request('fleet-sample',run);else await run();
+      }finally{polling=false;startPoll();}
+    }
+    async function sampleFleet() {
       if (document.getElementById('app').classList.contains('hidden') || document.hidden) return;
       document.getElementById('live').textContent = '● refreshing…';
       try {
@@ -1121,8 +1113,13 @@
       });
       startPoll();
     }
-
-    function openAddModal() {
+    function openAddModal(id='') {
+      const server=lastSnapshot?.servers?.find(s=>s.id===id);
+      field('add-modal').dataset.server=id;
+      field('new-server').hidden=!!id;
+      field('add-modal').querySelector('h2').textContent=id?'Sign in · '+server?.name:'Add server';
+      field('add-submit-btn').textContent=id?'Sign in':'Add';
+      field('add-password').value=field('add-totp').value=field('add-err').textContent='';
       document.getElementById('add-totp-row').classList.add('hidden');
       document.getElementById('add-modal').classList.remove('hidden');
     }
@@ -1138,7 +1135,8 @@
       document.getElementById('add-err').textContent = '';
       await withButtonLoading(btn, async () => {
         try {
-          const res = await api('/api/servers', { method: 'POST', body: JSON.stringify({ name, url, password, totp }) });
+          const id=field('add-modal').dataset.server;
+          const res = await api(id?`/api/servers/${encodeURIComponent(id)}/auth`:'/api/servers', { method: 'POST', body: JSON.stringify(id?{password,totp}:{name,url,password,totp}) });
           const data = await res.json();
           if (!res.ok) {
             if (data.code === 'totp_required') {
@@ -1168,49 +1166,7 @@
       });
     }
 
-    function openReauthModal(serverId) {
-      const s = (lastSnapshot?.servers || []).find(x => x.id === serverId);
-      document.getElementById('reauth-name').textContent = s?.name || 'server';
-      document.getElementById('reauth-server-id').value = serverId;
-      document.getElementById('reauth-totp-row').classList.add('hidden');
-      document.getElementById('reauth-err').textContent = '';
-      document.getElementById('reauth-modal').classList.remove('hidden');
-    }
-    function closeReauthModal() { document.getElementById('reauth-modal').classList.add('hidden'); }
-
-    async function submitReauth() {
-      const btn = document.getElementById('reauth-btn');
-      const serverId = document.getElementById('reauth-server-id').value;
-      const password = document.getElementById('reauth-pw').value;
-      const totpRow = document.getElementById('reauth-totp-row');
-      const totp = document.getElementById('reauth-totp').value.trim();
-      document.getElementById('reauth-err').textContent = '';
-      await withButtonLoading(btn, async () => {
-        try {
-          const res = await api(`/api/servers/${encodeURIComponent(serverId)}/auth`, {
-            method: 'POST',
-            body: JSON.stringify({ password, totp }),
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            if (data.code === 'totp_required') {
-              totpRow.classList.remove('hidden');
-              document.getElementById('reauth-totp').focus();
-              document.getElementById('reauth-err').textContent = data.error || 'This panel requires an authenticator code';
-              return;
-            }
-            document.getElementById('reauth-err').textContent = data.error || 'Failed';
-            return;
-          }
-          document.getElementById('reauth-pw').value = '';
-          document.getElementById('reauth-totp').value = '';
-          totpRow.classList.add('hidden');
-          closeReauthModal();
-          if (data.snapshot) { renderSnapshot(data.snapshot); saveLocalCache(data.snapshot); }
-          await refreshNow();
-        } catch (e) { document.getElementById('reauth-err').textContent = e.message; }
-      });
-    }
+    function openReauthModal(serverId){openAddModal(serverId);}
 
     // ---- Fleet security: change password + authenticator ----------------------
     let fleetTotpEnabledState = false;
@@ -1357,7 +1313,7 @@
       }
     }
 
-    function openProxyModal() { document.getElementById('proxy-modal').classList.remove('hidden'); }
+    function openProxyModal() { renderSharedTargets('proxy-targets','');document.getElementById('proxy-modal').classList.remove('hidden'); }
     function closeProxyModal() { document.getElementById('proxy-modal').classList.add('hidden'); }
 
     async function openNotifyModal() {
@@ -1368,6 +1324,7 @@
         const data = await res.json();
         const c = data.config || {};
         const ch = c.channels || {};
+        field('delivery-history').textContent=(data.delivery||[]).flatMap(s=>Object.entries(s.results||{}).map(([k,d])=>`${s.name} · ${k}: ${d.reason} · ${new Date(d.at).toLocaleString()}`)).join('\n');
         document.getElementById('notify-enabled').checked = c.enabled !== false;
         document.getElementById('notify-severity').value = c.min_severity || 'warning';
         document.getElementById('notify-threshold').value = c.fail_threshold || 2;
@@ -1387,9 +1344,6 @@
     function closeNotifyModal() { document.getElementById('notify-modal').classList.add('hidden'); }
 
     // ---- shared settings (opencode sync) ------------------------------
-    let sharedEntries = [];
-    let sharedSourceSummary = null;
-
     const SHARED_COMPONENT_LABELS = {
       opencode_secrets: 'Panel OpenCode API keys + default model',
       opencode_json: 'OpenCode config (opencode.json)',
@@ -1421,25 +1375,25 @@
       const el = document.getElementById(containerId);
       if (!el) return;
       if (!summary) {
-        el.innerHTML = '<span class="sub">No item metadata for this legacy entry — all items will be transferred.</span>';
+        el.innerHTML = '<span class="sub">Source metadata unavailable. Refresh the source.</span>';
         return;
       }
       const parts = [];
       const comps = Array.isArray(summary.components) ? summary.components : [];
       if (comps.includes('opencode_secrets')) {
         const fields = (summary.secrets_fields || []).map(f => SHARED_SECRET_FIELDS[f] || f).join(', ');
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_secrets" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_secrets)}${fields ? ` <span class="sub">(${esc(fields)})</span>` : ''}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_secrets" style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_secrets)}${fields ? ` <span class="sub">(${esc(fields)})</span>` : ''}</label>`);
       }
       if (comps.includes('opencode_json')) {
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_json" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_json)}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_json" style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_json)}</label>`);
       }
       if (comps.includes('model_store')) {
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="model_store" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.model_store)}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="model_store" style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.model_store)}</label>`);
       }
       const creds = Array.isArray(summary.credentials) ? summary.credentials : [];
       for (const c of creds) {
         if (!c || !c.id) continue;
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-cred" data-credential-id="${esc(c.id)}" checked style="width:auto"> ${sharedCredentialLabel(c)}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-cred" data-credential-id="${esc(c.id)}" style="width:auto"> ${sharedCredentialLabel(c)}</label>`);
       }
       el.innerHTML = parts.length ? parts.join('') : '<span class="sub">No OpenCode settings or credentials available from this source.</span>';
     }
@@ -1459,228 +1413,67 @@
       return { components, credential_ids: credentialIds };
     }
 
-    function renderSharedTargets(containerId, sourceId) {
-      const el = document.getElementById(containerId);
-      if (!el) return;
-      const servers = (lastSnapshot?.servers || []).filter(s => s.online && !s.paused && s.id !== sourceId);
-      el.innerHTML = servers.length
-        ? servers.map(s => `<label class="shared-server-row"><input type="checkbox" value="${esc(s.id)}" style="width:auto"> ${esc(s.name)}</label>`).join('')
-        : '<span class="sub">No other online servers available.</span>';
+    const field = id => document.getElementById(id);
+    let previewRequest, copying=false;
+    function renderSharedTargets(containerId,sourceId) {
+      field(containerId).innerHTML=(lastSnapshot?.servers||[]).filter(s=>s.id!==sourceId).map(s=>{
+        const reason=s.paused?'Paused':containerId==='shared-target-servers'&&s.features?.opencode_enabled===false?'Enable OpenCode':s.auth_required?'Sign in required':!s.online?'Offline':'';
+        return `<label class="shared-server-row"><input type="checkbox" value="${esc(s.id)}" style="width:auto" ${reason?'disabled':''}> ${esc(s.name)} ${reason}</label>`;
+      }).join('');
     }
-
-    function renderSharedList() {
-      const list = document.getElementById('shared-list');
-      const sel = document.getElementById('shared-push-key');
-      const servers = lastSnapshot?.servers || [];
-      const online = servers.filter(s => s.online && !s.paused);
-      const sourceSel = document.getElementById('shared-source-server');
-      const prevSource = sourceSel.value;
-      sourceSel.innerHTML = servers.length
-        ? servers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}${s.online ? '' : ' (offline)'}</option>`).join('')
-        : '<option value="">No servers</option>';
-      if (prevSource && servers.some(s => s.id === prevSource)) sourceSel.value = prevSource;
-      const prevEntry = sel.value;
-      sel.innerHTML = sharedEntries.length ? sharedEntries.map(e => `<option value="${esc(e.key)}">${esc(e.name)} — from ${esc(e.source)}</option>`).join('') : '<option value="">No shared entries yet</option>';
-      if (prevEntry && sharedEntries.some(e => e.key === prevEntry)) sel.value = prevEntry;
-      renderSharedTargets('shared-target-servers', sourceSel.value);
-      document.getElementById('shared-push-servers').innerHTML = online.length
-        ? online.map(s => `<label class="shared-server-row"><input type="checkbox" value="${esc(s.id)}" style="width:auto"> ${esc(s.name)}</label>`).join('')
-        : '<span class="sub">No online servers to push to.</span>';
-      list.innerHTML = sharedEntries.length ? sharedEntries.map(e => `
-        <div class="shared-row">
-          <span><strong>${esc(e.name)}</strong> <span class="sub">key: ${esc(e.key)}</span></span>
-          <span class="sub">source: ${esc(e.source)} · by ${esc(e.updatedBy)} · ${new Date(e.updatedAt).toLocaleString()}</span>
-          <button class="btn btn-danger btn-sm" type="button" onclick="sharedDelete('${esc(e.key)}')">Delete</button>
-        </div>`).join('') : '<span class="sub">Nothing shared yet — save items from a server above.</span>';
+    const targets=()=>Array.from(document.querySelectorAll('#shared-target-servers input'));
+    function selectTargets(on){
+      targets().forEach(t=>{if(!on||(!t.disabled&&!t.parentNode.hidden))t.checked=on;});reviewCopy();
     }
-
-    async function refreshShared() {
-      try {
-        const res = await api('/api/fleet/settings');
-        sharedEntries = (await res.json()).entries || [];
-        renderSharedList();
-      } catch (e) {
-        sharedErr(e.message || 'Could not load shared settings');
-      }
+    function reviewCopy(){
+      const search=field('copy-search').value.toLowerCase();
+      targets().forEach(t=>t.parentNode.hidden=!t.parentNode.textContent.toLowerCase().includes(search));
+      const names=targets().filter(t=>t.checked).map(t=>t.parentNode.textContent.trim());
+      const count=document.querySelectorAll('#shared-source-items input:checked').length;
+      field('copy-review').textContent=`${count} item${count===1?"":"s"} · Restart ${field('shared-copy-restart').checked?'on':'off'} · ${names.join(', ')}`;
+      field('copy-go').textContent=`Copy to ${names.length} server${names.length===1?"":"s"}`;
+      field('copy-go').disabled=copying||!names.length||!count;
     }
-
-    async function sharedLoadSource() {
-      const serverId = document.getElementById('shared-source-server')?.value || '';
-      const itemsEl = document.getElementById('shared-source-items');
-      const warnEl = document.getElementById('shared-source-warning');
-      renderSharedTargets('shared-target-servers', serverId);
-      if (!itemsEl) return;
-      warnEl.textContent = '';
-      sharedSourceSummary = null;
-      if (!serverId) {
-        itemsEl.innerHTML = '<span class="sub">Choose a source server.</span>';
-        return;
-      }
-      itemsEl.innerHTML = '<span class="sub">Loading source items…</span>';
-      try {
-        const res = await api('/api/fleet/settings/preview?server=' + encodeURIComponent(serverId));
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          itemsEl.innerHTML = `<span class="sub" style="color:var(--red)">${esc(data.error || 'Could not load source items')}</span>`;
-          return;
-        }
-        sharedSourceSummary = data.summary || null;
-        renderSharedItems('shared-source-items', sharedSourceSummary, 'shared-source');
-        if (data.warning) warnEl.textContent = 'Credentials warning: ' + data.warning;
-      } catch (e) {
-        itemsEl.innerHTML = `<span class="sub" style="color:var(--red)">${esc(e.message || 'Could not load source items')}</span>`;
-      }
+    function openSharedModal(source=''){
+      const eligible=(lastSnapshot?.servers||[]).filter(s=>s.online&&!s.paused&&s.features?.opencode_enabled!==false);
+      field('shared-source-server').innerHTML='<option value="">Choose a server</option>'+eligible.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+      field('shared-source-server').value=source||(eligible.length===1?eligible[0].id:'');
+      field('shared-copy-restart').checked=false;
+      field('shared-modal').classList.remove('hidden');sharedLoadSource();
     }
-
-    function sharedEntryChanged() {
-      const key = document.getElementById('shared-push-key')?.value || '';
-      const entry = sharedEntries.find(e => e.key === key);
-      const el = document.getElementById('shared-push-items');
-      if (!el) return;
-      if (!key || !entry) {
-        el.innerHTML = '<span class="sub">No shared entries yet.</span>';
-        return;
-      }
-      renderSharedItems('shared-push-items', entry.summary || null, 'shared-push');
+    function closeSharedModal(){if(!copying){previewRequest?.abort();field('shared-modal').classList.add('hidden');}}
+    async function sharedLoadSource(){
+      previewRequest?.abort();const {signal}=previewRequest=new AbortController();
+      const source=field('shared-source-server').value;
+      sharedErr('');field('copy-search').value='';field('copy-results').textContent='';
+      field('shared-source-items').textContent=source?'Loading…':'Choose a source first';
+      renderSharedTargets('shared-target-servers',source);reviewCopy();if(!source)return;
+      try{
+        const r=await api('/api/fleet/settings/preview?server='+encodeURIComponent(source),{signal});const data=await r.json();
+        if(signal.aborted)return;
+        if(!r.ok||!data.summary)throw Error();
+        renderSharedItems('shared-source-items',data.summary,'copy');sharedErr(data.warning);
+      }catch{if(!signal.aborted)field('shared-source-items').innerHTML='<button class="btn" onclick="sharedLoadSource()">Source unavailable · Retry</button>';}
     }
-
-    async function openSharedModal() {
-      document.getElementById('shared-modal').classList.remove('hidden');
-      sharedErr('');
-      await refreshShared();
-      await sharedLoadSource();
-      sharedEntryChanged();
+    async function sharedCopy(){
+      if(copying)return;
+      const server=field('shared-source-server').value,servers=targets().filter(t=>t.checked).map(t=>t.value);
+      const items=collectSharedSelection('shared-source-items','copy');
+      if(!server||!servers.length||!items?.components.length)return;
+      copying=field('copy-form').disabled=true;reviewCopy();sharedErr('');field('copy-results').textContent='Copying…';
+      try{
+        const res=await api('/api/fleet/settings/transfer',{method:'POST',body:JSON.stringify({server,servers,items,...(servers.length>3?{request_id:crypto.randomUUID().replaceAll('-','')}:{}),restart_serve:field('shared-copy-restart').checked})});
+        const data=await res.json();
+        if(res.status===202&&data.id){localStorage.rollout=data.id;selectTargets(false);field('shared-modal').classList.add('hidden');watchRollout(data.id);return;}
+        if(!res.ok||!data.results)throw Error(data.error||'Check destination');
+        field('copy-results').replaceChildren(...data.results.map(r=>{
+          const row=document.createElement('p');row.textContent=r.server+' · '+(r.ok?'Applied':r.error);return row;
+        }));
+        targets().forEach(t=>t.checked=data.results.some(r=>r.id===t.value&&!r.ok&&!r.error?.startsWith('Unknown')));
+        if(!data.ok)sharedErr('Review failures. Only failed destinations remain selected for retry.');
+      }catch(e){field('copy-results').textContent='';sharedErr(e.message);selectTargets(false);}
+      finally{copying=field('copy-form').disabled=false;reviewCopy();}
     }
-
-    function closeSharedModal() { document.getElementById('shared-modal').classList.add('hidden'); }
-
-    async function sharedPull() {
-      const serverId = document.getElementById('shared-source-server').value;
-      if (!serverId) { sharedErr('Pick a source server'); return; }
-      const selection = collectSharedSelection('shared-source-items', 'shared-source');
-      if (selection && !selection.components.length) { sharedErr('Select at least one item to save'); return; }
-      sharedErr('Saving…');
-      try {
-        const res = await api('/api/fleet/settings/pull', {
-          method: 'POST',
-          body: JSON.stringify({
-            server: serverId,
-            key: document.getElementById('shared-pull-key').value.trim() || undefined,
-            name: document.getElementById('shared-pull-name').value.trim() || undefined,
-            items: selection,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) { sharedErr(data.error || 'Pull failed'); return; }
-        sharedEntries = data.entries || [];
-        renderSharedList();
-        sharedEntryChanged();
-        sharedErr(`Saved as "${data.key}".${data.warning ? ' Warning: ' + data.warning : ''}`, !data.warning);
-      } catch (e) {
-        sharedErr(e.message || 'Pull failed');
-      }
-    }
-
-    async function sharedCopy() {
-      const serverId = document.getElementById('shared-source-server').value;
-      if (!serverId) { sharedErr('Pick a source server'); return; }
-      const selection = collectSharedSelection('shared-source-items', 'shared-source');
-      if (!selection || !selection.components.length) { sharedErr('Select at least one item to copy'); return; }
-      const servers = Array.from(document.querySelectorAll('#shared-target-servers input:checked')).map(i => i.value);
-      if (!servers.length) { sharedErr('Select at least one target server'); return; }
-      const restart = document.getElementById('shared-copy-restart').value === '1';
-      sharedErr('Copying…');
-      try {
-        const res = await api('/api/fleet/settings/transfer', {
-          method: 'POST',
-          body: JSON.stringify({ server: serverId, servers, items: selection, restart_serve: restart }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          const bad = (data.results || []).filter(r => !r.ok);
-          const detail = bad.length
-            ? bad.map(r => `${r.server} (${r.error || r.status || (r.body && r.body.error) || 'failed'})`).join(', ')
-            : (data.error || 'Copy failed');
-          sharedErr('Copy failed on: ' + detail);
-          return;
-        }
-        sharedErr(`Copied selected items to ${data.results.length} server${data.results.length === 1 ? '' : 's'}.${data.warning ? ' Warning: ' + data.warning : ''}`, !data.warning);
-      } catch (e) {
-        sharedErr(e.message || 'Copy failed');
-      }
-    }
-
-    async function sharedPush() {
-      const key = document.getElementById('shared-push-key').value;
-      if (!key) { sharedErr('Nothing to push'); return; }
-      const selection = collectSharedSelection('shared-push-items', 'shared-push');
-      if (selection && !selection.components.length) { sharedErr('Select at least one item to push'); return; }
-      const servers = Array.from(document.querySelectorAll('#shared-push-servers input:checked')).map(i => i.value);
-      if (!servers.length) { sharedErr('Select at least one target server'); return; }
-      const restart = document.getElementById('shared-push-restart').value === '1';
-      sharedErr('Pushing…');
-      try {
-        const res = await api('/api/fleet/settings/push', {
-          method: 'POST',
-          body: JSON.stringify({ key, servers, restart_serve: restart, items: selection }),
-        });
-        const data = await res.json();
-        const bad = (data.results || []).filter(r => !r.ok);
-        if (!res.ok || !data.ok) {
-          const detail = bad.length
-            ? bad.map(r => `${r.server} (${r.error || r.status || (r.body && r.body.error) || 'failed'})`).join(', ')
-            : (data.error || 'Push failed');
-          sharedErr('Push failed on: ' + detail);
-          return;
-        }
-        sharedErr(`Pushed selected items to ${data.results.length} server${data.results.length === 1 ? '' : 's'}.`, true);
-      } catch (e) {
-        sharedErr(e.message || 'Push failed');
-      }
-    }
-
-    async function sharedSaveManual() {
-      const keyEl = document.getElementById('shared-new-key');
-      const key = keyEl.value.trim();
-      let payload;
-      try {
-        payload = JSON.parse(document.getElementById('shared-new-json').value || '{}');
-      } catch (e) {
-        sharedErr('Invalid JSON payload');
-        return;
-      }
-      if (!key || !Object.keys(payload).length) { sharedErr('Key and payload are required'); return; }
-      try {
-        const res = await api('/api/fleet/settings', {
-          method: 'POST',
-          body: JSON.stringify({ key, name: document.getElementById('shared-new-name').value.trim() || key, payload, source: 'manual' }),
-        });
-        const data = await res.json();
-        if (!res.ok) { sharedErr(data.error || 'Save failed'); return; }
-        sharedEntries = data.entries || [];
-        keyEl.value = '';
-        document.getElementById('shared-new-name').value = '';
-        document.getElementById('shared-new-json').value = '';
-        renderSharedList();
-        sharedEntryChanged();
-        sharedErr('Entry saved.', true);
-      } catch (e) {
-        sharedErr(e.message || 'Save failed');
-      }
-    }
-
-    async function sharedDelete(key) {
-      if (!confirm(`Delete shared entry "${key}"?`)) return;
-      try {
-        const res = await api(`/api/fleet/settings/${encodeURIComponent(key)}`, { method: 'DELETE' });
-        if (!res.ok) { sharedErr('Delete failed'); return; }
-        sharedEntries = sharedEntries.filter(e => e.key !== key);
-        renderSharedList();
-      } catch (e) {
-        sharedErr(e.message || 'Delete failed');
-      }
-    }
-
     function notifyPayload() {
       return {
         enabled: document.getElementById('notify-enabled').checked,
@@ -1724,7 +1517,7 @@
       try {
         const res = await api('/api/notifications/test', { method: 'POST' });
         const data = await res.json();
-        errEl.textContent = res.ok ? 'Test sent.' : (data.error || 'Test failed');
+        errEl.textContent = Object.entries(data.delivery||{}).map(([k,r])=>k+': '+r.reason).join(' · ')||data.error||'Test failed';
       } catch (e) { errEl.textContent = e.message; }
     }
 
@@ -1733,27 +1526,29 @@
       const enabled = document.getElementById('proxy-enabled').checked;
       const links = document.getElementById('proxy-links').value.split('\n').map(s => s.trim()).filter(Boolean);
       const subs = document.getElementById('proxy-subs').value.split('\n').map(s => s.trim()).filter(Boolean);
+      const servers=Array.from(document.querySelectorAll('#proxy-targets input:checked'),x=>x.value);
+      if(!servers.length||!confirm(`Replace proxy settings on ${servers.length} selected servers?`))return;
       const payload = {
-        enabled,
+        servers, enabled,
         replace: true,
         proxies: links.map((share_url, i) => ({ share_url, name: 'fleet-' + (i + 1) })),
         subscriptions: subs.map((url, i) => ({ url, name: 'fleet-sub-' + (i + 1) })),
       };
       const logEl = document.getElementById('proxy-push-log');
       logEl.classList.remove('hidden');
-      logEl.textContent = 'Pushing to all servers…';
+      logEl.textContent = 'Applying to selected servers…';
       document.getElementById('proxy-err').textContent = '';
       await withButtonLoading(btn, async () => {
         try {
           const res = await api('/api/fleet/proxy/push', { method: 'POST', body: JSON.stringify(payload) });
           const data = await res.json();
-          logEl.textContent = JSON.stringify(data.results || data, null, 2);
+          logEl.textContent=(data.results||[]).map(r=>r.server+' · '+(r.ok?'Applied':r.error)).join('\n')||data.error;
+          document.querySelectorAll('#proxy-targets input').forEach(t=>t.checked=!!data.results?.some(r=>r.id===t.value&&!r.ok&&!r.error?.startsWith('Unknown')));
           document.getElementById('proxy-err').textContent = data.ok ? 'Applied' : 'Some servers failed';
           await refreshNow();
         } catch (e) { document.getElementById('proxy-err').textContent = e.message; }
       });
     }
-
     function setStartStep(step, state) {
       document.querySelectorAll('#start-steps li').forEach(li => {
         li.classList.remove('active', 'done', 'error');
@@ -1788,12 +1583,13 @@
     }
     async function openCursorWithActivity(serverId, project, url) {
       await touchProjectActivity(serverId, project);
-      openCursor(url);
+      if(enabled(serverId,'cursor'))openCursor(url);
     }
 
     async function waitReady(serverId, project) {
       const start = Date.now();
       while (Date.now() - start < 60000) {
+        if (!enabled(serverId,'cursor')) throw Error('Cursor disabled');
         const res = await api(`/api/fleet/${serverId}/ready/${project}`);
         const data = await res.json();
         if (!data.running) throw new Error('stopped');
@@ -1828,13 +1624,14 @@
         const ready = await waitReady(serverId, project);
         setStartStep('connect', 'done');
         setStartStep('redirect', 'active');
+        if(!enabled(serverId,'cursor')||field('start-modal').classList.contains('hidden'))return;
         pendingAgentUrl = ready.agent_url || data.agent_url;
         msgEl.textContent = 'Worker connected — opening Cursor…';
         setStartStep('redirect', 'done');
         document.getElementById('start-close').classList.remove('hidden');
         await refreshServer(serverId, false);
         if (pendingAgentUrl) {
-          setTimeout(() => { window.location.href = pendingAgentUrl; }, 600);
+          const url=pendingAgentUrl;setTimeout(()=>{if(enabled(serverId,'cursor')&&pendingAgentUrl===url)window.location.href=url;},600);
         }
       } catch (e) {
         if (e.message === 'stopped') {
@@ -1873,6 +1670,7 @@
         setStartStep('launch', 'done');
         setStartStep('connect', 'active');
         const ready = await waitReady(serverId, project);
+        if(!enabled(serverId,'cursor')||field('start-modal').classList.contains('hidden'))return;
         pendingAgentUrl = ready.agent_url || data.agent_url;
         setStartStep('connect', 'done');
         setStartStep('redirect', 'done');
@@ -1902,41 +1700,44 @@
       const host = window.location.hostname || 'fleet';
       document.title = `${host} | Fleet AgentControl`;
     }
-
-    async function updateAllPanels() {
-      const btn = document.getElementById('panel-update-all-btn');
-      const output = document.getElementById('panel-update-results');
-      if (btn.disabled || !confirm('Update all unpaused panels? Panel restarts can stop active workers.')) return;
-      btn.disabled = true;
-      output.classList.remove('hidden');
-      output.textContent = 'Requesting panel updates…';
-      try {
-        const res = await api('/api/fleet/update-all', { method: 'POST' });
-        const data = await res.json();
-        if (!res.ok || !Array.isArray(data.results)) {
-          throw new Error(data.error || `HTTP ${res.status}`);
-        }
-        if (!data.results.length) {
-          output.textContent = 'No unpaused panels to update.';
-          return;
-        }
-        output.replaceChildren(...data.results.map(result => {
-          const line = document.createElement('div');
-          if (result.skipped) {
-            line.textContent = `⏸ ${result.reason || 'Rollout stopped'}`;
-            return line;
+    async function jobHistory(){
+      const out=field('panel-update-results');out.classList.remove('hidden');out.textContent='Loading…';
+      const r=await api('/api/fleet/jobs');const {results}=await r.json();out.textContent=results?.length?'':'No jobs available';
+      for(const job of results||[]){const b=document.createElement('button');b.className='btn btn-ghost';b.textContent=`${new Date(job.created_at).toLocaleString()} · ${job.kind} · ${job.stage}`;b.onclick=()=>watchRollout(job.id);out.append(b);}
+    }
+    let jobTimer;
+    async function watchRollout(id,cancel=false){
+      clearTimeout(jobTimer);
+      const output=field('panel-update-results');output.classList.remove('hidden');
+      try{
+        const r=await api('/api/fleet/jobs/'+id,{method:cancel?'DELETE':'GET'});const job=await r.json();
+        if(!r.ok)throw Error(job.error);
+        output.textContent=`${job.kind} · ${job.stage} · ${job.target.slice(0,8)}`;
+        for(const target of job.results){const row=document.createElement('div');row.textContent=(lastSnapshot?.servers?.find(s=>s.id===target.server_id)?.name||target.server_id)+' · '+target.stage;output.append(row);}
+        if(['queued','running'].includes(job.stage)){
+          const button=document.createElement('button');button.className='btn btn-ghost';button.textContent='Cancel pending';button.onclick=()=>watchRollout(id,true);output.append(button);
+          jobTimer=setTimeout(()=>watchRollout(id),15000);
+        }else {
+          if(localStorage.rollout===id)localStorage.removeItem('rollout');
+          if(job.kind==='rollout'&&job.results.some(t=>['failed','rolled_back'].includes(t.stage))){
+            const retry=document.createElement('button');retry.className='btn btn-ghost';retry.textContent='Retry failed';retry.onclick=async()=>{
+              if(!confirm('Retry failed updates on the same release?'))return;
+              const r=await api('/api/fleet/update-all',{method:'POST',body:JSON.stringify({request_id:crypto.randomUUID().replaceAll('-',''),retry:id})});
+              const data=await r.json();if(!r.ok){output.textContent=data.error;return;}localStorage.rollout=data.id;watchRollout(data.id);
+            };output.append(retry);
           }
-          const status = result.ok ? (result.canary ? 'Canary updated — continuing' : 'Update requested')
-            : result.body?.status === 'already_running' ? 'Update already running'
-            : result.body?.error || result.error || `Request failed (HTTP ${result.status})`;
-          line.textContent = `${result.server}: ${status}`;
-          return line;
-        }));
-      } catch (error) {
-        output.textContent = `Could not request panel updates: ${error.message}`;
-      } finally {
-        btn.disabled = false;
-      }
+        }
+      }catch(e){output.textContent=e.message;}
+    }
+    async function updateAllPanels(){
+      if(localStorage.rollout)return watchRollout(localStorage.rollout);
+      const servers=lastSnapshot?.servers?.filter(s=>s.online&&!s.paused)||[];
+      if(!servers.length)return;
+      const choice=prompt('Update all unpaused panels. First test on which server?',servers[0].name);
+      const canary=servers.find(s=>s.name===choice);if(!canary)return;
+      const res=await api('/api/fleet/update-all',{method:'POST',body:JSON.stringify({request_id:crypto.randomUUID().replaceAll('-',''),canary:canary.id})});
+      const data=await res.json();if(!res.ok){field('msg').textContent=data.error;return;}
+      localStorage.rollout=data.id;watchRollout(data.id);
     }
 
     async function checkFleetUpdate(manual = false) {
@@ -1996,7 +1797,6 @@
     async function applyFleetUpdate() {
       await checkFleetUpdate(true);
     }
-
     async function boot() {
       updateFleetTitle();
       loadVersionLabel();
@@ -2013,7 +1813,7 @@
         if (local) renderSnapshot(local, true);
         await checkFleetUpdate(false);
         await pollFleet();
-        setInterval(() => checkFleetUpdate(false), 300000);
+        setInterval(() => {if(!document.hidden)checkFleetUpdate(false);}, 300000);
       } catch (e) { if (e.message !== 'unauthorized') showLogin(); }
     }
 
@@ -2024,8 +1824,9 @@
         'proxy-modal': closeProxyModal,
         'notify-modal': closeNotifyModal,
         'start-modal': closeStartModal,
-        'reauth-modal': closeReauthModal,
+
         'security-modal': closeSecurityModal,
+        'shared-modal':closeSharedModal,
       };
       document.querySelectorAll('.modal-overlay[data-modal-closable]').forEach((overlay) => {
         overlay.addEventListener('click', (e) => {
@@ -2038,6 +1839,8 @@
 
     document.getElementById('setup-pw2').addEventListener('keydown', e => { if (e.key === 'Enter') submitSetup(); });
     document.getElementById('login-pw').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+    document.addEventListener('click',e=>{if(!e.target.closest('#fleet-settings summary'))field('fleet-settings').open=false;});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!busy)document.querySelector('.modal-overlay:not(.hidden) .modal-close-x')?.click();});
     bindModalBackdrops();
     boot();
   </script>

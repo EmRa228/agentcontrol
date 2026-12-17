@@ -14,29 +14,25 @@ def install(panel_app):
 @bp.get("/api/fleet/bundle")
 def api_fleet_bundle():
     folders = list_folders()
-    for item in folders:
-        if item["running"]:
-            item["ready"] = worker_ready(item["name"])
     migrate_legacy_to_pool()
     health = panel_health_snapshot()
     health.pop("workers", None)
     binary = opencode_panel.find_opencode_bin(CFG)
     return jsonify(
         {
+            "features": integration_flags(),
             "system": fleet_system_summary(),
             "folders": fleet_folders_summary(folders),
             "scan_root": CFG["scan_root"],
             "version": load_version(),
             "health": health,
             "agent": {
-                "version": agent_version(),
+                'version': samples.get('agent_version',300,agent_version) if integration_flags()['cursor_enabled'] else None,
                 "installed": bool(find_agent_bin()),
             },
             "proxy": fleet_proxy_summary(),
             "opencode": {
-                "healthy": opencode_panel.is_serve_healthy(
-                    CFG, opencode_panel.serve_password(CFG, read_panel_password())
-                ),
+                'healthy':health.get('opencode_healthy'),
                 "proxy_prefix": "/oc",
                 "version": opencode_panel.binary_version(binary),
                 "pinned": opencode_panel.pinned_version(),
@@ -55,7 +51,7 @@ def api_agent_status():
             tail = log_file.read_text(encoding="utf-8", errors="ignore")[-2000:]
     except OSError:
         pass
-    return jsonify({"installed": bool(find_agent_bin()), "version": agent_version(), "log_tail": tail})
+    return jsonify({"installed": bool(find_agent_bin()), 'version': samples.get('agent_version',300,agent_version) if integration_flags()['cursor_enabled'] else None, "log_tail": tail})
 
 
 @bp.post("/api/agent/update")
@@ -113,6 +109,7 @@ def api_caddy_allow():
 
 @bp.get("/api/ready/<name>")
 def api_ready(name: str):
+    if not integration_flags()['cursor_enabled']:return jsonify(code='integration_disabled',ready=False,running=False),409
     state = reconcile_state()
     info = state.get(name)
     if not info:
@@ -137,7 +134,7 @@ def api_ready(name: str):
 
 @bp.get("/api/system")
 def api_system():
-    return jsonify(collect_system_info())
+    return jsonify({**collect_system_info(), "features": integration_flags()})
 
 
 @bp.get("/api/system/history")
@@ -146,7 +143,7 @@ def api_system_history():
     spans = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800}
     if range_key in spans:
         return jsonify({"points": metrics_mod.history(STORE, spans[range_key]), "range": range_key})
-    return jsonify({"points": list(METRICS_HISTORY), "range": "live"})
+    return jsonify({"points": metrics_mod.history(STORE,3600), "range": "live"})
 
 
 @bp.get("/api/update/check")
@@ -161,6 +158,9 @@ def api_update_check():
 
 @bp.get("/api/update/status")
 def api_update_status():
+    runtime=updates.status(STATE_DIR)
+    if request.args.get('runtime')=='1':
+        return jsonify(**runtime,in_progress=update_in_progress(),isolated=processes.enabled())
     local = load_version()
     remote = None
     try:
@@ -169,6 +169,7 @@ def api_update_status():
         pass
     return jsonify(
         {
+            **runtime,
             "local": local,
             "remote": remote,
             "in_progress": update_in_progress(),
@@ -179,8 +180,10 @@ def api_update_status():
 
 @bp.post("/api/update/apply")
 def api_update_apply():
-    result, code = start_panel_update()
-    audit_log.record(STORE, "panel.update", detail={"status": result.get("status"), "code": code})
+    body=request.get_json(silent=True) or {}
+    if not isinstance(body,dict):return jsonify(error='invalid request'),400
+    result,code=updates.request_job(STATE_DIR,body,start_panel_update) if body else start_panel_update()
+    audit_log.record(STORE, "panel.update", detail={"status":result.get("stage",result.get("status")),"id":result.get("id"),"code":code})
     return jsonify(result), code
 
 
@@ -192,7 +195,7 @@ def api_version():
 
 @bp.get("/health")
 def health():
-    version = load_version()
+    version = {"version":updates.VERSION}
     return jsonify(
         {
             "ok": True,

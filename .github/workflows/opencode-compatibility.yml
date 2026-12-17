@@ -1,0 +1,42 @@
+name: OpenCode compatibility report
+on:
+  schedule:
+    - cron: '27 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    env:
+      STATE_DIR: ${{ github.workspace }}/.candidate-state
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Resolve upstream and stage without activation
+        run: |
+          version=$(bash scripts/update-opencode.sh --check | awk '/^latest:/{print $2}')
+          echo "Upstream $version on $(uname -m)" >> "$GITHUB_STEP_SUMMARY"
+          mkdir candidate
+          bash scripts/update-opencode.sh --version "$version" --stage "$PWD/candidate"
+          python - "$version" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import sys,platform,json
+          from panel import releases as r
+          from pathlib import Path
+          p=Path('candidate').resolve()
+          v=sys.argv[1]
+          r.smoke(p,v)
+          print(json.dumps(dict(version=v,approved=False,arch=platform.machine(),revision=(p/'revision').read_text(),binary=r.checksum(p/'opencode'),web=r.web_hash(p/'web'),patch=r.checksum(Path(f'scripts/opencode-web-{v}.patch')),panel=json.loads(Path('version.json').read_text())['version'])))
+          PY
+      - if: failure()
+        run: echo 'Unverified. Review matching patch, source, digests, build and smoke failures.' >> "$GITHUB_STEP_SUMMARY"

@@ -199,7 +199,7 @@ def version_notifications(settings, state_dir: Path, store: Store) -> None:
         candidates = []
         for rel in releases:
             tag = str(rel.get("tag_name") or "").lstrip("v")
-            if rel.get("prerelease") or not tag:
+            if rel.get("prerelease") or rel.get("draft") or len(tag.split("."))!=3:
                 continue
             try:
                 candidates.append((tuple(int(x) for x in tag.split(".")), tag))
@@ -211,11 +211,14 @@ def version_notifications(settings, state_dir: Path, store: Store) -> None:
         for line in versions_file.read_text(encoding="utf-8").splitlines():
             if line.startswith("opencode_version="):
                 pinned = line.split("=", 1)[1].strip()
+        if latest:
+            store.meta_set('opencode_latest',latest)
+            store.meta_set('opencode_checked',str(time.time()))
         if latest and pinned and newer(latest, pinned):
-            patch = ROOT / "scripts" / f"opencode-web-{latest}.patch"
+
             notifier.notify(
                 "update", "info", f"OpenCode {latest} available",
-                f"Installed {pinned}. " + ("Patch ready." if patch.is_file() else "Frontend patch still required."),
+                f"Panel pin {pinned}. Upstream release only; check verified compatibility in Integrations.",
                 key=f"update:opencode:{latest}",
             )
     except Exception as exc:  # noqa: BLE001
@@ -246,7 +249,10 @@ def main() -> int:
         store.audit_prune(90)
         archive = backup(settings, state_dir)
         log(f"backup: {archive}" if archive else "backup: skipped")
-        removed = cleanup_builds(ROOT)
+        from panel.releases import exclusive
+        try:
+            with exclusive(state_dir):removed=cleanup_builds(ROOT)
+        except BlockingIOError:removed=0
         if removed:
             log(f"removed {removed} old OpenCode build(s)")
         alerts(settings, state_dir, store)

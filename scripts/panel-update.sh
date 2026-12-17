@@ -24,8 +24,24 @@ if [[ -f "${LOCK_FILE}" ]]; then
   rm -f "${LOCK_FILE}"
 fi
 
+exec 8>"$STATE_DIR/rollout.flock"
+flock -n 8 || exit 1
 echo "$$" > "${LOCK_FILE}"
-trap 'rm -f "${LOCK_FILE}"' EXIT
+finish_job() {
+  [[ -n "${AC_JOB_ID:-}" ]] || return 0
+  python3 - "$STATE_DIR/update-job.json" "$AC_JOB_ID" "$1" <<'PYJOB'
+import sys,json,os,time
+path,job,stage=sys.argv[1:]
+with open(path) as f:data=json.load(f)
+if data['id']==job:
+    data.update(stage=stage,updated_at=time.time())
+    with open(path+'.next','w') as f:json.dump(data,f)
+    os.replace(path+'.next',path)
+PYJOB
+}
+OUTCOME=failed
+trap 'finish_job "$OUTCOME"; rm -f "$LOCK_FILE"' EXIT
+finish_job running
 
 log() { echo "$*" | tee -a "${LOG_FILE}"; }
 
@@ -48,7 +64,10 @@ sync_main_branch() {
     log "git fetch failed or timed out after ${GIT_FETCH_TIMEOUT}s"
     exit 1
   fi
-  git reset --hard origin/main
+  local resolved
+  resolved="$(git rev-parse origin/main)"
+  if [[ -n "${AC_TARGET:-}" && "$resolved" != "$AC_TARGET" ]]; then log "Release changed; stopping"; exit 1; fi
+  git reset --hard "$resolved"
 }
 
 {
@@ -65,6 +84,9 @@ sync_main_branch() {
   PREV_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
   log "previous commit: ${PREV_SHA:-unknown}"
   sync_main_branch
+  install -m 0644 agentcontrol-opencode.service agentcontrol-worker@.service agentcontrol-oc-update.service /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable agentcontrol-oc-update.service
   chmod +x bootstrap.sh install.sh install-wizard.sh scripts/*.sh scripts/*.py 2>/dev/null || true
 
   if [[ -d "${INSTALL_DIR}/venv" ]]; then
@@ -86,14 +108,28 @@ sync_main_branch() {
   health_ok() {
     curl -fsS --max-time 2 "http://127.0.0.1:${INTERNAL_PORT}/health" >/dev/null 2>&1
   }
+  release_verified() {
+    python3 - "$INTERNAL_PORT" "$AC_TARGET" "$AC_JOB_ID" <<'PYCHECK'
+import json,sys,urllib.request
+port,target,job=sys.argv[1:]
+try:
+    with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/update/status?runtime=1',timeout=2) as response:
+        data=json.load(response)
+    ok=data.get('isolated') is True and data.get('runtime_sha')==target and not data.get('in_progress')
+    ok=ok and data.get('job',{}).get('id')==job and data.get('job',{}).get('target')==target
+    if not ok:raise SystemExit(1)
+except Exception:raise SystemExit(1)
+PYCHECK
+  }
 
+  finish_job verifying
   if systemctl is-active agentcontrol &>/dev/null; then
     systemctl restart agentcontrol
     log "agentcontrol.service restarted"
     HEALTHY=0
     for _ in $(seq 1 30); do
       sleep 1
-      if health_ok; then HEALTHY=1; break; fi
+      if health_ok && { [[ -z "${AC_TARGET:-}" ]] || release_verified; }; then HEALTHY=1; break; fi
     done
     if [[ "$HEALTHY" != "1" ]]; then
       log "health check failed after restart"
@@ -103,7 +139,7 @@ sync_main_branch() {
         "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt" -q || true
         systemctl restart agentcontrol
         sleep 3
-        health_ok && log "rollback succeeded" || log "rollback failed — manual intervention required"
+        if health_ok; then OUTCOME=rolled_back; log "rollback succeeded"; else log "rollback failed — manual intervention required"; fi
       fi
       exit 1
     fi
@@ -140,5 +176,6 @@ sync_main_branch() {
     bash "${INSTALL_DIR}/scripts/cleanup-builds.sh" >> "${LOG_FILE}" 2>&1 || true
   fi
 
+  OUTCOME=succeeded
   log "=== panel update finished $(date -Iseconds) ==="
 } >> "${LOG_FILE}" 2>&1

@@ -98,7 +98,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function credentialSummary(raw: unknown, index: number): SharedCredentialSummary | null {
   if (!isRecord(raw)) return null;
   const integrationID = typeof raw.integrationID === "string" ? raw.integrationID : "";
-  if (!integrationID) return null;
+  if (!integrationID || typeof raw.id!=="string" || !raw.id.trim()) return null;
   const value = isRecord(raw.value) ? raw.value : {};
   const type = typeof value.type === "string" ? value.type : "";
   const methodID = typeof value.methodID === "string" && value.methodID ? value.methodID : undefined;
@@ -252,4 +252,16 @@ export function publicSharedEntry(entry: SharedEntry): Record<string, unknown> {
     updatedBy: entry.updatedBy,
     ...(entry.summary ? { summary: entry.summary } : {}),
   };
+}
+
+/** Only the legacy entry API supports an implicit select-all. */
+export function directSelection(raw: unknown, payload: SyncPayload) {
+  if (!isRecord(raw) || !Array.isArray(raw.components) || !raw.components.length) return null;
+  const summary = summarizePayload(payload);
+  if (raw.components.some(c => !summary.components.includes(c))) return null;
+  if (raw.components.includes('opencode_credentials')) {
+    if (!Array.isArray(raw.credential_ids) || !raw.credential_ids.length ||
+      raw.credential_ids.some(id => typeof id !== 'string' || !id || summary.credentials.filter(c=>c.id===id).length!==1)) return null;
+  }
+  return filterPayload(payload,parseSelection(raw));
 }

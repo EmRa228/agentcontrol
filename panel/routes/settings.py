@@ -27,30 +27,33 @@ def api_settings():
             "scan_root": CFG["scan_root"],
             "port": CFG["port"],
             "api_key_set": bool(read_api_key()),
-            "cursor_enabled": CFG.get("cursor_enabled", True) not in {False, "false", "0", 0, "False"},
-            "opencode_enabled": CFG.get("opencode_enabled", True) not in {False, "false", "0", 0, "False"},
+            **integration_flags(),
             "cursor_bridge": public_bridge_settings(),
             "totp": panel_totp.public_totp_status(socket.gethostname()),
-            "opencode": opencode_panel.opencode_status(CFG, STATE_DIR, read_panel_password()),
+            "opencode": opencode_panel.opencode_status(CFG, STATE_DIR, read_panel_password()) if integration_flags()["opencode_enabled"] else {},
         }
     )
+
+
+@bp.get('/api/settings/flags')
+def api_get_flags():
+    return jsonify(integration_flags())
 
 
 @bp.post("/api/settings/flags")
 def api_settings_flags():
     data = request.get_json(silent=True) or {}
-    patch = {}
-    for key in ("cursor_enabled", "opencode_enabled"):
-        if key in data:
-            patch[key] = bool(data[key])
-    if not patch:
-        return jsonify({"error": "no flags"}), 400
+    if not isinstance(data, dict) or not data or any(
+        k not in integration_flags() or type(v) is not bool for k, v in data.items()
+    ):
+        return jsonify(error="Expected boolean integration flags"), 400
+    patch = data
     save_config_patch(patch)
     try:
         audit_log.record(STORE, "settings.flags", detail=patch)
     except Exception:
         pass
-    return jsonify({"ok": True, **patch})
+    return jsonify({"ok": True, **integration_flags()})
 
 
 @bp.get("/api/settings/bridge")
@@ -99,9 +102,11 @@ def api_settings_opencode_save():
     data = request.get_json(silent=True) or {}
     secrets = opencode_panel.save_secrets(CFG, data)
     if data.get("restart_serve"):
-        opencode_panel.start_serve_process(
-            CFG, STATE_DIR, serve_password_for_panel(), force=True
-        )
+        try:
+            with releases.exclusive(STATE_DIR):
+                result=opencode_panel.start_serve_process(CFG,STATE_DIR,serve_password_for_panel(),force=True)
+                if not result.get('ok'):return jsonify(error='Restart failed'),503
+        except OSError:return jsonify(error='Service busy'),409
     return jsonify({"ok": True, "secrets": secrets})
 
 
@@ -140,7 +145,9 @@ def _read_model_store() -> dict:
 @bp.get("/api/settings/sync")
 def api_settings_sync_export():
     """Full OpenCode settings blob for Fleet-based cross-server sync (admin)."""
+    if request.args.get('capabilities')=='1':return jsonify(version=2,enabled=integration_flags()['opencode_enabled'])
     payload = {
+        'enabled':integration_flags()['opencode_enabled'],
         "version": 2,
         "opencode_secrets": opencode_panel.load_secrets(CFG),
         "opencode_json": _read_opencode_config(),
@@ -202,11 +209,13 @@ def api_settings_sync_apply():
             errors.append(f"opencode_credentials: {exc}")
     if data.get("restart_serve"):
         try:
-            opencode_panel.start_serve_process(CFG, STATE_DIR, serve_password_for_panel(), force=True)
+            with releases.exclusive(STATE_DIR):
+                result=opencode_panel.start_serve_process(CFG, STATE_DIR, serve_password_for_panel(), force=True)
+                if not result.get('ok'):raise ValueError('Restart failed')
             applied.append("restart_serve")
         except Exception as exc:  # noqa: BLE001
             errors.append(f"restart_serve: {exc}")
-    audit_log.record(STORE, "settings.sync", target="opencode", detail={"applied": applied, "errors": errors})
+    audit_log.record(STORE, "settings.sync", target="opencode", detail={"applied": applied, "error_count": len(errors)})
     code = 200 if applied and not errors else (207 if applied else 400)
     return jsonify({"ok": bool(applied) and not errors, "applied": applied, "errors": errors}), code
 
@@ -282,8 +291,10 @@ def api_settings_opencode_network_save():
 
     restarted = False
     if data.get("restart_serve"):
-        opencode_panel.kill_serve_process(STATE_DIR)
-        ensure = opencode_panel.ensure_serve(CFG, STATE_DIR, read_panel_password())
+        try:
+            with releases.exclusive(STATE_DIR):
+                ensure=opencode_panel.start_serve_process(CFG,STATE_DIR,serve_password_for_panel(),force=True)
+        except OSError:return jsonify(error='Service busy'),409
         restarted = bool(ensure.get("ok"))
         if not restarted:
             return jsonify(

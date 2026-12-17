@@ -30,6 +30,23 @@ class RouteTests(unittest.TestCase):
         app.CFG["auth_password_file"] = cls.original_password_file
         cls.tmp.cleanup()
 
+    def test_flags_are_boolean_persistent_and_enforced(self):
+        from unittest.mock import patch
+        import yaml
+        path = Path(self.tmp.name) / 'flags.yaml'
+        path.write_text('keep: yes\n')
+        with patch.object(app, 'CONFIG_FILE', path), patch.dict(app.CFG, opencode_enabled=True):
+            url = '/api/settings/flags'
+            for value in ['false', 0, None]:
+                self.assertEqual(self.client.post(url, json={'cursor_enabled':value}).status_code, 400)
+            res = self.client.post(url, json={'cursor_enabled':False})
+            self.assertTrue(res.json['opencode_enabled'])
+            self.assertEqual(yaml.safe_load(path.read_text()), {'keep':True, 'cursor_enabled':False})
+            self.assertEqual(self.client.post('/api/start/demo').status_code,409)
+            self.assertFalse(self.client.get('/api/setup/status').json['needs_api_key'])
+            self.client.post(url,json={'opencode_enabled':False})
+            self.assertEqual(self.client.post('/api/opencode/open/demo').status_code,409)
+
     def test_health_open(self):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)

@@ -59,55 +59,47 @@ export function publicNotifyConfig(config: FleetNotifyConfig): Record<string, un
   };
 }
 
-export async function notifyFleet(
-  config: FleetNotifyConfig,
-  severity: "info" | "warning" | "critical",
-  title: string,
-  message: string,
-): Promise<void> {
-  if (!config.enabled) return;
-  const levels = ["info", "warning", "critical"];
-  if (levels.indexOf(severity) < levels.indexOf(config.min_severity)) return;
-  const jobs: Promise<unknown>[] = [];
-  const webhook = config.channels.webhook;
-  if (webhook.enabled && webhook.url) {
-    const payload = { severity, title, message, source: "fleet", ts: Math.floor(Date.now() / 1000) };
-    const headers: Record<string, string> = { "content-type": "application/json" };
-    if (webhook.secret) {
-      const key = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(webhook.secret),
-        { name: "HMAC", hash: "SHA-256" },
-        false,
-        ["sign"],
-      );
-      const body = JSON.stringify(payload);
-      const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body));
-      headers["X-Fleet-Signature"] = `sha256=${[...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
-      jobs.push(
-        fetch(webhook.url, { method: "POST", headers, body }).catch(() => undefined),
-      );
-    } else {
-      jobs.push(
-        fetch(webhook.url, { method: "POST", headers, body: JSON.stringify(payload) }).catch(() => undefined),
-      );
-    }
+export type Delivery={ok:boolean;reason:string;at:number};
+export type Outcomes=Record<string,Delivery>;
+async function deliver(url:string,body:string,headers:Record<string,string>,telegram=false):Promise<Delivery>{
+  let reason='network';
+  for(let i=0;i<3;i++){
+    let delay=250*2**i+Math.random()*200;
+    try{
+      const r=await fetch(url,{method:'POST',body,headers,redirect:'error',signal:AbortSignal.timeout(6000)});
+      if(r.ok){
+        const ok=!telegram||(await r.json<{ok?:boolean}>()).ok===true;
+        return {ok,at:Date.now(),reason:ok?'delivered':'telegram_rejected'};
+      }
+      reason='HTTP '+r.status;
+      if(r.status!==429&&r.status<500)break;
+      const retry=r.headers.get('retry-after');
+      if(retry)delay=Math.max(delay,/^\d+$/.test(retry)?Number(retry)*1000:Date.parse(retry)-Date.now());
+      if(delay>5000)break;
+    }catch{reason='network';}
+    if(i<2)await new Promise(r=>setTimeout(r,delay));
   }
-  const telegram = config.channels.telegram;
-  if (telegram.enabled && telegram.bot_token && telegram.chat_id) {
-    const icon = severity === "critical" ? "🔴" : severity === "warning" ? "🟠" : "ℹ️";
-    jobs.push(
-      fetch(`https://api.telegram.org/bot${telegram.bot_token}/sendMessage`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          chat_id: telegram.chat_id,
-          text: `${icon} <b>${title}</b>\n${message}`,
-          parse_mode: "HTML",
-        }),
-      }).catch(() => undefined),
-    );
-  }
-  await Promise.allSettled(jobs);
+  return {ok:false,at:Date.now(),reason};
 }
-
+export async function notifyFleet(config:FleetNotifyConfig,severity:'info'|'warning'|'critical',title:string,message:string,prior:Outcomes={}):Promise<Outcomes>{
+  const levels=['info','warning','critical'];
+  if(!config.enabled||levels.indexOf(severity)<levels.indexOf(config.min_severity))return {};
+  const {webhook,telegram}=config.channels;
+  const results={...prior};
+  const headers={'content-type':'application/json'};
+  if(webhook.enabled&&webhook.url&&!prior.webhook?.ok){
+    const data=JSON.stringify({severity,title,message,source:'fleet',ts:Math.floor(Date.now()/1000)});
+    const signed:Record<string,string>={...headers};
+    if(webhook.secret){
+      const enc=new TextEncoder();
+      const key=await crypto.subtle.importKey('raw',enc.encode(webhook.secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+      const sig=await crypto.subtle.sign('HMAC',key,enc.encode(data));
+      signed['X-Fleet-Signature']='sha256='+[...new Uint8Array(sig)].map(b=>b.toString(16).padStart(2,'0')).join('');
+    }
+    results.webhook=await deliver(webhook.url,data,signed);
+  }
+  if(telegram.enabled&&telegram.bot_token&&telegram.chat_id&&!prior.telegram?.ok){
+    results.telegram=await deliver(`https://api.telegram.org/bot${telegram.bot_token}/sendMessage`,JSON.stringify({chat_id:telegram.chat_id,text:`${title}\n${message}`}),headers,true);
+  }
+  return results;
+}

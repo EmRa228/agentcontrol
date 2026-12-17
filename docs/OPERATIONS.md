@@ -29,22 +29,38 @@ Three equivalent paths (all run `scripts/panel-update.sh`):
 - `sudo /opt/agentcontrol/bootstrap.sh` (fetch + reset + install)
 - Fleet **Update all panels** (calls the API on each non-paused server)
 
-`panel-update.sh` fetches `origin/main` with a timeout, `git reset --hard`, upgrades
-pip deps, runs `enable-caddy.sh`, restarts the unit, waits for `/health`, then
-`install-caddy.sh` and refreshes logrotate/fail2ban. On a failed health check it
-resets to the previous commit and restarts again. The API starts it through
-`systemd-run` (outside the panel cgroup) so the restart cannot kill the updater.
-Lock/PID: `state_dir/update.lock`; output: `state_dir/update.log`. It rewrites SSH
-origins to HTTPS because SSH is often blocked.
+`panel-update.sh` resolves a fetched `origin/main` commit and checks it equals
+the immutable `AC_TARGET` passed by Fleet/the panel before `git reset --hard`.
+It installs/refreshes units, upgrades pip deps, runs `enable-caddy.sh`, restarts
+the unit, then verifies the **running process SHA**, matching durable job ID and
+`/health` version (not the checkout on disk). Only after that does it refresh
+Caddy/logrotate/fail2ban. A failure resets to the previous SHA and marks the job
+`rolled_back` or `failed`; it never deploys a different latest commit.
 
-Fleet “Update all panels” is **canary-first**: the first server must come back
-healthy with a new version before the remaining servers are updated.
+The panel starts the updater outside its cgroup via `systemd-run`. A targeted
+rollout requires `AGENTCONTROL_UNITS=1` and refuses to restart while legacy
+workers or a legacy OpenCode process still share the panel cgroup. Back up
+`/etc/agentcontrol`, `state_dir/panel.db`, `sessions.db`, and OpenCode data before
+a risky rollout. Lock/PID: `state_dir/rollout.flock`, `update.lock`; output:
+`update.log`. It rewrites SSH origins to HTTPS because SSH is often blocked.
+
+Fleet `POST /api/fleet/update-all` creates a durable D1 job: one canary must reach
+the exact target SHA with three stable healthy samples over at least 30 seconds;
+then at most three targets run concurrently. Any canary failure, rollback, old
+process/version, timeout or unknown state stops new sends and marks pending
+targets `skipped`. `already_current` does not count as canary proof. Target
+verification is based on process startup SHA and `instance_id`, never mtime or
+checkout files.
 
 > `git reset --hard` discards local changes. Commit and push before rolling out.
+> Pushing `fleet/**` to `main` auto-deploys via CI; do not push uncommitted or
+> unverified changes there.
 
 ### Rollback
 
-There is no automated rollback. Manual:
+A failed single update with a target automatically resets to its previous SHA.
+For manual panel rollback first confirm no legacy worker/OpenCode shares the
+panel cgroup (or set `AGENTCONTROL_UNITS=1` and verify the isolated units), then:
 
 ```bash
 cd /opt/agentcontrol
@@ -54,9 +70,34 @@ git reset --hard <previous-sha>        # or a tag/release commit
 sudo bash scripts/enable-caddy.sh
 sudo systemctl restart agentcontrol
 sudo bash scripts/install-caddy.sh
+curl -fsS http://127.0.0.1:30328/api/update/status?runtime=1
 ```
 
-Back up `/etc/agentcontrol` and `state_dir/sessions.db` before a risky change.
+Back up `/etc/agentcontrol` and `state_dir/{panel,sessions}.db` before a risky
+change. Rollback requires an explicit compatible data recovery plan; the
+updater never deletes newer data.
+
+### Independent worker and OpenCode units (opt-in)
+
+Units `agentcontrol-worker@.service`, `agentcontrol-opencode.service`, and
+`agentcontrol-oc-update.service` are installed by `install.sh`/the updater. They
+read root-owned descriptors from `/run/agentcontrol-services` and receive
+secrets through the service environment, not unit text or command lines.
+The runtime switch is `AGENTCONTROL_UNITS=1`; migrate in a maintenance window:
+
+1. Back up state and verify `systemd-analyze verify` on the two installed units.
+2. Wait until no Worker or OpenCode session is active; do not run both owners.
+3. Install/refresh units and add `AGENTCONTROL_UNITS=1` to `/etc/agentcontrol/env`.
+4. Restart `agentcontrol`, then start a project and verify its unit PID,
+   `/readyz`, direct `/oc/` access, SSE and terminal WebSocket behavior. Panel
+   restart must leave worker/OpenCode PIDs unchanged.
+5. To roll back, stop new units deliberately (`systemctl stop`), confirm no
+   process remains, remove the flag, and restart the panel; old state rows are
+   reconciled before new starts. Never run the old and new managers together.
+
+Restarting only OpenCode does not restart panel login, but interrupts active
+OpenCode sessions. Panel rollout refuses to restart Flask while legacy children
+are active.
 
 ## Shared settings / OpenCode credential transfer
 
@@ -153,17 +194,26 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 ## Backup operations
 
 - Nightly: `agentcontrol-backup.timer` → `scripts/backup.py run` (dumps +
-  restic). Weekly: `agentcontrol-backup-maintain.timer` → `run --maintain`
-  (forget + prune). Manual: panel → Backup → Run now / Verify / Retention.
+  state snapshot + restic + restore check). Weekly:
+  `agentcontrol-backup-maintain.timer` → `run --maintain` (forget + prune).
+  Manual: panel → Backups → Run now / Verify / Retention. Daily, verify, and
+  maintain keep separate results; a successful verify never makes a failed daily
+  backup appear healthy.
 - Status: panel Backup modal, `/api/backup`, `state_dir/backup-status.json`,
   `journalctl -u agentcontrol-backup.service`, `state_dir/backup.log`.
 - Discovered DB containers: `scripts/backup.py discover`. Engines: postgres /
   pgvector (`pg_dump -Fc` + globals), mariadb / mysql (all-databases dump),
   mongo (archive), redis (`BGSAVE`; volume file is in the restic paths).
+- Each run has `dump_dir/<UTC-run>/<container>/` plus `manifest.json` with
+  timestamps, engine, sizes, counts and SHA-256; `state.tar.gz` contains
+  `/etc/agentcontrol` and WAL-consistent `panel.db`/`sessions.db` backups.
 - Restore a DB dump: `docker exec -i <container> pg_restore -U <user> -d <db>
-  --clean < dump.dump` (pg) or `mariadb < all-databases.sql`. Restore host
-  files: `restic restore latest --target / --include <path>` (repository and
-  password from `backup.restic.env_file`).
+  --clean < dump.dump` (pg) or `mariadb < all-databases.sql`. Restore host files
+  in an empty staging directory:
+  `restic restore latest --target /tmp/restore --include <path>` (repository and
+  password from `backup.restic.env_file`). Verify the manifest and run a restore
+  drill (`scripts/backup.py run --verify-only`) before deleting old runs. Do not
+  restore over live databases or delete newer data blindly.
 - Migrating from the old `/opt/dockerbackup` setup: `install.sh` imports
   `/opt/dockerbackup/.env` (repository, AWS keys, retention) into
   `config.yaml backup:` + `/etc/agentcontrol/backup.env` and disables the
@@ -206,12 +256,44 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   `fail2ban-client status agentcontrol`.
 - Prefer scoped API tokens (Settings → API tokens) for Fleet/automation instead of
   the panel password.
-- OpenCode updates: `scripts/update-opencode.sh --check` (no changes) or
-  `--version X` (digest verification, 3-way patch, build/smoke, atomic swap,
-  rollback). The UI exposes the same via Settings → OpenCode.
+- OpenCode updates: `scripts/update-opencode.sh --check` only reports upstream;
+  `--version X --dry-run` is a CI compatibility build; `--version X --stage
+  EMPTY_DIR` builds a candidate without touching the active pair. Activation
+  requires a reviewed matching entry in `scripts/opencode-verified.json`
+  (version, revision, arch, panel version, binary/web/patch SHA-256,
+  `same-schema`, `approved`). The UI exposes only that approved target and
+  shows Running / Latest verified / Upstream / Last checked. Apply waits for no
+  active sessions (`session/active` and PTY checks), snapshots OpenCode data in a
+  quiescent state, switches the single `oc-releases/current` pointer atomically,
+  restarts only the OpenCode service, verifies live version/API/web and rolls
+  back on failure. Active sessions are never killed to force an update.
 - `agentcontrol-maintenance.timer` runs daily at 04:00: retention, `/etc` + SQLite
-  backups (`state_dir/backups`), old build cleanup, disk/cert/version alerts.
+  backups (`state_dir/backups`), verified-build cleanup guarded by the update
+  lock, disk/cert/version alerts. Its version notice only reports upstream; it
+  never applies an unverified OpenCode release.
 - Terminal: admin-only, disabled with `terminal_enabled: false`; every open is
   audited.
-- Rotate `FLEET_ENC_KEY` only with a migration plan: server passwords encrypted with
-  the old key cannot be read after the key changes.
+- Rotate `FLEET_ENC_KEY` only with an operator D1 rotation run and previous-key
+  retention (`REGISTRY=rotate`, `REGISTRY_OPERATION=verify` then `apply`,
+  `KEY_VERSION`, `PREVIOUS_ENC_KEY`); verify reads before removing the old key.
+  Server passwords/session credentials are AES-GCM encrypted at rest and
+  decryption failure is reported as `credential_error`, never as an empty list.
+
+- OpenCode local recovery (when the journal says `manual_recovery_required` or
+  the service cannot start): panel login and the independently served panel
+  remain available; do not loop retries. Inspect
+  `state_dir/opencode-job.json` and `state_dir/opencode-serve.log`, ensure the
+  data snapshot `oc-releases/snapshot-<id>` is compatible with the previous
+  release, then as root:
+
+  ```bash
+  systemctl stop agentcontrol-opencode.service
+  STATE_DIR=/var/lib/agentcontrol ./venv/bin/python scripts/activate-opencode.py
+  systemctl start agentcontrol-opencode.service
+  curl -fsS -u "opencode:$(cat /etc/agentcontrol/opencode-serve-password)" http://127.0.0.1:4096/api/info
+  ```
+
+  `activate-opencode.py` resumes a durable journal/rolls back only to the
+  verified previous pair, and refuses an incompatible schema; a corrupted or
+  schema-changed database requires a protected restore in a separate directory.
+  Never delete newer credentials or restore over data without an explicit plan.

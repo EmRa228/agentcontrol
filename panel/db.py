@@ -116,6 +116,8 @@ class Store:
                 """
             )
             con.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
+            if 'identity' not in {r[1] for r in con.execute('PRAGMA table_info(workers)')}:
+                con.execute('ALTER TABLE workers ADD COLUMN identity TEXT')
             cols = {row[1] for row in con.execute("PRAGMA table_info(metrics)")}
             if "io_busy" not in cols:
                 con.execute("ALTER TABLE metrics ADD COLUMN io_busy REAL")
@@ -129,7 +131,7 @@ class Store:
     def workers(self) -> dict[str, dict[str, Any]]:
         with self._lock, closing(self._connect()) as con:
             rows = con.execute(
-                "SELECT name, pid, worker_id, started_at, log_file, mgmt_port FROM workers"
+                "SELECT name, pid, worker_id, started_at, log_file, mgmt_port,identity FROM workers"
             ).fetchall()
         return {
             row["name"]: {
@@ -138,9 +140,22 @@ class Store:
                 "started_at": row["started_at"],
                 "log_file": row["log_file"],
                 "mgmt_port": row["mgmt_port"],
+                **({"identity":row["identity"]} if row["identity"] else {}),
             }
             for row in rows
         }
+
+    def worker_put(self,name,info):
+        with self._lock, closing(self._connect()) as con:
+            con.execute('INSERT OR REPLACE INTO workers (name,pid,worker_id,started_at,log_file,mgmt_port,updated_at,identity) VALUES (?,?,?,?,?,?,?,?)',
+                        (name,info['pid'],info['worker_id'],info['started_at'],info['log_file'],info['mgmt_port'],time.time(),info['identity']))
+            con.commit()
+
+    def worker_delete(self,name,info):
+        with self._lock, closing(self._connect()) as con:
+            con.execute('DELETE FROM workers WHERE name=? AND pid IS ? AND started_at IS ? AND identity IS ?',
+                        (name,info.get('pid'),info.get('started_at'),info.get('identity')))
+            con.commit()
 
     def replace_workers(self, state: dict[str, dict[str, Any]]) -> None:
         now = time.time()

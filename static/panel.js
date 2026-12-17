@@ -1,3 +1,4 @@
+import {settingsNavigation} from './settings-nav.js';
     // Sessions are stored in an HttpOnly cookie; never keep the password client-side.
     localStorage.removeItem('agentcontrol_auth_' + location.host);
     const list = document.getElementById('list');
@@ -91,12 +92,13 @@
     }
 
 
-    function showApp() {
+    async function showApp() {
       document.getElementById('setup-gate').classList.add('hidden');
       document.getElementById('app').classList.remove('hidden');
       if (!refreshTimer) refreshTimer = setInterval(refreshAll, 2000);
-      loadSettingsPanel();
+      await loadSettingsPanel();
       refreshAll();
+      if (!featureFlags.opencode_enabled) hideOpencodeStatus();
       checkAndApplyUpdate(false);
       const url = new URL(location.href);
       const project = url.searchParams.get('opencode');
@@ -130,6 +132,7 @@
           btn.textContent = data.update_available ? `↑ v${remoteV}` : '⟳';
           btn.classList.toggle('update', !!data.update_available);
         }
+        if(data.error)throw Error("Could not check panel release");
         if (!data.update_available) {
           if (apply) {
             banner.classList.remove('hidden');
@@ -147,7 +150,9 @@
         banner.textContent = remoteV
           ? `Downloading v${remoteV} from GitHub and updating…`
           : 'Checking GitHub for updates…';
-        await apiFetch('/api/update/apply', { method: 'POST' });
+        if (!confirm('Update and restart this panel? Legacy workers may be interrupted.')) return;
+        const response=await apiFetch('/api/update/apply',{method:'POST'});
+        if(!response.ok)throw Error('Update not started');
         const start = Date.now();
         while (Date.now() - start < 180000) {
           await new Promise(r => setTimeout(r, 3000));
@@ -165,9 +170,7 @@
           try {
             const st = await apiFetch('/api/update/status');
             const status = await st.json();
-            const lastLine = (status.log_tail || '').trim().split('\n').pop();
-            if (lastLine) banner.textContent = `Updating… ${lastLine}`;
-            if (!status.in_progress && status.local?.version === remoteV) {
+            if (!status.in_progress && status.runtime_version === remoteV) {
               location.reload();
               return;
             }
@@ -610,7 +613,7 @@
       drawChart('chart-swap', swapHist, { max: 100, percent: true, colors: ['#c678dd'], names: ['Swap'], ts: tsHist });
       drawChart('chart-net', netHist, { max: netPeak, percent: false, colors: ['#9b8cff'], names: ['Net'], ts: tsHist });
 
-      const dockerSummary = s.docker.available
+      const dockerSummary = s.sampling?.docker?.stale ? 'Last sample stale · retrying' : s.docker.available
         ? `${s.docker.running} running / ${s.docker.total} total · v${s.docker.version || '?'}`
         : 'Docker not installed';
 
@@ -649,7 +652,28 @@
     }
     function closeSettingsModal() { document.getElementById('settings-modal').classList.add('hidden'); }
 
-    let featureFlags = { cursor_enabled: true, opencode_enabled: true };
+    let featureFlags = { cursor_enabled: false, opencode_enabled: false };
+    let flagRevision = 0, savingFlag = false, currentFolders = [], refreshing = false;
+    function applyFlags(flags) {
+      if (!flags || typeof flags.cursor_enabled !== 'boolean' || typeof flags.opencode_enabled !== 'boolean') return;
+      const changed = Object.keys(featureFlags).some(k => flags[k] !== featureFlags[k]);
+      for (const k of Object.keys(featureFlags)) {
+        featureFlags[k] = flags[k];
+        document.querySelector(`[data-feature-flag="${k}"]`).checked = flags[k];
+        document.body.classList.toggle(k.split('_')[0] + '-off', !flags[k]);
+      }
+      if (!changed) return;
+      if (!flags.cursor_enabled) {
+        pendingAgentUrl = null;
+        projectFilter = 'all';
+      }
+      lastFoldersJson = '';
+      if (currentFolders.length) renderFolders(currentFolders);
+    }
+    document.addEventListener('change', e => {
+      const key = e.target.dataset.featureFlag;
+      if (Object.hasOwn(featureFlags, key)) setFeatureFlag(key, e.target.checked);
+    });
     let netRouteState = { bridge: false, pool: false };
 
     function openSessionsModal() {
@@ -669,23 +693,36 @@
     function closeOpencodeModal() { document.getElementById('opencode-modal').classList.add('hidden'); }
 
     async function setFeatureFlag(key, value) {
+      if (savingFlag) return;
+      const toggles = document.querySelectorAll('[data-feature-flag]');
+      const count = currentFolders.filter(x => x.running).length;
+      if (!value && document.getElementById('setup-gate').classList.contains('hidden') && !confirm(key === 'cursor_enabled' ? `${count} running workers will continue. Enable Cursor again to manage them.` : 'Active sessions will continue. Hide OpenCode actions?')) {
+        applyFlags(featureFlags); return;
+      }
+      savingFlag = true; flagRevision++;
+      toggles.forEach(t => t.disabled = true);
+      const error = document.getElementById('flags-error');
+      error.textContent = 'Saving…';
       try {
-        const res = await apiFetch('/api/settings/flags', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ [key]: value }),
-        });
-        if (!res.ok) throw new Error('save failed');
-        featureFlags[key] = !!value;
-        toast((key === 'cursor_enabled' ? 'Cursor' : 'OpenCode') + (value ? ' enabled' : ' disabled — related buttons hidden'), 'success');
-        refreshAll();
+        const res = await apiFetch('/api/settings/flags', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({[key]:value}) });
+        const data = await res.json();
+        if (!res.ok || data[key] !== value) throw Error('Save failed');
+        applyFlags(data);
+        error.textContent = 'Saved';
+        if (value) {
+          document.getElementById(key.split('_')[0]+'-modal').open = true;
+          queueMicrotask(loadSettingsPanel);
+        }
+        return true;
       } catch (_) {
-        toast('Could not save the setting', 'error');
-        loadSettingsPanel();
+        applyFlags(featureFlags);
+        error.textContent = 'Could not save. Please retry.';
+        toast(error.textContent, 'error');
+      } finally {
+        flagRevision++; savingFlag = false;
+        toggles.forEach(t => t.disabled = false);
       }
     }
-    function toggleCursorEnabled(el) { return setFeatureFlag('cursor_enabled', !!el.checked); }
-    function toggleOpencodeEnabled(el) { return setFeatureFlag('opencode_enabled', !!el.checked); }
 
     function renderNetRouteSeg() {
       const seg = document.getElementById('net-route-seg');
@@ -855,12 +892,14 @@
     function renderProjectActions(folder) {
       const parts = [];
       const dis = busy ? ' disabled' : '';
-      parts.push(`<button type="button" class="btn btn-primary btn-sm" data-action="opencode"${dis}>OpenCode</button>`);
+      if (featureFlags.opencode_enabled) parts.push(`<button type="button" class="btn btn-primary btn-sm" data-action="opencode"${dis}>OpenCode</button>`);
       if (folder.running && folder.agent_url && featureFlags.cursor_enabled) {
         const encUrl = encodeURIComponent(folder.agent_url);
         parts.push(`<button type="button" class="btn btn-primary btn-sm" data-action="openCursorUrl" data-url="${esc(folder.agent_url)}">Cursor</button>`);
       }
       parts.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="details">Details</button>`);
+      if (!featureFlags.cursor_enabled && !featureFlags.opencode_enabled) parts.push('<button class="btn btn-ghost" data-action="openSettingsModal">Enable integrations</button>');
+      if (!featureFlags.cursor_enabled) return `<span class="btn-group">${parts.join('')}</span>`;
       parts.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="logs">Logs</button>`);
       parts.push(`<button type="button" class="btn btn-primary btn-sm" data-action="start"${dis}>Start</button>`);
       parts.push(`<button type="button" class="btn btn-danger btn-sm" data-action="stop"${dis}>Stop</button>`);
@@ -902,6 +941,7 @@
     }
 
     async function openOpencodeProject(name, sameTab = false) {
+      if (!featureFlags.opencode_enabled) return;
       if (busy || opencodeOpening) return;
       opencodeOpening = true;
       const projectUrl = '/api/opencode/open/' + encodeURIComponent(name);
@@ -985,6 +1025,7 @@
     }
 
     function renderFolders(folders) {
+      currentFolders = folders || [];
       const all = Array.isArray(folders) ? folders : [];
       const visible = filteredFolders(all);
       if (!all.length) {
@@ -1002,12 +1043,12 @@
       const rows = visible.map(f => {
         const running = f.running ? ' running' : '';
         const badge = `<span class="badge ${f.running ? 'run' : ''}">${f.running ? 'on' : 'off'}</span>`;
-        const statusHint = f.running && f.ready ? ' · connected' : (f.running ? ' · starting…' : '');
-        const gitBadge = f.git_has_remote ? '' : '<span class="badge warn" title="No git remote — Cursor may show this machine as disabled">no git remote</span>';
+        const statusHint = !featureFlags.cursor_enabled ? '':f.running && f.ready ? ' · connected' : (f.running ? ' · starting…' : '');
+        const gitBadge = !featureFlags.cursor_enabled || f.git_has_remote ? '' : '<span class="badge warn" title="No git remote — Cursor may show this machine as disabled">no git remote</span>';
         return `<tr class="project-row${running}" data-name="${esc(f.name)}" data-path="${esc(f.path)}">
           <td><strong>${esc(f.name)}</strong> ${gitBadge}<div class="project-path">${esc(f.path)}</div></td>
           <td>${esc(f.touched_relative || f.mtime_relative || '—')}</td>
-          <td>${badge}<span class="sub">${statusHint}</span></td>
+          <td>${featureFlags.cursor_enabled?badge:"—"}<span class="sub">${statusHint}</span></td>
           <td>${renderProjectActions(f)}</td>
         </tr>`;
       }).join('');
@@ -1131,21 +1172,19 @@
       return `<span class="xray-pill ${cls}">${dot} ${esc(label)}</span>`;
     }
 
+    let settingsRead=0;
     async function loadSettingsPanel() {
+      const request=++settingsRead;
       try {
-        const [settingsRes, modelsRes] = await Promise.all([
-          apiFetch('/api/settings'),
-          apiFetch('/api/models'),
-        ]);
+        const revision = flagRevision;
+        const settingsRes = await apiFetch('/api/settings');
         const settings = await settingsRes.json();
-        featureFlags.cursor_enabled = settings.cursor_enabled !== false;
-        featureFlags.opencode_enabled = settings.opencode_enabled !== false;
-        const cursorToggle = document.getElementById('cursor-enabled-toggle');
-        if (cursorToggle) cursorToggle.checked = featureFlags.cursor_enabled;
-        const ocToggle = document.getElementById('opencode-enabled-toggle');
-        if (ocToggle) ocToggle.checked = featureFlags.opencode_enabled;
+        if (request!==settingsRead || !settingsRes.ok || revision !== flagRevision || savingFlag) return;
+        applyFlags(settings);
+        const modelsRes = featureFlags.cursor_enabled ? await apiFetch('/api/models') : new Response('{}');
         const select = document.getElementById('settings-model');
         const models = (await modelsRes.json()).models || [];
+        if (request!==settingsRead || revision!==flagRevision || savingFlag) return;
         const current = select.value;
         select.innerHTML = '<option value="">— Cursor default —</option>' + models.map(m =>
           `<option value="${esc(m.id)}">${esc(m.label)} (${esc(m.id)})</option>`
@@ -1211,8 +1250,9 @@
           document.getElementById('oc-remote-url').value = ocSecrets.remote_public_url;
         }
         await refreshSessionsStatus();
-        await refreshAgentStatus();
-        await checkOpencodeUpdate();
+        if (featureFlags.cursor_enabled) await refreshAgentStatus();
+        if (!featureFlags.opencode_enabled) return;
+        if (!document.getElementById('settings-modal').classList.contains('hidden')) await checkOpencodeUpdate();
         await loadOpencodeNetwork();
       } catch (e) {}
     }
@@ -1313,7 +1353,7 @@
         opencode_go_key: document.getElementById('oc-go-key').value.trim(),
         default_model: document.getElementById('oc-default-model').value.trim(),
         remote_public_url: document.getElementById('oc-remote-url').value.trim(),
-        restart_serve: true,
+        restart_serve: false,
       };
       try {
         const res = await apiFetch('/api/settings/opencode', {
@@ -1322,9 +1362,10 @@
           body: JSON.stringify(body),
         });
         const data = await res.json();
-        msgEl.textContent = res.ok ? 'Saved — restarting shared serve if needed' : (data.error || 'Failed');
+        msgEl.textContent = res.ok ? 'Saved — restart OpenCode when idle to load provider changes' : (data.error || 'Failed');
         msgEl.style.color = res.ok ? 'var(--green)' : 'var(--red)';
         if (res.ok) {
+          document.dispatchEvent(new Event('settings-saved'));
           document.getElementById('oc-anthropic-key').value = '';
           document.getElementById('oc-openai-key').value = '';
           document.getElementById('oc-go-key').value = '';
@@ -1534,6 +1575,8 @@
         const row = btn.closest('.project-row');
         const name = row?.dataset.name;
         if (!name || busy) return;
+        if(btn.dataset.action==='openCursorUrl'&&featureFlags.cursor_enabled)openCursorUrl(btn.dataset.url);
+        if(btn.dataset.action==='openSettingsModal')document.querySelector('.header-menu [data-action="openSettingsModal"]').click();
         if (btn.dataset.action === 'start') startAgent(name);
         if (btn.dataset.action === 'stop') stopAgent(name);
         if (btn.dataset.action === 'restart') restartAgent(name);
@@ -1585,8 +1628,12 @@
       toggleDockerGroup(head.dataset.dockerToggle);
     });
 
+    let lastPoolRefresh=0;
     async function refreshAll() {
       if (document.getElementById('app').classList.contains('hidden')) return;
+      if (refreshing || document.hidden || document.querySelector('.modal-overlay:not(.hidden)')) return;
+      refreshing = true;
+      const revision = flagRevision;
       const skipFolders = busy || modalOpen;
       try {
         const reqs = [apiFetch('/api/system'), apiFetch('/api/system/history?range=' + encodeURIComponent(chartRange))];
@@ -1595,12 +1642,13 @@
         const sys = await results[0].json();
         const hist = await results[1].json();
         history = hist.points || [];
+        if (!savingFlag && revision === flagRevision) applyFlags(sys.features);
         renderSystem(sys);
         updatePageTitle(sys);
         if (!skipFolders && results[2]) {
           renderFolders((await results[2].json()).folders);
         }
-        refreshPoolStatus();
+        if (featureFlags.cursor_enabled && Date.now()-lastPoolRefresh>=10000){lastPoolRefresh=Date.now();refreshPoolStatus();}
         setConnection(true);
         msg.textContent = '';
       } catch (e) {
@@ -1614,8 +1662,9 @@
           msg.textContent = 'Refresh failed: ' + (e.message || 'unknown');
           msg.className = 'error';
         }
-      }
+      } finally { refreshing = false; }
     }
+    document.addEventListener('visibilitychange', refreshAll);
 
     async function saveApiKey() {
       const key = document.getElementById('settings-api-key').value.trim();
@@ -1642,6 +1691,7 @@
       const start = Date.now();
       const msgEl = document.getElementById('start-modal-msg');
       while (Date.now() - start < timeoutMs) {
+        if (!featureFlags.cursor_enabled) throw Error('Cursor disabled');
         const res = await apiFetch('/api/ready/' + encodeURIComponent(name));
         const data = await res.json();
         if (!data.running) throw new Error('stopped');
@@ -1682,12 +1732,13 @@
         const ready = await waitReady(name);
         setStartStep('connect', 'done');
         setStartStep('redirect', 'active');
+        if(!featureFlags.cursor_enabled||!modalOpen)return;
         pendingAgentUrl = ready.agent_url || data.agent_url;
         msgEl.textContent = 'Worker connected — opening Cursor…';
         setStartStep('redirect', 'done');
         document.getElementById('start-modal-close').classList.remove('hidden');
         if (pendingAgentUrl) {
-          setTimeout(() => { window.location.href = pendingAgentUrl; }, 600);
+          const url=pendingAgentUrl;setTimeout(()=>{if(featureFlags.cursor_enabled&&pendingAgentUrl===url)window.location.href=url;},600);
         }
       } catch (e) {
         if (e.message === 'stopped') {
@@ -1756,12 +1807,13 @@
         const ready = await waitReady(name);
         setStartStep('connect', 'done');
         setStartStep('redirect', 'active');
+        if(!featureFlags.cursor_enabled||!modalOpen)return;
         pendingAgentUrl = ready.agent_url || data.agent_url;
         msgEl.textContent = 'Worker connected — opening Cursor…';
         setStartStep('redirect', 'done');
         document.getElementById('start-modal-close').classList.remove('hidden');
         if (pendingAgentUrl) {
-          setTimeout(() => { window.location.href = pendingAgentUrl; }, 600);
+          const url=pendingAgentUrl;setTimeout(()=>{if(featureFlags.cursor_enabled&&pendingAgentUrl===url)window.location.href=url;},600);
         }
       } catch (e) {
         setStartStep('connect', 'error');
@@ -1902,7 +1954,7 @@
             </div>
           </div>
           <div class="settings-row">
-            <a class="btn btn-primary btn-sm" href="${esc(d.agent_url)}" target="_blank" rel="noopener">Open in Cursor</a>
+            <a class="cursor-link btn btn-primary btn-sm" href="${esc(d.agent_url)}" target="_blank" rel="noopener">Open in Cursor</a>
             <button class="btn btn-primary btn-sm" type="button" data-action="detailsOpencode">OpenCode</button>
             <button class="btn btn-ghost btn-sm" type="button" data-action="detailsLogs">Logs</button>
             <button class="btn btn-danger btn-sm" type="button" data-action="detailsHide">Hide</button>
@@ -1968,6 +2020,7 @@
     };
 
     async function openNotificationsModal() {
+      document.getElementById('notifications-modal').classList.remove('hidden');
       const res = await apiFetch('/api/notifications');
       const cfg = (await res.json()).config || {};
       document.getElementById('notify-enabled').checked = cfg.enabled !== false;
@@ -1999,7 +2052,6 @@
       chState('nc-email-state', Boolean(ch.email?.enabled), ch.email?.enabled ? 'enabled' : 'off');
       chState('nc-ntfy-state', Boolean(ch.ntfy?.enabled), ch.ntfy?.enabled ? 'enabled' : 'off');
       document.getElementById('notify-msg').textContent = '';
-      document.getElementById('notifications-modal').classList.remove('hidden');
       renderNotifyHistory();
     }
 
@@ -2054,7 +2106,7 @@
     }
 
     function backupStatusPill(status) {
-      const map = { ok: ['ok', 'OK'], ok_with_errors: ['warn', 'with errors'], failed: ['err', 'failed'], running: ['ok', 'running…'] };
+      const map = { ok: ['ok', 'OK'], partial:['warn','Incomplete'], ok_with_errors: ['warn', 'with errors'], failed: ['err', 'failed'], running: ['ok', 'running…'] };
       const [cls, label] = map[status] || ['muted', status || 'never'];
       return `<span class="pill pill-${cls}">${esc(label)}</span>`;
     }
@@ -2075,7 +2127,10 @@
         const lastRun = s.last_run_ts ? `${relTime(s.last_run_ts)} · ${(s.duration_s || 0).toFixed(0)}s` : 'never';
         statusEl.innerHTML = `
           <div class="settings-note" style="margin-bottom:6px">
-            Last run: ${lastRun} ${backupStatusPill(s.status)}
+            Daily attempt: ${lastRun} ${backupStatusPill(s.status)}
+            <div>Last successful daily backup: ${s.daily?.last_success?relTime(s.daily.last_success):'unconfirmed'}</div>
+            <div>Verification ${backupStatusPill(s.verify?.status)} · Maintenance ${backupStatusPill(s.maintain?.status)}</div>
+            ${s.running?`<div>Running: ${esc(s.running.kind)}</div>`:''}
             ${s.message ? `<div class="muted">${esc(String(s.message).slice(0, 300))}</div>` : ''}
             <div class="muted">Next scheduled run: ${esc(nextRun)} · next maintenance: ${timer.next_maintain ? new Date(timer.next_maintain * 1000).toLocaleString() : '—'}</div>
           </div>
@@ -2106,7 +2161,7 @@
         document.getElementById('bk-keep-last').value = restic.keep_last ?? 1;
 
         clearTimeout(backupTimer);
-        if (s.status === 'running') backupTimer = setTimeout(loadBackupPanel, 4000);
+        if (s.running || s.status === 'running') backupTimer = setTimeout(loadBackupPanel, 4000);
       } catch (e) {
         statusEl.textContent = 'Could not load backup status';
       }
@@ -2175,6 +2230,7 @@
       msgEl.textContent = res.ok ? 'Saved — timers updated.' : (data.error || 'Save failed');
       msgEl.style.color = res.ok ? 'var(--green)' : 'var(--red)';
       if (res.ok) {
+        document.dispatchEvent(new Event('settings-saved'));
         toast('Backup settings saved', 'success');
         const pw = document.getElementById('bk-password');
         if (pw) pw.value = '';
@@ -2480,41 +2536,46 @@
       if (res.ok) setTimeout(refreshAgentStatus, 6000);
     }
 
+    let ocCheckTimer,ocCheckSequence=0;
     async function checkOpencodeUpdate() {
+      clearTimeout(ocCheckTimer);
+      if(!featureFlags.opencode_enabled)return;
+      const seq=++ocCheckSequence;
       const el = document.getElementById('opencode-version-status');
       el.textContent = 'Checking…';
       try {
         const res = await apiFetch('/api/opencode/versions?refresh=1');
         const data = await res.json();
-        el.textContent = `installed ${data.installed || '—'} · web ${data.web || '—'} · latest ${data.latest || '?'}`;
-        if (data.update_available) {
-          // Non-blocking: current build keeps working; offer the upgrade once.
-          el.className = 'api-key-hint';
-          const note = data.patch_available ? '' : ' (no patch yet — update may rebuild)';
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'btn btn-sm';
-          btn.dataset.action = 'updateOpencodeVersion';
-          btn.dataset.arg = data.latest || '';
-          btn.textContent = `Upgrade to ${data.latest || 'latest'} (optional)`;
-          el.append(' · ', btn, note);
-        } else {
-          el.className = 'api-key-hint ok';
+        if(seq!==ocCheckSequence)return;
+        if (!res.ok) throw Error('Version check failed');
+        document.getElementById('oc-build-details').textContent=`Binary ${data.installed||'missing'} · Web ${data.web||'missing'} · Panel pin ${data.pinned||'unknown'}`;
+        const stage=data.job?.stage;
+        const active=['queued','running','applying','switching','verifying','rolling_back'].includes(stage);
+        const ready=['prepared','waiting_for_idle'].includes(stage)&&data.job.version===data.verified;
+        el.className='api-key-hint';
+        el.textContent=`Running ${data.running||'unknown'} · Latest verified ${data.verified||'none'} · Upstream ${data.latest||'unknown'} · Last checked ${data.checked_at?new Date(data.checked_at*1000).toLocaleString():'never'}`;
+        if (data.installed!==data.web || data.running!==data.installed) el.append(' · Check runtime, binary and web versions.');
+        if (data.update_available&&!data.verified) el.append(' · Not verified for this panel yet. Your current version stays active.');
+        if (data.reason_code==='preflight_required')el.append(' · Requires isolated service and matching versions.');
+        if(stage)el.append(` · ${stage.replaceAll('_',' ')} ${data.job.error_code||''}`);
+        if(active) {ocCheckTimer=setTimeout(checkOpencodeUpdate,3000);return;}
+        if(data.eligible && stage!=='manual_recovery_required'){
+          const btn=document.createElement('button');btn.className='btn btn-primary';
+          btn.textContent=(ready?'Apply ':'Prepare ')+data.verified;
+          btn.addEventListener('click',()=>updateOpencodeVersion(data.verified,ready?data.job.id:null));el.append(' ',btn);
         }
-      } catch (e) { el.textContent = 'Check failed: ' + e.message; }
+      } catch {el.textContent='Check failed. Current installation unchanged.';}
     }
 
-    async function updateOpencodeVersion(version) {
-      const target = version || 'latest';
-      if (!confirm(`Upgrade OpenCode to ${target}? The current version keeps working; this rebuilds on the server and may take several minutes.`)) return;
-      const res = await apiFetch('/api/opencode/update', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }),
-      });
-      const data = await res.json().catch(() => ({}));
-      toast(res.ok ? 'OpenCode update started (see opencode-update.log)' : (data.error || 'Update failed'), res.ok ? 'success' : 'error');
+    async function updateOpencodeVersion(version,id) {
+      if (!version || (id&&!confirm('Restart OpenCode when idle? Connections may briefly drop.'))) return;
+      const res=await apiFetch('/api/opencode/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version,id,apply:!!id})});
+      if(!res.ok)toast((await res.json()).error||'Update refused','error');
+      await checkOpencodeUpdate();
     }
 
     async function restartOpencode() {
+      if(!confirm('Restart OpenCode? This disconnects active sessions.'))return;
       const res = await apiFetch('/api/opencode/restart', { method: 'POST' });
       toast(res.ok ? 'OpenCode serve restarted' : 'Restart failed', res.ok ? 'success' : 'error');
     }
@@ -2572,8 +2633,7 @@
       closeSessionsModal,
       openCursorModal,
       closeCursorModal,
-      toggleCursorEnabled,
-      toggleOpencodeEnabled,
+      onlyOpencode: async () => { if (await setFeatureFlag('cursor_enabled', false)) showApp(); },
       openSettingsModal,
       openTerminal,
       openTokensModal,
@@ -2635,4 +2695,4 @@
     bindProjectFilters();
     bindProjectList();
     bindModalBackdrops();
-    boot();
+    boot().then(()=>settingsNavigation(ACTIONS));

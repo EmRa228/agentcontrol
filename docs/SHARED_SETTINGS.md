@@ -147,13 +147,13 @@ All Fleet endpoints are listed in `docs/API.md`. Key settings endpoints:
 
 | Endpoint | Behavior |
 |---|---|
-| `GET /api/fleet/settings` | list saved entries with public `summary` (no secrets) |
-| `POST /api/fleet/settings` | save/replace a manual entry |
-| `DELETE /api/fleet/settings/:key` | delete an entry |
+| `GET /api/fleet/settings` | **deprecated legacy:** list saved entries with public `summary` (no secrets) |
+| `POST /api/fleet/settings` | **deprecated legacy:** save/replace a manual entry |
+| `DELETE /api/fleet/settings/:key` | **deprecated legacy:** delete an entry; existing data is never auto-deleted |
 | `GET /api/fleet/settings/preview?server=:id` | fetch source `/api/settings/sync`, return `{summary, warning}` only (never secret values) |
 | `POST /api/fleet/settings/transfer` | `{server, servers, items, restart_serve}` — fetch source, filter, push directly to the explicit target IDs; no KV entry write |
-| `POST /api/fleet/settings/pull` | `{server, key?, name?, items?}` — fetch source, filter, save encrypted entry in KV |
-| `POST /api/fleet/settings/push` | `{key, servers, items?, restart_serve}` — reveal saved entry, filter, push to explicit target IDs |
+| `POST /api/fleet/settings/pull` | **deprecated legacy:** fetch source, filter, save encrypted entry in KV |
+| `POST /api/fleet/settings/push` | **deprecated legacy:** reveal saved entry, filter, push to explicit target IDs |
 
 Rules enforced by the Fleet backend:
 
@@ -165,16 +165,22 @@ Rules enforced by the Fleet backend:
 - The source server is excluded from target checkboxes in the UI (self-copy is
   pointless), but the API itself only requires valid server IDs.
 
-UI (`Shared settings` modal in `fleet/public/index.html`):
+UI (`Copy OpenCode settings` in `fleet/public/index.html`):
 
-1. **Copy from a server to target servers** — pick source; items load from the
-   preview endpoint as checkboxes (panel OpenCode secrets, `opencode.json`, model
-   store, and each credential individually, e.g. OpenRouter key / OAuth
-   accounts); pick target servers; copy directly. The same selected items can be
-   saved as a shared entry with a key/name.
-2. **Saved shared entries** — list/delete entries; pick an entry, choose which of
-   its items to push from its stored summary, pick target servers, and push.
-3. **Add / replace manually** — paste a JSON payload (same version-2 schema).
+1. **From / What / To / Review / Result** on one form: choose a source, tick
+   components and individual accounts, review and copy directly to explicit
+   targets. A source change aborts the stale preview and clears item selection;
+   no target or secret is preselected. Each item shows whether apply merges or
+   replaces. Restart is off by default and explained.
+2. Failed target rows can be retried alone after re-reading the source; successful
+   targets are not written again. Paused/offline/no-permission/no-OpenCode targets
+   and unavailable sources are disabled with a reason.
+3. Large selections (4–40 targets) use an encrypted D1 copy job with per-batch
+   source re-verification and no secret data in D1/queue. Interrupted writes are
+   `unknown`, never blindly retried.
+4. **Legacy APIs only:** saved-entry GET/POST/PULL/PUSH/DELETE remain for
+   compatibility and are marked deprecated; existing KV entries are not deleted
+   automatically. The normal UI no longer creates or lists saved entries.
 
 `restart_serve` restarts only the target's shared `opencode serve` process after
 apply. Credential create/activate already emits OpenCode events, so restart is

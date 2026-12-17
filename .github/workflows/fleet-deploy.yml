@@ -65,7 +65,12 @@ jobs:
 
       - name: Install dependencies
         working-directory: fleet
-        run: npm ci
+        run: |
+          npm ci
+          npm run build
+          git diff --exit-code -- public/index.html
+          npm test
+          npx tsc --noEmit
 
       - name: Resolve KV namespace ID
         id: kv
@@ -145,7 +150,8 @@ jobs:
             echo "Set the same password you chose in Fleet setup as a GitHub secret."
             exit 0
           fi
+          body="$(jq -nc --arg target "${GITHUB_SHA}" --arg request_id "$(openssl rand -hex 16)" '{target:$target,request_id:$request_id}')"
           curl -sfS -X POST "${FLEET_URL%/}/api/fleet/update-all" \
             -H "X-Fleet-Password: ${FLEET_PASSWORD}" \
-            -H "Content-Type: application/json"
+            -H "Content-Type: application/json" --data "${body}"
           echo "Panel update triggered on all Fleet servers."

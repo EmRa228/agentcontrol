@@ -8,7 +8,8 @@ state_dir="${STATE_DIR:-/var/lib/agentcontrol}"
 bin_dir="$state_dir/opencode-bin"
 mkdir -p "$bin_dir"
 exec 9>"$state_dir/opencode-install.lock"
-flock 9
+flock -n 9
+[[ ! -e "$state_dir/oc-releases/current" ]] || exit 0
 
 managed="$bin_dir/opencode"
 opencode="${OPENCODE_BIN:-}"
@@ -34,8 +35,8 @@ if [[ -s "$repo/opencode-web/index.html" && -f "$repo/opencode-web/OPENCODE_VERS
     web_version="$(cat "$repo/opencode-web/OPENCODE_VERSION")"
 fi
 
-if [[ "$current_version" == "$opencode_version" && "$web_version" == "$opencode_version" ]]; then
-    echo "OpenCode $opencode_version is already installed."
+if [[ -n "$web_version" && ( "$web_version" == "$current_version" || "$web_version" == "$managed_version" ) ]]; then
+    echo "OpenCode $opencode_version pair already installed; use verified updates."
     exit 0
 fi
 

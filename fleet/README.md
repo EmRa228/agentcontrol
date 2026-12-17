@@ -109,11 +109,17 @@ per-item and per-target selection:
   global `opencode.json`, model favorites/store (`model_store`), and OpenCode
   credentials (`opencode_credentials`: OpenRouter API key, OAuth accounts such as
   OpenAI/OpenCode — each credential can be checked individually).
-- **Source → targets:** pick a source server, load items from
+- **Source → targets:** use **Copy OpenCode settings** (also available from each
+  server's details as **Copy from this server**), pick a source, load items from
   `GET /api/fleet/settings/preview?server=…` (metadata only — no secrets are shown
   in the browser), tick what to transfer and which target servers, then copy
-  directly (`POST /api/fleet/settings/transfer`). You can also save the selected
-  items as an encrypted shared entry in KV and push selected items from it later.
+  directly (`POST /api/fleet/settings/transfer`). Saved-entry UI is removed; legacy
+  entry APIs remain deprecated for compatibility and old KV entries are not
+  deleted automatically. Large selections use encrypted D1 jobs when enabled.
+- **Large operations / updates:** durable D1 jobs and canary rollouts live in
+  `fleet/migrations/`; see [CLOUDFLARE.md](CLOUDFLARE.md) and the operator
+  migration steps. Without D1, copy is limited to three destinations per request
+  and rollout jobs return a clear error rather than using HTTP timeouts.
 - **Safety:** only OpenCode files/credentials on targets are changed. Panel
   passwords, TOTP, sessions, API tokens, Cursor settings and panel config are never
   copied. Credential apply is merge-safe: identical entries are reused, key
@@ -130,10 +136,12 @@ The fleet UI keeps data fresh with **low KV usage** (important on Cloudflare fre
 
 1. On first load: `GET /api/fleet/cache` (read-only)
 2. Every **60 seconds** while the tab is **visible**: refresh **one** server (`GET /api/fleet/server/:id`, no KV write)
-3. When the tab is in the background: polling **stops** (live indicator shows `○ paused`)
+3. Visible tabs coordinate via a browser sample lock and a 55–60 s timestamp so one sample runs per minute; **hidden tabs do not poll** (live indicator shows `○ paused`)
 4. **Refresh** button: full snapshot of all servers (`GET /api/fleet/snapshot`, one KV write)
 
-**Do not** open many Fleet tabs at once — each tab polls independently.
+**Do not** rely on many uncoordinated clients for high-frequency polling; each
+browser enforces its own visibility/throttle lock. Job status polling for active
+rollouts is separate from the minute sampling loop.
 
 For limits, architecture, and contributor rules, see **[CLOUDFLARE.md](CLOUDFLARE.md)**.
 
@@ -141,10 +149,17 @@ Version is shown in the header (`fleet/version.json`, also at `/version.json` an
 
 ## Local development
 
+UI source is `fleet/ui/*.js` + `fleet/ui/index.html`; `npm run build` generates
+the single-file `fleet/public/index.html` used by Workers/KV. CI checks that the
+committed file matches the build and runs `npm test` (Worker, D1-shaped SQLite,
+notifications, direct copy/rollout behavior). Run `npm run build` before deploy.
+
 ```bash
 # Optional: set a dev password (or use the setup screen on first local visit)
 npx wrangler secret put FLEET_PASSWORD
 
+npm run build
+npm test
 npm run dev
 ```
 
@@ -157,8 +172,14 @@ Docs: [https://developers.cloudflare.com/workers/wrangler/commands/#dev](https:/
 ```bash
 cd fleet
 npm install   # if package.json changed
+npm run build
+npm test
 npm run deploy
 ```
+
+Pushing `fleet/**` to `main` triggers CI deployment; feature branches run CI but
+do not deploy. Apply D1 migrations only as a separate operator step with a freeze
+window and verified backup/rollback (see `CLOUDFLARE.md`).
 
 ## Security notes
 
@@ -220,7 +241,7 @@ KV namespace ID is resolved automatically from Cloudflare and committed to `wran
 
 ### Step 4 — Optional: automatic panel rollout
 
-Only needed if you want CI to call your Fleet hub and run `panel-update.sh` on **every registered server** when panel code changes (`app.py`, `templates/`, etc.).
+Only needed if you want CI to create a durable Fleet canary rollout job for **every unpaused registered server** when panel code changes (`app.py`, `templates/`, etc.). D1 storage and the new panel rollout protocol are required; CI sends the pushed commit SHA plus a request ID, and the job's canary must verify before other targets are requested.
 
 | Setting | Where | When set | When not set |
 |---------|-------|----------|--------------|
@@ -229,7 +250,7 @@ Only needed if you want CI to call your Fleet hub and run `panel-update.sh` on *
 
 Use the **same password** you chose in the Fleet setup UI. This is independent of Cloudflare `wrangler secret put FLEET_PASSWORD` (KV password from setup is what matters for login).
 
-For a manual rollout, push the panel release to `main`, open Fleet and choose **Update all panels**. Confirm to send an update request to every unpaused server. Fleet reports each response. An accepted request starts an asynchronous update on that host. Check the panel's `/health` for the installed version and `/var/lib/agentcontrol/update.log` for details. Panel restarts can stop active Cursor workers.
+For a manual rollout, push the verified panel release to `main`, open Fleet and choose **Update all panels**, and select the canary server. Fleet creates a durable job, sends the immutable commit target, and shows requested vs verified per target. Check the panel's `/health` (running process version/SHA) and `/var/lib/agentcontrol/update.log`. A job stops after any canary failure/rollback/unknown and marks remaining targets skipped; retries only target failed/rolled-back servers on the same commit. Restart panel access does not occur while legacy workers/OpenCode still share the panel cgroup—enable isolated units and drain first.
 
 ### Step 5 — Verify
 

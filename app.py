@@ -67,6 +67,9 @@ import opencode_panel
 import panel_sessions
 import panel_totp
 from panel import audit as audit_log
+from panel import releases, updates
+from panel.system_info import samples
+from panel import workers as processes
 from panel import health as health_mod
 from panel import backup_config as backup_mod
 from panel import metrics as metrics_mod
@@ -204,7 +207,13 @@ def read_update_log_tail(limit: int = 2000) -> str:
         return ""
 
 
-def start_panel_update() -> tuple[dict, int]:
+def start_panel_update(target="", request_id="") -> tuple[dict, int]:
+    if target and (running_inside_docker() or not shutil.which('systemd-run') or not processes.enabled()):
+        return {'error':'Isolated systemd services required for rollout'},409
+    if releases.status(STATE_DIR).get('stage') in releases.SWITCHING|{'queued','running','applying'}:
+        return {'error':'OpenCode operation in progress'},409
+    if not processes.enabled() and (reconcile_state() or opencode_panel.load_serve_state(STATE_DIR).get('pid')):
+        return {'error':'Drain legacy workers and OpenCode before restarting the panel'},409
     if update_in_progress():
         return {"status": "already_running", "in_progress": True}, 409
 
@@ -240,6 +249,9 @@ def start_panel_update() -> tuple[dict, int]:
             cmd = [
                 "systemd-run",
                 "--unit=agentcontrol-update",
+                f"--setenv=AC_TARGET={target}",
+                f"--setenv=AC_JOB_ID={request_id}",
+                "--setenv=AC_ISOLATED=1",
                 "--collect",
                 "--no-block",
                 "--property=Type=oneshot",
@@ -262,7 +274,7 @@ def start_panel_update() -> tuple[dict, int]:
             cwd=str(INSTALL_DIR),
         )
     except OSError as exc:
-        if cmd and cmd[0] == "systemd-run":
+        if not target and cmd and cmd[0] == "systemd-run":
             try:
                 subprocess.Popen(
                     ["bash", script_path],
@@ -359,17 +371,34 @@ def load_config() -> dict:
     return cfg
 
 
+def integration_flags():
+    return {key: str(CFG.get(key, True)).lower() not in ('false', '0', 'off', 'no')
+            for key in ('cursor_enabled', 'opencode_enabled')}
+
+
 def save_config_patch(updates: dict) -> None:
+    import fcntl
+    import tempfile
+    import stat
     path = CONFIG_FILE or CONFIG_SEARCH[0]
-    current: dict = {}
-    if path.is_file():
-        with open(path, encoding="utf-8") as f:
-            current = yaml.safe_load(f) or {}
-    current.update(updates)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(current, f, default_flow_style=False, sort_keys=False)
-    CFG.update(updates)
+    with path.with_suffix('.yaml.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = yaml.safe_load(path.read_text()) or {} if path.exists() else {}
+        current.update(updates)
+        with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as temp:
+            try:
+                if path.exists():
+                    old = path.stat()
+                    os.fchown(temp.fileno(), old.st_uid, old.st_gid)
+                    os.fchmod(temp.fileno(), stat.S_IMODE(old.st_mode))
+                yaml.safe_dump(current, temp, sort_keys=False)
+                temp.flush()
+                os.fsync(temp.fileno())
+                os.replace(temp.name, path)
+            finally:
+                Path(temp.name).unlink(missing_ok=True)
+        CFG.update(updates)
 
 
 CFG = load_config()
@@ -377,6 +406,7 @@ SETTINGS = build_settings(CFG)
 CONFIG_PROBLEMS = validate_settings(SETTINGS)
 load_bridge_settings()  # /etc/agentcontrol/.env → os.environ
 STATE_DIR = Path(CFG["state_dir"])
+opencode_panel.RELEASE_ROOT=STATE_DIR/"oc-releases"
 STORE = Store(STATE_DIR / "panel.db")
 STORE.initialize()
 SESSIONS = panel_sessions.SessionStore(STATE_DIR / "sessions.db")
@@ -717,6 +747,15 @@ def require_panel_auth():
                 "required": needed,
             }
         ), 403
+    path = request.path.replace('/api/v1/', '/api/', 1)
+    features = integration_flags()
+    if path.startswith(('/api/opencode/','/api/settings/sync','/api/settings/opencode')) and releases.status(STATE_DIR).get('stage') in releases.SWITCHING and path!='/api/opencode/versions':
+        return jsonify(error='OpenCode maintenance',code='maintenance'),503
+    if request.method == 'POST' and (
+        (not features['cursor_enabled'] and path.startswith(('/api/start/', '/api/restart/', '/api/agent/update')))
+        or (not features['opencode_enabled'] and path.startswith(('/api/opencode/open/', '/api/opencode/ensure', '/api/opencode/install','/api/opencode/update')))
+    ):
+        return jsonify(error='Integration disabled in Settings', code='integration_disabled'), 409
     return None
 
 
@@ -1395,35 +1434,17 @@ def docker_stats() -> dict:
         }
 
 
-def record_metrics(snapshot: dict) -> None:
-    docker = snapshot.get("docker") or {}
-    network = snapshot.get("network") or {}
-    swap_pct = snapshot["memory"].get("swap_percent")
-    METRICS_HISTORY.append(
-        {
-            "t": time.time(),
-            "cpu": snapshot["cpu"]["percent"],
-            "load_pct": snapshot["cpu"]["load_percent"],
-            "ram": snapshot["memory"]["percent"],
-            "disk": snapshot["disk_root"]["percent"],
-            "swap": swap_pct if swap_pct is not None else 0,
-            "net": network.get("total_rate") or 0,
-            "docker_running": docker.get("running") or 0,
-        }
-    )
-
-
 def collect_system_info() -> dict:
-    mem = memory_stats()
-    root_disk = disk_stats("/")
+    mem = samples.get('ram',3,memory_stats) or memory_stats()
+    root_disk = samples.get('disk',30,lambda:disk_stats('/')) or disk_stats('/')
     scan_root = CFG["scan_root"]
-    scan_disk = disk_stats(scan_root) if scan_root != "/" else None
+    scan_disk = samples.get('scan_disk',30,lambda:disk_stats(scan_root)) if scan_root != '/' else None
     state = reconcile_state()
-    folders = list_folders()
+    project_count=samples.get("project_count",2,_project_total)
     running_workers = [name for name, info in state.items() if info.get("pid") and is_running(info["pid"])]
     loads = load_average()
-    cpu_percent, cpu_cores = cpu_usage_percent()
-    net = network_stats()
+    cpu_percent, cpu_cores = samples.get('cpu',3,cpu_usage_percent,default=(None,os.cpu_count()))
+    net = samples.get('network',3,network_stats,default={})
 
     result = {
         "hostname": socket.gethostname(),
@@ -1469,26 +1490,26 @@ def collect_system_info() -> dict:
         "agent": {
             "installed": bool(find_agent_bin()),
             "path": find_agent_bin(),
-            "version": agent_version(),
+            'version': samples.get('agent_version',300,agent_version) if integration_flags()['cursor_enabled'] else None,
             "api_key_set": bool(read_api_key()),
         },
         "panel": {
             "port": CFG["port"],
             "scan_root": CFG["scan_root"],
             "idle_hours": round(CFG["idle_release_seconds"] / 3600, 1),
-            "project_count": len(folders),
+            "project_count": project_count,
             "running_workers": len(running_workers),
             "total_workers": len(state),
             "running_worker_names": running_workers,
             "version": load_version().get("version"),
             "host_runtime": host_runtime_status(),
         },
-        "docker": docker_stats(),
+        'docker': samples.get('docker',10,docker_stats,timeout=.6,default={'available':False,'pending':True}),
+        'sampling':samples.metadata(),
         "network": net,
         "history_points": len(METRICS_HISTORY),
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
-    record_metrics(result)
     return result
 
 
@@ -1538,14 +1559,26 @@ def is_running(pid: int) -> bool:
 
 def reconcile_state() -> dict:
     state = load_state()
-    changed = False
     for name, info in list(state.items()):
-        pid = info.get("pid")
-        if not pid or not is_running(pid):
-            del state[name]
-            changed = True
-    if changed:
-        save_state(state)
+        pid=info.get('pid')
+        token=processes.identity(pid)
+        if token and (not info.get('identity') or info['identity']==token):continue
+        if processes.enabled():
+            unit=f'agentcontrol-worker@{worker_id_for(name)}.service'
+            try:
+                new_pid=processes.main_pid(unit)
+                if new_pid:
+                    with processes.lock(STATE_DIR,'ports'):
+                        if STORE.workers().get(name)==info:
+                            info.update(pid=new_pid,identity=processes.identity(new_pid))
+                            STORE.worker_put(name,info)
+                    continue
+                phase=processes.ctl('show',unit,'-p','ActiveState','--value')
+                if phase in ('activating','deactivating'):continue
+                if phase=='inactive' and MONITOR is not None and processes.ctl('show',unit,'-p','Result','--value')=='success':MONITOR.note_stopped(name)
+            except OSError:continue
+        STORE.worker_delete(name,info)
+        del state[name]
     return state
 
 
@@ -1604,6 +1637,7 @@ def list_folders() -> list[dict]:
         entries = list(root.iterdir())
     except OSError:
         return []
+    oc_healthy = _opencode_healthy()
     for entry in entries:
         try:
             is_dir = entry.is_dir()
@@ -1618,15 +1652,14 @@ def list_folders() -> list[dict]:
         mtime = folder_mtime(entry)
         touched = touches.get(name) or mtime
         git_status = folder_git_status(entry)
-        oc_healthy = opencode_panel.is_serve_healthy(
-            CFG, opencode_panel.serve_password(CFG, read_panel_password())
-        )
+        ready=worker_ready(name) if running else False
         folders.append(
             {
                 "name": name,
                 "path": str(entry),
                 "running": running,
-                "ready": worker_ready(name) if running else False,
+                "ready":ready,
+                "worker_state":'running' if ready else 'starting' if running else 'unknown' if info else 'stopped',
                 "worker_id": worker_id_for(name),
                 "agent_url": agent_url(name),
                 "opencode_path": opencode_panel.opencode_public_path(str(entry)),
@@ -1722,6 +1755,11 @@ def probe_worker_readyz(port: int) -> dict | None:
 
 
 def worker_ready(name: str) -> bool:
+    if not integration_flags()['cursor_enabled']:return False
+    return samples.get('ready:'+name,2,lambda:_worker_ready(name),timeout=1,default=False)
+
+
+def _worker_ready(name: str) -> bool:
     state = reconcile_state()
     info = state.get(name)
     if not info:
@@ -1730,6 +1768,10 @@ def worker_ready(name: str) -> bool:
     if not pid or not is_running(pid):
         return False
 
+    if processes.enabled():
+        try:
+            if processes.main_pid(f'agentcontrol-worker@{worker_id_for(name)}.service')!=pid:return False
+        except OSError:return False
     port = info.get("mgmt_port")
     if port:
         probe = probe_worker_readyz(port)
@@ -1739,6 +1781,7 @@ def worker_ready(name: str) -> bool:
             if str(probe.get("status", "")).lower() == "ok":
                 return True
 
+    if processes.enabled():return False
     tail = worker_log_tail(info)
     session = worker_log_session(tail)
     if detect_worker_log_errors(session):
@@ -1762,7 +1805,12 @@ def worker_ready(name: str) -> bool:
     return False
 
 
-def start_worker(name: str) -> tuple[dict, int]:
+def start_worker(name):
+    with processes.lock(STATE_DIR,worker_id_for(name)):
+        return _start_worker(name)
+
+
+def _start_worker(name: str) -> tuple[dict, int]:
     path = folder_path(name)
     if not path:
         return {"error": "folder not found"}, 404
@@ -1850,25 +1898,21 @@ def start_worker(name: str) -> tuple[dict, int]:
     ]
 
     try:
-        with open(log_file, "ab") as log:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                env=env,
-                start_new_session=True,
-            )
+        with processes.lock(STATE_DIR,'ports'):
+            port=processes.free_port(port,MGMT_PORT_BASE,MGMT_PORT_RANGE,{i.get('mgmt_port') for i in STORE.workers().values()})
+            cmd[cmd.index('--management-addr')+1]=f'127.0.0.1:{port}'
+            if processes.enabled():
+                proc=processes.Managed(f'agentcontrol-worker@{worker_id}.service',cmd,env,log_file)
+            else:
+                with open(log_file,'ab') as log:
+                    proc=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,env=env,start_new_session=True)
+            info=dict(pid=proc.pid,identity=processes.identity(proc.pid),worker_id=worker_id,
+                      started_at=datetime.now(timezone.utc).isoformat(),log_file=str(log_file),mgmt_port=port)
+            if not info['identity']: return {'error':'Worker exited during startup'},503
+            STORE.worker_put(name,info)
+            samples.invalidate("ready:"+name)
     except OSError as exc:
-        return {"error": str(exc)}, 500
-
-    state[name] = {
-        "pid": proc.pid,
-        "worker_id": worker_id,
-        "started_at": datetime.now(timezone.utc).isoformat(),
-        "log_file": str(log_file),
-        "mgmt_port": port,
-    }
-    save_state(state)
+        return {'error':str(exc)},503
 
     return {
         "status": "started",
@@ -1881,24 +1925,33 @@ def start_worker(name: str) -> tuple[dict, int]:
     }, 200
 
 
-def restart_worker(name: str) -> tuple[dict, int]:
+def restart_worker(name):
+    with processes.lock(STATE_DIR,worker_id_for(name)):
+        return _restart_worker(name)
+
+
+def _restart_worker(name: str) -> tuple[dict, int]:
     if not folder_path(name):
         return {"error": "folder not found"}, 404
     state = reconcile_state()
     info = state.get(name)
     was_running = bool(info and info.get("pid") and is_running(info["pid"]))
     if was_running:
-        stop_result, stop_code = stop_worker(name)
-        if stop_code >= 400 and stop_result.get("error"):
+        stop_result, stop_code = _stop_worker(name)
+        if stop_code != 200:
             return stop_result, stop_code
-        time.sleep(0.6)
-    start_result, start_code = start_worker(name)
+    start_result, start_code = _start_worker(name)
     start_result["restarted"] = True
     start_result["was_running"] = was_running
     return start_result, start_code
 
 
-def stop_worker(name: str) -> tuple[dict, int]:
+def stop_worker(name):
+    with processes.lock(STATE_DIR,worker_id_for(name)):
+        return _stop_worker(name)
+
+
+def _stop_worker(name: str) -> tuple[dict, int]:
     if not folder_path(name):
         return {"error": "folder not found"}, 404
 
@@ -1908,17 +1961,21 @@ def stop_worker(name: str) -> tuple[dict, int]:
         return {"status": "not_running", "name": name}, 200
 
     pid = info["pid"]
-    if is_running(pid):
-        try:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
-        except ProcessLookupError:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-
-    del state[name]
-    save_state(state)
+    try:
+        if processes.enabled():
+            processes.stop(f'agentcontrol-worker@{worker_id_for(name)}.service')
+        elif info.get('identity') and processes.identity(pid)==info['identity'] and os.getpgid(pid)==pid:
+            os.killpg(pid,signal.SIGTERM)
+        else:
+            return {'error':'Process identity unknown; verify legacy worker'},409
+        deadline=time.monotonic()+30
+        while processes.identity(pid)==info.get('identity') and info.get('identity'):
+            if time.monotonic()>=deadline:return {'status':'stopping','error':'Worker still running'},504
+            time.sleep(.1)
+    except OSError:
+        return {'error':'Stop not confirmed'},503
+    STORE.worker_delete(name,info)
+    samples.invalidate("ready:"+name)
     if MONITOR is not None:
         MONITOR.note_stopped(name)
     return {"status": "stopped", "name": name, "pid": pid}, 200
@@ -2053,6 +2110,8 @@ def opencode_proxy_access():
     scheme = {"ws": "http", "wss": "https"}.get(request.scheme, request.scheme)
     if origin and origin != f"{scheme}://{request.host}":
         return Response("OpenCode requires a same-origin request.", status=403)
+    if releases.status(STATE_DIR).get('stage') in releases.SWITCHING:
+        return Response('OpenCode maintenance',status=503)
     return None
 
 
@@ -2091,7 +2150,8 @@ def _project_total() -> int:
 def _opencode_healthy() -> bool | None:
     try:
         password = opencode_panel.serve_password(CFG, read_panel_password())
-        return bool(opencode_panel.is_serve_healthy(CFG, password))
+        if not integration_flags()['opencode_enabled']:return None
+        return samples.get('opencode',3,lambda:bool(opencode_panel.is_serve_healthy(CFG,password)),timeout=.5)
     except Exception:
         return None
 
@@ -2099,7 +2159,7 @@ def _opencode_healthy() -> bool | None:
 def panel_health_snapshot(state: dict | None = None) -> dict:
     state = state if state is not None else reconcile_state()
     running = [name for name, info in state.items() if info.get("pid") and is_running(info["pid"])]
-    version = load_version().get("version", "0.0.0")
+    version = updates.VERSION
     update_available = STORE.meta_get("update_available", "0") == "1"
     backup_cfg = backup_mod.normalize_backup(CFG.get("backup"))
     backup_status = backup_mod.load_backup_status(STATE_DIR)

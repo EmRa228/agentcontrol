@@ -3,6 +3,17 @@ set -euo pipefail
 
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$repo/scripts/opencode-versions.sh"
+state_dir="${STATE_DIR:-/var/lib/agentcontrol}"
+mkdir -p "$state_dir"
+if [[ ! /proc/$$/fd/9 -ef "$state_dir/opencode-install.lock" ]]; then
+  exec 9>"$state_dir/opencode-install.lock"
+  flock -n 9
+fi
+[[ ! -e "$state_dir/oc-releases/current" ]] || exit 1
+if [[ -s "$repo/opencode-web/index.html" && -s "$repo/opencode-web/OPENCODE_VERSION" && "$(cat "$repo/opencode-web/OPENCODE_VERSION")" != "$opencode_version" ]]; then
+  echo 'Use verified paired updates for an existing frontend.' >&2
+  exit 1
+fi
 version="$opencode_version"
 bun="$(command -v "${BUN_BIN:-bun}")"
 if [[ "$("$bun" --version)" != "$bun_version" ]]; then

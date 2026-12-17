@@ -60,10 +60,22 @@ jobs:
           cache-dependency-path: fleet/package-lock.json
       - name: Install
         working-directory: fleet
-        run: npm ci
-      - name: Typecheck
-        working-directory: fleet
-        run: npx tsc --noEmit
+        run: |
+          npm ci
+          npm run build
+          git diff --exit-code -- public/index.html
+          npm test
+          npx tsc --noEmit
+      - name: Browser flows
+        env:
+          BROWSER_DEPS: /tmp/ac-browser
+        run: |
+          python -m venv /tmp/browser-env
+          export PYTHON=/tmp/browser-env/bin/python
+          "$PYTHON" -m pip install -r requirements.txt
+          npm install --prefix "$BROWSER_DEPS" playwright@1.66.0 @sparticuz/chromium@158.0.1
+          node tests/browser.mjs
+          timeout 45 node tests/loopback.mjs
       - name: Wrangler dry run
         working-directory: fleet
         run: npx wrangler deploy --dry-run --outdir dist

@@ -47,7 +47,9 @@ def api_hide(name: str):
         return jsonify({"error": "folder not found"}), 404
     state = reconcile_state()
     if name in state:
-        stop_worker(name)
+        if not integration_flags()['cursor_enabled']:return jsonify(error='Enable Cursor to stop this worker before hiding'),409
+        result,code=stop_worker(name)
+        if code!=200:return jsonify(result),code
     marker = path / IGNORE_MARKER
     marker.write_text("Hidden from AgentControl. Delete this file to show again.\n", encoding="utf-8")
     audit_log.record(STORE, "worker.hide", target=name)

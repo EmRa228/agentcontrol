@@ -76,11 +76,13 @@ class OpenCodePanelTests(unittest.TestCase):
             root = Path(tmp)
             web = root / "opencode-web"
             web.mkdir()
+            (web/'assets').mkdir()
+            (web/'assets/app.js').write_text('window.loaded=true')
             (web / "index.html").write_text('<script src="/oc/assets/app.js"></script>')
             store = panel_sessions.SessionStore(root / "sessions.db")
             store.initialize()
             with (
-                mock.patch.object(panel, "__file__", str(root / "app.py")),
+                mock.patch.object(opencode_panel, "__file__", str(root / "opencode_panel.py")),
                 mock.patch.object(panel, "SESSIONS", store),
                 mock.patch.object(panel, "read_panel_password", return_value="test-password"),
                 mock.patch.object(panel.panel_totp, "totp_enabled", return_value=False),
@@ -97,6 +99,8 @@ class OpenCodePanelTests(unittest.TestCase):
                         self.assertEqual(response.status_code, 200)
                         self.assertEqual(response.headers["Cache-Control"], "no-store")
                         self.assertIn(b"/oc/assets/app.js", response.data)
+                with client.get('/oc/assets/app.js') as asset:
+                    self.assertEqual(asset.data,b'window.loaded=true')
                 proxy.assert_not_called()
                 self.assertEqual(client.get("/oc/session/ses_test").json, {})
                 proxy.assert_called_once()

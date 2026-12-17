@@ -124,6 +124,8 @@ def serve_state_file(state_dir: Path) -> Path:
 
 
 def find_opencode_bin(cfg: dict) -> str | None:
+    active=Path(cfg.get('state_dir','/var/lib/agentcontrol'))/'oc-releases/current/opencode'
+    if active.is_file():return str(active)
     custom = (cfg.get("opencode_bin") or "").strip()
     custom_executable = custom and Path(custom).is_file() and os.access(custom, os.X_OK)
     if custom_executable and binary_version(custom) == pinned_version():
@@ -142,7 +144,11 @@ def find_opencode_bin(cfg: dict) -> str | None:
     return None
 
 
+RELEASE_ROOT=Path(os.environ.get('STATE_DIR','/var/lib/agentcontrol'))/'oc-releases'
+
 def opencode_web_root() -> Path:
+    active=RELEASE_ROOT/'current/web'
+    if active.is_dir():return active
     return Path(__file__).resolve().parent / "opencode-web"
 
 
@@ -176,7 +182,7 @@ def start_install(cfg: dict, state_dir: Path) -> tuple[dict[str, Any], int]:
             return {"status": "installing"}, 202
         if not web_install_required(cfg):
             return {"status": "ready"}, 200
-        script = opencode_web_root().parent / "scripts/install-opencode.sh"
+        script = Path(__file__).resolve().parent / "scripts/install-opencode.sh"
         log_path = state_dir / "opencode-install.log"
         try:
             state_dir.mkdir(parents=True, exist_ok=True)
@@ -445,12 +451,19 @@ def apply_network_mode_env(cfg: dict, env: dict[str, str]) -> dict[str, str]:
         return env
 
 
+from panel import workers as processes
+
 def kill_serve_process(state_dir: Path) -> None:
     global _SERVE_PROC
     with _SERVE_LOCK:
+        if processes.enabled():
+            processes.stop('agentcontrol-opencode.service')
+            _SERVE_PROC=None
+            serve_state_file(state_dir).unlink(missing_ok=True)
+            return
         state = load_serve_state(state_dir)
         pid = int(state.get("pid") or 0)
-        if pid and _is_pid_running(pid):
+        if pid and _is_pid_running(pid) and state.get('identity')==processes.identity(pid) and state.get('identity'):
             try:
                 os.killpg(os.getpgid(pid), signal.SIGTERM)
             except (OSError, ProcessLookupError):
@@ -496,21 +509,19 @@ def start_serve_process(
     with _SERVE_LOCK:
         state = load_serve_state(state_dir)
         pid = int(state.get("pid") or 0)
-        if pid and _is_pid_running(pid):
-            return {"ok": True, "status": "already_running", "pid": pid}
+        if pid and _is_pid_running(pid) and processes.identity(pid)==state.get('identity'):
+            return {"ok":False,"error":"OpenCode is running but not healthy","pid":pid}
 
         if _SERVE_PROC and _SERVE_PROC.poll() is None:
-            return {"ok": True, "status": "already_running", "pid": _SERVE_PROC.pid}
+            return {"ok": False, "error":"Waiting for OpenCode health", "pid": _SERVE_PROC.pid}
 
         try:
-            log_fp = open(log_path, "ab")
-            proc = subprocess.Popen(
-                cmd,
-                stdout=log_fp,
-                stderr=subprocess.STDOUT,
-                env=build_serve_env(cfg, password),
-                start_new_session=True,
-            )
+            env=build_serve_env(cfg,password)
+            if processes.enabled():
+                proc=processes.Managed('agentcontrol-opencode.service',cmd,env,log_path)
+            else:
+                with open(log_path,'ab') as log_fp:
+                    proc=subprocess.Popen(cmd,stdout=log_fp,stderr=subprocess.STDOUT,env=env,start_new_session=True)
         except OSError as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -520,6 +531,7 @@ def start_serve_process(
             {
                 "pid": proc.pid,
                 "port": port,
+                "identity":processes.identity(proc.pid),
                 "started_at": time.time(),
                 "log_file": str(log_path),
                 "binary": opencode_bin,
@@ -547,12 +559,7 @@ def ensure_serve(cfg: dict, state_dir: Path, panel_password: str | None) -> dict
     password = serve_password(cfg, panel_password)
     if is_serve_healthy(cfg, password):
         state = load_serve_state(state_dir)
-        current_bin = find_opencode_bin(cfg)
-        current_version = binary_version(current_bin)
-        if state.get("binary") != current_bin or state.get("version") != current_version:
-            kill_serve_process(state_dir)
-        else:
-            return {"ok": True, "healthy": True, "pid": state.get("pid"), "port": opencode_port(cfg)}
+        return {"ok": True, "healthy": True, "pid": state.get("pid"), "port": opencode_port(cfg)}
     return start_serve_process(cfg, state_dir, password)
 
 
@@ -989,6 +996,7 @@ def reconcile_serve_state(state_dir: Path) -> None:
 
 def stop_orphan_serve_on_shutdown() -> None:
     global _SERVE_PROC
+    if processes.enabled():return
     if _SERVE_PROC and _SERVE_PROC.poll() is None:
         try:
             os.killpg(os.getpgid(_SERVE_PROC.pid), signal.SIGTERM)

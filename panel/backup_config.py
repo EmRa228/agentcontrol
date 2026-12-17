@@ -22,6 +22,7 @@ DEFAULT_BACKUP: dict[str, Any] = {
     "timezone": "",  # systemd timer timezone, e.g. Asia/Tehran (empty = server TZ)
     "dump_dir": "/var/backups/agentcontrol",
     "keep_dumps_days": 7,
+    "require_databases": False,
     "alert_on_failure": True,
     "healthcheck_url": "",
     "databases": {
@@ -150,7 +151,14 @@ def backup_check(status: dict[str, Any], *, enabled: bool, now: float | None = N
         return {"key": "backup", "status": "info", "message": "backup disabled", "value": None}
     if not status:
         return {"key": "backup", "status": "warning", "message": "no backup has run yet", "value": None}
-    last_ts = status.get("last_run_ts") or 0
+    running=status.get('running') or {}
+    if running and now-running.get('last_run_ts',0)>10800:
+        return dict(key='backup',status='critical',message='Backup job stalled',value=None)
+    if status.get('kind') in {'verify','maintain'} or status.get('status')=='unknown':
+        return dict(key='backup',status='warning',message='No confirmed daily backup',value=None)
+    if status.get('status') in {'partial','ok_with_errors'}:
+        return dict(key='backup',status='warning',message='Incomplete daily backup',value=None)
+    last_ts = (status.get('daily') or {}).get('last_success') or status.get('last_run_ts') or 0
     last_status = str(status.get("status") or "unknown")
     age = now - float(last_ts or 0)
     if last_status in {"running"}:
@@ -278,7 +286,7 @@ def container_image(container: str) -> str:
     return (result.stdout or "").strip().lower() if result.returncode == 0 else ""
 
 
-def discover_databases(backup_cfg: dict[str, Any]) -> list[dict[str, str]]:
+def discover_databases(backup_cfg: dict[str, Any], *, strict=False) -> list[dict[str, str]]:
     """Find running database containers and classify their dump engine."""
     dbs_cfg = backup_cfg.get("databases") or {}
     explicit = [str(c) for c in (dbs_cfg.get("containers") or []) if str(c).strip()]
@@ -290,8 +298,10 @@ def discover_databases(backup_cfg: dict[str, Any]) -> list[dict[str, str]]:
             result = subprocess.run(
                 ["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=15,
             )
+            if strict and result.returncode:raise ValueError("Docker discovery failed")
             containers = [line.strip() for line in result.stdout.splitlines() if line.strip()]
         except (OSError, subprocess.SubprocessError):
+            if strict:raise
             containers = []
     found: list[dict[str, str]] = []
     for name in containers:
@@ -299,6 +309,7 @@ def discover_databases(backup_cfg: dict[str, Any]) -> list[dict[str, str]]:
             continue
         image = container_image(name)
         if not image:
+            if strict:raise ValueError("Database inspection failed")
             continue
         engine = ""
         if any(s in image for s in ("postgres", "pgvector")):
@@ -313,4 +324,5 @@ def discover_databases(backup_cfg: dict[str, Any]) -> list[dict[str, str]]:
             engine = "redis"
         if engine:
             found.append({"container": name, "image": image, "engine": engine})
+    if strict and set(explicit)-skip-{r["container"] for r in found}:raise ValueError("Database missing")
     return found

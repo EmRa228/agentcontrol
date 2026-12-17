@@ -1,0 +1,17 @@
+[Unit]
+Description=AgentControl verified OpenCode release operation
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=2
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/agentcontrol
+EnvironmentFile=-/etc/agentcontrol/env
+ExecStart=/usr/bin/env /opt/agentcontrol/venv/bin/python /opt/agentcontrol/scripts/activate-opencode.py
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

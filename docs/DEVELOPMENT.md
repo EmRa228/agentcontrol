@@ -24,10 +24,13 @@ STATE_DIR=/tmp/agentcontrol ./venv/bin/python app.py
 ## Tests
 
 ```bash
-./venv/bin/python -m unittest discover -s tests          # full suite (~144 tests, ~15 s)
+./venv/bin/python -m unittest discover -s tests          # full suite
 ./venv/bin/python -m unittest tests.test_settings_sync -v
 ./venv/bin/python -m unittest tests.test_panel_totp -v
+./venv/bin/python -m unittest tests.test_backup_files tests.test_lifecycle -v
 bash tests/test_install_wizard_network.sh
+node --check static/panel.js
+bash -n scripts/panel-update.sh scripts/update-opencode.sh scripts/install-opencode.sh
 ```
 
 Coverage: auth/API-key setup, sessions, TOTP, Argon2 passwords, scoped tokens,
@@ -109,11 +112,34 @@ pure-function tests for helpers; mock subprocess/network. There is no coverage g
 ```bash
 cd fleet
 npm ci
-npx wrangler dev            # local worker
-npx wrangler deploy         # CI does this on main when fleet/** changes
+npm run build               # generate public/index.html from ui/
+npm test                    # build freshness + Node Worker/D1/storage/notification tests
 npx tsc --noEmit
 npx wrangler deploy --dry-run --outdir /tmp/fleet-dryrun-dist
+npx wrangler dev
 ```
+
+The UI source lives in `fleet/ui/`; `fleet/public/index.html` is a generated
+single HTML file (required for KV and CI). Run `npm run build` before committing
+UI edits and verify `npm test` reports no build drift; do not edit both copies.
+
+Browser tests use synthetic local fixtures only:
+
+```bash
+# optional local install outside the repo
+npm install --prefix /tmp/ac-browser playwright @sparticuz/chromium
+BROWSER_DEPS=/tmp/ac-browser node tests/browser.mjs
+PYTHON=/path/to/venv/python BROWSER_DEPS=/tmp/ac-browser node tests/loopback.mjs
+```
+
+`tests/browser.mjs` covers panel/Fleet flags, reload, keyboard, failed save
+rollback, settings routes, responsive themes and direct copy/retry;
+`tests/loopback.mjs` starts a temporary Flask panel and Basic-auth synthetic
+OpenCode peer to verify authenticated project open without a Cursor key, session
+reload, `/oc/` assets, SSE and terminal WebSocket. Neither touches production.
+CI installs these browser dependencies and runs both. Local backup/restore
+tests skip only the real Restic repository restore when `restic` is unavailable;
+that environment gap is reported as BLOCKED, not PASS.
 
 - `wrangler.jsonc` holds the worker name and KV id; `fleet/version.json` is inlined
   at build by `wrangler` (see `src/index.ts` import).
@@ -121,19 +147,24 @@ npx wrangler deploy --dry-run --outdir /tmp/fleet-dryrun-dist
   owns HTTP routes and proxy calls; `fleet/public/index.html` is a single HTML file
   with inline CSS/JS (unlike the panel UI, it uses inline `onclick` handlers).
   After editing its script, extract `<script>…</script>` and run `node --check`.
-- Fleet has no JS unit-test suite; CI runs `tsc --noEmit` + Wrangler dry-run. Add
-  careful manual/HTTP-level verification for backend changes, and targeted
-  pure-function checks if you extract helpers.
+- Fleet has Node tests in `fleet/test.mjs` using `esbuild` (already a wrangler
+  dependency) and Node's `node:sqlite` D1-shaped fixture. They cover credential
+  preservation/conflicts/migration/rotation/rollback export, selection,
+  notification independent retry, durable rollout/copy leases and Worker
+  request safeguards. CI runs them plus build drift, `tsc --noEmit` and Wrangler
+  dry-run. True remote D1 migration and live systemd restart tests remain
+  operator drills, not claimed as local PASS.
 - CI (`.github/workflows/fleet-deploy.yml`): on `fleet/**` changes deploys the
   Worker, syncs `fleet_ui_html` / `fleet_ui_version` into KV, then (if `FLEET_URL` +
   `FLEET_PASSWORD` are configured) triggers `/api/fleet/update-all` for panel
   changes. `.github/workflows/ci.yml` runs panel ruff/compileall/version check/
   unittest plus Fleet tsc/dry-run and shell syntax.
 - Any polling/caching/KV change must be estimated against `fleet/CLOUDFLARE.md`.
-- Manual test: add a server, load cache, rotate a server, start/stop a project, open
-  OpenCode, pause/resume, update all, and in Shared settings: preview a source
-  (items + credential checkboxes), copy selected items to one target, save an entry,
-  push selected items from it, and verify a target still logs in normally.
+- Manual/automated test: add a server, load cache, rotate a server, start/stop a
+  project, open OpenCode, pause/resume, and in Copy OpenCode settings preview a
+  source (items + credential checkboxes), copy selected items to targets, retry
+  failed targets, and verify a target still logs in normally. Saved entries are
+  legacy compatibility only and are no longer part of the primary UI.
 - Shared settings / credential behavior: `docs/SHARED_SETTINGS.md`.
 
 ## Versioning & release

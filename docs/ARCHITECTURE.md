@@ -65,6 +65,20 @@ credentials; `auth.json` is legacy V1 input read only by the one-time migration.
 
 - `GET /api/folders` scans `scan_root` (default `/root`), skipping excluded names,
   dot-prefixed entries and folders containing `.agentcontrol-ignore`.
+- Integration flags (`cursor_enabled`, `opencode_enabled`) default on. A disabled
+  integration hides Cursor/OpenCode controls and rejects stale start/open
+  requests with `409 integration_disabled`; it does not kill active processes.
+  OpenCode-only login works without a Cursor API key. Flags are strict booleans
+  persisted atomically.
+- Per-project file locks serialize start/stop/restart; worker rows are updated
+  conditionally by generation/identity rather than deleting/replacing all rows.
+  Ports are reserved without holding a DB transaction across network waits.
+- Optional independent systemd units (`AGENTCONTROL_UNITS=1`) run
+  `agentcontrol-worker@<uuid>.service` and `agentcontrol-opencode.service` with
+  root-owned descriptors in `/run/agentcontrol-services`; they are not
+  `PartOf` the panel and do not auto-start after intentional stop/idle/reboot.
+  Readiness prefers loopback `/readyz` and matches the unit MainPID. Stop waits
+  for confirmed exit or a bounded timeout and never signals a recycled PID.
 - Start (`POST /api/start/<name>`):
   1. validate folder, agent binary, API key, proxy/bridge/runtime (Docker socket).
   2. `ensure_worker_git()` may set `origin` from `git_remote_template` /
@@ -76,27 +90,41 @@ credentials; `auth.json` is legacy V1 input read only by the one-time migration.
   4. environment: `CURSOR_API_KEY`, `CURSOR_AGENT_WORKER_ID` (UUID v5 of folder),
      `CURSOR_MODEL` when `default_model` is set, plus proxy/bridge env.
   5. persist `{pid, worker_id, started_at, log_file, mgmt_port}` in `workers.json`.
-- Readiness: loopback `/readyz` on the management port; fallback scans the current
-  log session for known success/error markers; last resort is `worker_ready_timeout`
-  (45 s default, capped at 25 s for the log fallback).
-- Stop: `SIGTERM` to the process group, then the entry is removed. Restart = stop +
-  start. Idle release is enforced by the agent CLI itself.
-- `reconcile_state()` prunes entries whose PID is gone; every listing calls it.
+- Readiness: loopback `/readyz` on the management port; with isolated units the
+  unit MainPID must match. Fallback log parsing applies only to legacy ownership.
+  The UI reports `starting/running/stopped/unknown` rather than treating a PID as
+  proof of readiness.
+- Stop: isolated unit stop or verified process-group `SIGTERM`, wait for exit,
+  then conditionally delete the row. Restart = confirmed stop + start. Intentional
+  stop and idle release are not reported as crashes; unexpected unit failure may
+  trigger bounded restart. Idle release remains enforced by the agent CLI.
+- `reconcile_state()` prunes only dead/old generations and never deletes a new
+  generation row; it is synchronized per project.
 
 ## OpenCode
 
-- One `opencode serve` on `127.0.0.1:4096`, started lazily by `ensure_serve()`; PID
-  and log in `state_dir/opencode-serve.json` / `opencode-serve.log`.
-- Binary and web build are pinned in `scripts/opencode-versions.sh` (currently
-  OpenCode 2.4.6 + Bun 1.4.4, patch `scripts/opencode-web-2.4.6.patch`). The
-  private binary lives in `state_dir/opencode-bin/`; the frontend is `opencode-web`
-  → `.opencode-web-builds/<version>.<random>`. Older patches stay in `scripts/`
-  for upgrade reuse.
+- One `opencode serve` on `127.0.0.1:4096`, started lazily by `ensure_serve()`;
+  state/log in `state_dir/opencode-serve.{json,log}`. A healthy running pair is
+  never killed just because the repository pin changed. Disabled OpenCode keeps
+  `/oc/` and the serve available for active/existing sessions; only new UI opens
+  and automatic actions are gated.
+- The repository pin and matching patch describe the initial/paired build; the
+  active verified pair lives in `state_dir/oc-releases/current` and the previous
+  verified pair in `previous`. `scripts/opencode-verified.json` is the reviewed
+  catalog (empty until a compatibility build is manually reviewed). Each entry
+  binds version, source revision, architecture, panel version, binary/web/patch
+  digests and reversible schema compatibility. Upstream `latest` is only cached
+  display metadata and never an automatic apply target.
+- `GET /api/opencode/versions` returns old fields plus `running`, `verified`,
+  `eligible`, `reason_code`, `checked_at`, and the durable job summary.
+  Preparation stages an empty versioned directory only after digest/build/smoke
+  checks; apply is explicit admin action, waits for idle, snapshots data,
+  atomically switches `current`, restarts only OpenCode, verifies live
+  version/auth/web/API, and rolls back on failure. Journal
+  `opencode-job.json` survives reload/crash; recovery never loops blindly.
 - `POST /api/opencode/open/<name>` returns 409 `install_required` only when the
-  binary or web build is missing. A running build that differs from the pin keeps
-  working; the newer version is offered as an optional, non-blocking upgrade
-  (`GET /api/opencode/versions`, `POST /api/opencode/update`). Install is
-  asynchronous (`POST /api/opencode/install`), guarded by
+  binary or web build is missing (or `integration_disabled` when switched off).
+  Install is asynchronous (`POST /api/opencode/install`), guarded by the shared
   `opencode-install.lock`, logged to `opencode-install.log`.
 - `/oc/` serves the patched SPA, proxies API/SSE to 4096 with Basic auth, and bridges
   terminal WebSockets. Navigation falls back to `index.html`; missing `assets/*` 404.
@@ -168,21 +196,42 @@ Fleet UI (Shared settings)
   it) and stores the returned panel session token (legacy `ac_…` tokens and
   password-only entries still work). If the panel session is revoked Fleet shows
   Re-auth.
-- A 5-minute cron checks `/api/health`, keeps hourly samples, and sends
-  down/recovery alerts from the Fleet alert config.
-- “Update all panels” is canary-first: the first server must return a new version
-  and healthy `/health` before the rest are updated.
-- Shared settings store: `fleet/src/settings.ts` owns KV
-  `fleet_shared_settings`, payload filtering (`filterPayload`), public summaries
-  (`summarizePayload`) and selection parsing (`parseSelection`). UI state lives in
-  `fleet/public/index.html` (single inline script).
+- A 5-minute cron checks authenticated `/api/health`, classifies
+  auth/permission/rate-limit/network/5xx/invalid JSON/critical/warning/healthy,
+  keeps hourly samples (including failures), and sends down/recovery alerts
+  through independently retried channels only after actual delivery. Fixed
+  states do not rewrite KV unnecessarily. A separate 1-minute cron advances
+  durable D1 jobs with leases; browser tabs poll active jobs lightly and abort on
+  page hide.
+- Optional D1 registry (`REGISTRY=d1`) stores server metadata, encrypted
+  credentials, activity and jobs with revisions/idempotency constraints; KV
+  remains for snapshots/ui and legacy mode. Missing binding/key fails closed.
+  Operator-only freeze/cutover/rotation/export runs through scheduled handler
+  variables and never via an HTTP mutation. No decryption occurs for list views;
+  cached snapshots contain only public DTO fields.
+- “Update all panels” is a durable canary-first job: one target must be on the
+  exact immutable commit with a fresh process SHA/instance and three stable
+  healthy samples over 30 s; then at most three concurrent, each verified before
+  next batch. Failures stop new sends and mark pending targets skipped. Source
+  changes between copy batches stop and require review. Sensitive proxy pushes
+  stay bounded in-request with explicit target IDs.
+- Shared settings direct copy: `fleet/src/settings.ts` owns payload filtering
+  (`filterPayload`), public summaries (`summarizePayload`) and explicit
+  `directSelection`; metadata-only preview never returns secret values. UI lives
+  in modular `fleet/ui/*`, built deterministically to `fleet/public/index.html`.
 - KV keys/limits and polling rules: `fleet/CLOUDFLARE.md`.
 
 ## Update path
 
-`POST /api/update/apply` → detached `scripts/panel-update.sh` (via `systemd-run` when
-available, so the panel restart cannot kill it) → git fetch + `reset --hard
-origin/main` → pip install → `enable-caddy.sh` → restart → `/health` poll → on
+`POST /api/update/apply` → durable `update-job.json` → detached
+`scripts/panel-update.sh` (via `systemd-run`, outside the panel cgroup) → git
+fetch/resolve the immutable target (refuse if main moved) → `reset --hard
+<target>` → install units + pip deps → `enable-caddy.sh` → restart → `/health` poll → on
 failure reset to the previous commit → `install-caddy.sh` + logrotate/fail2ban.
-Progress/lock in `update.log` / `update.lock`. The UI polls `/api/update/status`.
-Fleet's “Update all panels” updates one canary first and stops on failure.
+Progress/lock in `update.log` / `update.lock`; durable job state in
+`update-job.json`. The UI polls `/api/update/status`; new protocol exposes
+startup process SHA/version/instance and requires an immutable target +
+request_id. The updater validates the running process SHA after restart and
+rolls back within the same target on failure. Fleet's “Update all panels” uses
+this protocol; a healthy old version or same process is never accepted as
+success. Rollback is only to a verified previous pair/schema.

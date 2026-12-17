@@ -8,6 +8,8 @@ keep="${BUILD_KEEP:-3}"
 [[ "$keep" =~ ^[0-9]+$ ]] || keep=3
 [[ -d "$builds" ]] || { echo "No builds directory"; exit 0; }
 
+exec 9>"${STATE_DIR:-/var/lib/agentcontrol}/opencode-install.lock"
+flock -n 9 || exit 0
 current=""
 [[ -L "$repo/opencode-web" ]] && current="$(readlink "$repo/opencode-web")"
 

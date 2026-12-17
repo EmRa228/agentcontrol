@@ -1,0 +1,81 @@
+// npm install --prefix /tmp/ac-browser playwright @sparticuz/chromium
+// BROWSER_DEPS=/tmp/ac-browser node tests/browser.mjs
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+const require=createRequire(process.env.BROWSER_DEPS+'/package.json');
+const {chromium}=require('playwright');
+const binary=(await import(require.resolve('@sparticuz/chromium'))).default;
+const b=await chromium.launch({args:binary.args,executablePath:await binary.executablePath()});
+const ctx=await b.newContext();let flags={cursor_enabled:true,opencode_enabled:true};let reject=false,missing=false,copies=[];
+const errors=[],calls=[];
+const folders=[{name:'example',running:true,agent_url:'https://invalid.example',path:'/example'},{name:'second',path:'/second'}];
+const servers=['a','b','c','d'].map(id=>({id,name:'Server '+id,url:'https://invalid.example',paused:id==='d',online:id!=='d',features:{cursor_enabled:id==='b',opencode_enabled:true},folders}));
+await ctx.route('**/*',async r=>{
+  const req=r.request(),u=new URL(req.url()),p=u.pathname;calls.push(p);
+  if(p==='/')return r.fulfill({contentType:'text/html',body:fs.readFileSync(u.hostname==='fleet.test'?'fleet/public/index.html':'templates/index.html','utf8').replace(/{{.*?}}/g,'test')});
+  if(p.startsWith('/static/'))return r.fulfill({path:'.'+p});
+  if(p==='/api/settings/flags'){
+    if(reject)return r.fulfill({status:500,json:{}});
+    Object.assign(flags,req.postDataJSON());
+  }
+  if(p==='/api/fleet/settings/preview')return r.fulfill({json:{summary:{components:['model_store'],credentials:[{id:'one',label:'First',integrationID:'openai'},{id:'two',label:'Second',integrationID:'openai'}]}}});
+  if(p==='/api/fleet/settings/transfer'){
+    const copy=req.postDataJSON();copies.push(copy);
+    return r.fulfill({json:{ok:copies.length>1,results:copy.servers.map(id=>({id,server:id,ok:id!=='c'||copies.length>1,error:'Retry'}))}});
+  }
+  return r.fulfill({json:p==='/api/system'?{features:flags,cpu:{},memory:{},disk_root:{},network:{},docker:{},panel:{},agent:{},disk_io:{},load:[]}:p==='/api/folders'?{folders}:p==='/api/setup/status'?{needs_api_key:missing&&flags.cursor_enabled}:{...flags,servers,ok:true,snapshot:{servers},api_key_set:!missing}});
+});
+const page=await ctx.newPage();page.setDefaultTimeout(4000);page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.accept());
+const click=s=>page.locator(s).first().click();
+const capture=async name=>{if(process.env.SHOTS)await page.screenshot({path:process.env.SHOTS+'/'+name+'.png'});};
+try{
+  await page.goto('http://panel.test');await page.waitForSelector('[data-action=start]');
+  await click('[data-action=openSettingsModal]');
+  await click('label[for=cursor-enabled-toggle]');
+  await page.waitForFunction(()=>document.querySelector('#flags-error').textContent==='Saved');
+  assert.equal(flags.cursor_enabled,false);
+  await page.keyboard.press('Escape');await page.reload();await page.waitForSelector('[data-action=opencode]');
+  await page.waitForTimeout(4200);assert.equal(await page.locator('[data-action=start]').count(),0);
+  await click('[data-action=openSettingsModal]');reject=true;await click('#cursor-enabled-toggle');
+  await page.waitForFunction(()=>document.querySelector('#flags-error').textContent.includes('retry'));
+  assert(!await page.isChecked('#cursor-enabled-toggle'));reject=false;
+  await page.focus('#opencode-enabled-toggle');await page.keyboard.press('Space');await page.waitForSelector('[data-action=opencode]',{state:'detached'});
+  assert.equal(flags.opencode_enabled,false);
+  for(const view of ['network','backup','notifications','security','maintenance','appearance','integrations']){
+    await click(`[data-page=${view}]`);await page.waitForSelector('.modal-overlay:not(.hidden)');assert.equal(await page.locator('.modal-overlay:not(.hidden)').count(),1);
+  }
+  for(const withKey of [false,true])for(const cursor_enabled of [false,true])for(const opencode_enabled of [false,true]){
+    flags={cursor_enabled,opencode_enabled};missing=!withKey;
+    await page.goto('http://panel.test/?case='+Math.random());
+    if(missing&&cursor_enabled){await click('[data-action=onlyOpencode]');assert.equal(flags.cursor_enabled,false);}
+    await page.waitForSelector('.project-row');
+    assert.equal(await page.locator('[data-action=start]').count(),flags.cursor_enabled?2:0);
+    assert.equal(await page.locator('[data-action=opencode]').count(),flags.opencode_enabled?2:0);
+  }
+  assert(!calls.some(p=>p.startsWith('/api/ready/')||p.startsWith('/api/start/')));
+  await click('[data-action=openSettingsModal]');await click('#opencode-modal summary');
+  for(const width of [360,768,1440])for(const theme of ['light','dark']){
+    await page.setViewportSize({width,height:850});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await capture(`panel-${theme}-${width}`);
+  }
+  await page.goto('http://fleet.test');await page.waitForSelector('.server-row');
+  for(const width of [360,768,1440])for(const theme of ['light','dark']){
+    await page.setViewportSize({width,height:850});await page.evaluate(t=>setTheme(t),theme);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await capture(`fleet-${theme}-${width}`);
+  }
+  await page.selectOption('#status-filter','Paused');assert.equal(await page.locator('.server-row').count(),1);await page.selectOption('#status-filter','All');
+  for(const id of ['a','b']){
+    await click(`[data-open=${id}]`);
+    assert.equal(await page.locator('#server-modal-projects').getByText('Start',{exact:true}).count(),id==='b'?2:0);
+    assert.equal(await page.locator('#server-modal-projects').getByText('OpenCode',{exact:true}).count(),2);
+    await page.keyboard.press('Escape');
+  }
+  await click('[onclick="openSharedModal()"]');await page.selectOption('#shared-source-server','a');
+  await page.waitForSelector('[data-credential-id=two]');assert.equal(await page.locator('#copy-form input:checked').count(),0);
+  await click('[data-credential-id=two]');await click('[onclick="selectTargets(true)"]');await capture('fleet-copy');await click('#copy-go');
+  await page.waitForSelector('#copy-results p');assert.deepEqual(copies[0],{server:'a',servers:['b','c'],items:{components:['opencode_credentials'],credential_ids:['two']},restart_serve:false});
+  await click('#copy-go');await page.waitForFunction(()=>document.querySelector('#copy-results').textContent.includes('c · Applied'));
+  assert.deepEqual(copies[1].servers,['c']);assert(!calls.includes('/api/fleet/settings'));assert.deepEqual(errors,[]);
+  console.log('PASS panel flags, reload, keyboard, error recovery, settings navigation, themes and Fleet transfer/retry');
+} catch(e){console.error(errors,await page.locator('#msg').allTextContents(),await page.evaluate(()=>[...document.querySelectorAll('*')].filter(e=>e.getBoundingClientRect().right>innerWidth).slice(0,5).map(e=>e.className)));throw e;}finally{await b.close();}

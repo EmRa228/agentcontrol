@@ -1,0 +1,46 @@
+    async function boot() {
+      updateFleetTitle();
+      loadVersionLabel();
+      try {
+        const statusRes = await fetch('/api/setup/status');
+        const status = await statusRes.json();
+        if (status.needs_password) { showSetup(); return; }
+      } catch (_) {}
+      try {
+        const res = await api('/api/servers');
+        if (!res.ok) { showLogin(); return; }
+        showApp();
+        const local = loadLocalCache();
+        if (local) renderSnapshot(local, true);
+        await checkFleetUpdate(false);
+        await pollFleet();
+        setInterval(() => {if(!document.hidden)checkFleetUpdate(false);}, 300000);
+      } catch (e) { if (e.message !== 'unauthorized') showLogin(); }
+    }
+
+    function bindModalBackdrops() {
+      const closers = {
+        'add-modal': closeAddModal,
+        'server-modal': closeServerModal,
+        'proxy-modal': closeProxyModal,
+        'notify-modal': closeNotifyModal,
+        'start-modal': closeStartModal,
+
+        'security-modal': closeSecurityModal,
+        'shared-modal':closeSharedModal,
+      };
+      document.querySelectorAll('.modal-overlay[data-modal-closable]').forEach((overlay) => {
+        overlay.addEventListener('click', (e) => {
+          if (e.target !== overlay) return;
+          if (overlay.dataset.modalGuardBusy === '1' && busy) return;
+          closers[overlay.id]?.();
+        });
+      });
+    }
+
+    document.getElementById('setup-pw2').addEventListener('keydown', e => { if (e.key === 'Enter') submitSetup(); });
+    document.getElementById('login-pw').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+    document.addEventListener('click',e=>{if(!e.target.closest('#fleet-settings summary'))field('fleet-settings').open=false;});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!busy)document.querySelector('.modal-overlay:not(.hidden) .modal-close-x')?.click();});
+    bindModalBackdrops();
+    boot();

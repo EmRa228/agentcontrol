@@ -17,6 +17,8 @@ Usage:
 from __future__ import annotations
 
 import os
+import json
+import tempfile
 import shutil
 import subprocess
 import sys
@@ -30,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import yaml  # noqa: E402
+from panel.backup_files import checksum,stream,manifest,prune,archive_state,atomic_json
 
 from panel.backup_config import (  # noqa: E402
     apply_schedule,
@@ -94,21 +97,19 @@ def log(message: str) -> None:
 LOCK = Path(os.environ.get("STATE_DIR", "/var/lib/agentcontrol")) / "backup.lock"
 
 
+_lock_fd=None
+
 def take_lock() -> bool:
-    try:
-        LOCK.parent.mkdir(parents=True, exist_ok=True)
-        if LOCK.is_file():
-            pid = int(LOCK.read_text(encoding="utf-8").strip() or 0)
-            if pid:
-                try:
-                    os.kill(pid, 0)
-                    return False
-                except OSError:
-                    pass
-        LOCK.write_text(str(os.getpid()), encoding="utf-8")
-        return True
-    except (OSError, ValueError):
-        return True
+    import fcntl
+    global _lock_fd
+    LOCK.parent.mkdir(parents=True,exist_ok=True)
+    fd=LOCK.with_suffix('.flock').open('a')
+    try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        fd.close();return False
+    _lock_fd=fd
+    LOCK.write_text(str(os.getpid()))
+    return True
 
 
 def load_restic_env(cfg: dict[str, Any]) -> dict[str, str]:
@@ -147,25 +148,6 @@ def run(cmd: list[str], *, env: dict[str, str] | None = None, timeout: int = DUM
         return 127, f"missing binary: {exc}"
 
 
-def run_bytes(cmd: list[str], *, env: dict[str, str] | None = None, timeout: int = DUMP_TIMEOUT) -> tuple[int, bytes, str]:
-    """Run a command keeping stdout clean for binary dumps (stderr is separate)."""
-    merged = dict(os.environ)
-    if env:
-        merged.update(env)
-    try:
-        result = subprocess.run(
-            cmd, capture_output=True, timeout=timeout, env=merged,
-        )
-        stderr = (result.stderr or b"").decode("utf-8", "replace").strip()
-        return result.returncode, result.stdout or b"", stderr[-2000:]
-    except subprocess.TimeoutExpired:
-        return 124, b"", f"timeout after {timeout}s"
-    except FileNotFoundError as exc:
-        return 127, b"", f"missing binary: {exc}"
-
-
-# -- dumps ----------------------------------------------------------------------
-
 def _pg_container_user(container: str) -> str:
     from panel.backup_config import container_env
 
@@ -173,118 +155,97 @@ def _pg_container_user(container: str) -> str:
     return user or "postgres"
 
 
-def dump_postgres(container: str, target: Path, cfg: dict[str, Any]) -> tuple[bool, str]:
+def dump_postgres(container, target, cfg):
     user = _pg_container_user(container)
-    target.mkdir(parents=True, exist_ok=True)
-    code, out = run(["docker", "exec", container, "pg_dumpall", "-U", user, "--globals-only"],
-                    timeout=DUMP_TIMEOUT)
-    if code != 0:
-        return False, f"pg_dumpall failed: {out}"
-    (target / "globals.sql").write_text(out + "\n", encoding="utf-8")
-    code, listing = run(
-        ["docker", "exec", container, "psql", "-U", user, "-d", "postgres", "-Atc",
-         "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname;"],
-    )
-    if code != 0:
-        return False, f"database list failed: {listing}"
-    databases = [db for db in listing.splitlines() if db.strip()]
-    errors: list[str] = []
-    count = 0
-    for db in databases:
-        name = db.strip()
-        if not name or name.startswith("template"):
-            continue
-        # No -t: a TTY would corrupt the -Fc binary format. stdout stays clean.
-        code, blob, err = run_bytes(
-            ["docker", "exec", container, "pg_dump", "-U", user, "-Fc", "-d", name],
-            timeout=DUMP_TIMEOUT,
-        )
-        if code != 0 or not blob:
-            errors.append(f"{name}: {err or out}")
-            continue
-        (target / f"{name}.dump").write_bytes(blob)
-        count += 1
-    if errors:
-        return False, "; ".join(errors)[:2000]
-    return True, f"{count} databases"
+    base=['docker','exec',container]
+    stream(base+['pg_dumpall','-U',user,'--globals-only'],target/'globals.sql',DUMP_TIMEOUT)
+    sql='SELECT json_agg(datname ORDER BY datname) FROM pg_database WHERE NOT datistemplate;'
+    listing=target/'databases.json'
+    stream(base+['psql','-X','-U',user,'-d','postgres','-Atc',sql],listing,DUMP_TIMEOUT)
+    databases=json.loads(listing.read_text())
+    if not isinstance(databases,list) or not databases:
+        raise ValueError('No databases discovered')
+    def validate(path):
+        with path.open('rb') as f:
+            subprocess.run(['docker','exec','-i',container,'pg_restore','--list'],stdin=f,
+                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=DUMP_TIMEOUT)
+    for i,name in enumerate(databases):
+        stream(base+['pg_dump','-U',user,'-Fc','-d',name],target/f'{i:06}.dump',DUMP_TIMEOUT,validate=validate)
+    return True, f'{len(databases)} databases (index in databases.json)'
 
 
-def dump_mariadb_mysql(container: str, engine: str, target: Path, cfg: dict[str, Any]) -> tuple[bool, str]:
+def dump_mariadb_mysql(container,engine,target,cfg):
+    tool='mariadb-dump' if engine=='mariadb' else 'mysqldump'
+    script='export MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-$MYSQL_PASSWORD}}"; exec '+tool+' -uroot --all-databases --single-transaction --events --routines'
+    stream(['docker','exec',container,'sh','-ec',script],target/'all-databases.sql',DUMP_TIMEOUT)
+    return True,'all databases'
+
+
+def dump_mongo(container,target,cfg):
+    # mongodump accepts a JSON document as YAML config. Secret stays on stdin.
     from panel.backup_config import container_env
-
-    target.mkdir(parents=True, exist_ok=True)
-    tool = "mariadb-dump" if engine == "mariadb" else "mysqldump"
-    password = (
-        container_env(container, "MARIADB_ROOT_PASSWORD")
-        or container_env(container, "MYSQL_ROOT_PASSWORD")
-        or container_env(container, "MYSQL_PASSWORD")
-    )
-    auth = f"-p{password}" if password else ""
-    code, blob, err = run_bytes(
-        ["docker", "exec", container, tool, "-uroot", auth,
-         "--all-databases", "--single-transaction", "--events"],
-        timeout=DUMP_TIMEOUT,
-    )
-    if code != 0 or not blob:
-        return False, f"{tool} failed: {err}"
-    (target / "all-databases.sql").write_bytes(blob)
-    return True, "all databases"
+    import gzip
+    user=container_env(container,'MONGO_INITDB_ROOT_USERNAME')
+    cmd=['docker','exec','-i',container,'mongodump','--archive','--gzip']
+    stdin=None
+    if user:
+        cmd+=['--authenticationDatabase=admin','--username',user,'--config=/dev/stdin']
+        stdin=json.dumps({'password':container_env(container,'MONGO_INITDB_ROOT_PASSWORD')}).encode()
+    def verify(path):
+        with gzip.open(path) as gz:
+            if not gz.read(1):raise ValueError('empty archive')
+            while gz.read(1024*1024):pass
+    stream(cmd,target/'all.archive.gz',DUMP_TIMEOUT,validate=verify,input_data=stdin)
+    return True,'all databases'
 
 
-def dump_mongo(container: str, target: Path, cfg: dict[str, Any]) -> tuple[bool, str]:
-    from panel.backup_config import container_env
-
-    target.mkdir(parents=True, exist_ok=True)
-    user = container_env(container, "MONGO_INITDB_ROOT_USERNAME")
-    password = container_env(container, "MONGO_INITDB_ROOT_PASSWORD")
-    auth = ""
-    if user and password:
-        auth = f"--username={user} --password={password}"
-    code, blob, err = run_bytes(
-        ["docker", "exec", container, "mongodump", "--archive", "--gzip", "--db", "admin", auth],
-        timeout=DUMP_TIMEOUT,
-    )
-    if (code != 0 or not blob) and auth:
-        code, blob, err = run_bytes(
-            ["docker", "exec", container, "mongodump", "--archive", "--gzip"],
-            timeout=DUMP_TIMEOUT,
-        )
-    if code != 0 or not blob:
-        return False, f"mongodump failed: {err}"
-    (target / "admin.archive.gz").write_bytes(blob)
-    return True, "archive"
-
-
-def dump_redis(container: str, target: Path, cfg: dict[str, Any]) -> tuple[bool, str]:
-    """Redis: trigger a snapshot; the .rdb lives in the volume (restic covers it)."""
-    code, out = run(["docker", "exec", container, "redis-cli", "BGSAVE"], timeout=120)
-    if code != 0:
-        code2, out2 = run(["docker", "exec", container, "redis-cli", "SAVE"], timeout=600)
-        if code2 != 0:
-            return False, f"BGSAVE/SAVE failed: {out2 or out}"
-    time.sleep(2)
-    target.mkdir(parents=True, exist_ok=True)
-    return True, "bgsave (volume snapshot)"
+def dump_redis(container,target,cfg):
+    base=['docker','exec',container]
+    def cli(*args):
+        code,out=run(base+['redis-cli','--raw',*args],timeout=15)
+        if code or out.startswith(('ERR','NOAUTH','WRONGPASS')):raise ValueError('Redis command failed')
+        return out
+    before=int(cli('LASTSAVE'))
+    deadline=time.monotonic()+DUMP_TIMEOUT
+    while int(cli('TIME').splitlines()[0])<=before:
+        if time.monotonic()>deadline:raise TimeoutError()
+        time.sleep(.25)
+    if 'started' not in cli('BGSAVE').lower():raise ValueError('snapshot refused')
+    while time.monotonic()<deadline:
+        info=dict(line.split(':',1) for line in cli('INFO','persistence').splitlines() if ':' in line)
+        if info.get('rdb_bgsave_in_progress')=='0':
+            if info.get('rdb_last_bgsave_status')!='ok' or int(cli('LASTSAVE'))<=before:
+                raise ValueError('Redis did not save a new snapshot')
+            directory=cli('CONFIG','GET','dir').splitlines()[1]
+            filename=cli('CONFIG','GET','dbfilename').splitlines()[1]
+            stream(base+['cat',str(Path(directory)/filename)],target/'dump.rdb',DUMP_TIMEOUT)
+            with (target/'dump.rdb').open('rb') as f:
+                if f.read(5)!=b'REDIS':raise ValueError('invalid RDB')
+            return True,'fresh RDB'
+        time.sleep(.5)
+    raise TimeoutError()
 
 
 def run_dumps(backup_cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
-    dump_dir = Path(str(backup_cfg.get("dump_dir") or "/var/backups/agentcontrol"))
-    dump_dir.mkdir(parents=True, exist_ok=True)
-    targets = discover_databases(backup_cfg)
+    dump_dir=Path(backup_cfg['_run'])
+    targets = discover_databases(backup_cfg, strict=True)
     results: list[dict[str, Any]] = []
     all_ok = True
     for item in targets:
         container, engine = item["container"], item["engine"]
-        if engine == "postgres":
-            ok, detail = dump_postgres(container, dump_dir / container, backup_cfg)
-        elif engine in {"mariadb", "mysql"}:
-            ok, detail = dump_mariadb_mysql(container, engine, dump_dir / container, backup_cfg)
-        elif engine == "mongo":
-            ok, detail = dump_mongo(container, dump_dir / container, backup_cfg)
-        elif engine == "redis":
-            ok, detail = dump_redis(container, dump_dir / container, backup_cfg)
-        else:
-            ok, detail = False, f"unknown engine {engine}"
+        try:
+            if engine == "postgres":
+                ok, detail = dump_postgres(container, dump_dir / container, backup_cfg)
+            elif engine in {"mariadb", "mysql"}:
+                ok, detail = dump_mariadb_mysql(container, engine, dump_dir / container, backup_cfg)
+            elif engine == "mongo":
+                ok, detail = dump_mongo(container, dump_dir / container, backup_cfg)
+            elif engine == "redis":
+                ok, detail = dump_redis(container, dump_dir / container, backup_cfg)
+            else:
+                ok, detail = False, f"unknown engine {engine}"
+        except (OSError,ValueError,IndexError,subprocess.SubprocessError,EOFError) as exc:
+            ok,detail=False,f'{engine} backup failed: {type(exc).__name__}'
         size = 0
         path = dump_dir / container
         if path.is_dir():
@@ -293,43 +254,8 @@ def run_dumps(backup_cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
         log(f"dump {container} ({engine}): {'OK' if ok else 'FAILED'} — {detail}")
         if not ok:
             all_ok = False
-    prune_dumps(backup_cfg)
     return results, all_ok
 
-
-def prune_dumps(backup_cfg: dict[str, Any]) -> int:
-    dump_dir = Path(str(backup_cfg.get("dump_dir") or "/var/backups/agentcontrol"))
-    keep_days = int(backup_cfg.get("keep_dumps_days") or 7)
-    cutoff = time.time() - max(1, keep_days) * 86400
-    removed = 0
-    if dump_dir.is_dir():
-        for child in dump_dir.iterdir():
-            try:
-                if child.stat().st_mtime < cutoff:
-                    shutil.rmtree(child, ignore_errors=True)
-                    removed += 1
-            except OSError:
-                continue
-    return removed
-
-
-def snapshot_agentcontrol_state(state_dir: Path) -> Path | None:
-    """Tar /etc/agentcontrol + sqlite copies so restic picks up consistent files."""
-    backups = state_dir / "backups"
-    backups.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    archive = backups / f"agentcontrol-etc-{stamp}.tar.gz"
-    try:
-        with tarfile.open(archive, "w:gz") as tar:
-            tar.add("/etc/agentcontrol", arcname="agentcontrol")
-        archive.chmod(0o600)
-    except OSError as exc:
-        log(f"agentcontrol state snapshot failed: {exc}")
-        return None
-    return archive
-
-
-# -- restic ---------------------------------------------------------------------
 
 def restic_backup(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool, str]:
     if not env.get("RESTIC_REPOSITORY"):
@@ -342,13 +268,24 @@ def restic_backup(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool
     if excludes and Path(excludes).is_file():
         cmd += ["--exclude-file", excludes]
     cmd += [str(p) for p in (backup_cfg.get("restic") or {}).get("paths") or []]
-    code, out = run(cmd, env=env, timeout=RESTIC_TIMEOUT)
-    if code != 0:
-        return False, f"restic backup failed: {out}"
-    code, out = run([restic, "snapshots", "--latest", "1", "--compact"], env=env, timeout=300)
-    if code != 0:
-        return False, f"restic light-verify failed: {out}"
-    return True, "restic backup + light-verify OK"
+    root=Path(backup_cfg['_run'])
+    if not any(root.is_relative_to(Path(p)) for p in backup_cfg['restic']['paths']):cmd.append(str(root))
+    with tempfile.TemporaryDirectory() as tmp:
+        events=Path(tmp)/'events'
+        stream(cmd+['--json'],events,RESTIC_TIMEOUT,env=env)
+        with events.open() as f:
+            snapshot=next((e.get('snapshot_id') for e in map(json.loads,f) if e.get('message_type')=='summary'),None)
+        if not snapshot:return False,'missing snapshot id'
+        listing=Path(tmp)/'ls'
+        stream([restic,'ls','--json',snapshot,str(root)],listing,300,env=env)
+        expected={str(p):p.stat().st_size for p in root.rglob('*') if p.is_file()}
+        with listing.open() as f:
+            for node in map(json.loads,f):
+                if node.get('type')=='file' and expected.get(node['path'])==node.get('size'):
+                    expected.pop(node['path'],None)
+        if expected:return False,'snapshot missing required files'
+    backup_cfg['_snapshot']=snapshot
+    return True,f'verified snapshot {snapshot}'
 
 
 def restic_maintain(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool, str]:
@@ -366,7 +303,7 @@ def restic_maintain(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bo
     ]
     code, out = run(cmd, env=env, timeout=RESTIC_TIMEOUT)
     if code != 0:
-        return False, f"restic forget failed: {out}"
+        return False, "restic forget failed"
     mode = str(restic_cfg.get("maintain_check_mode") or "none")
     if mode == "metadata":
         code, out = run([restic, "check"], env=env, timeout=RESTIC_TIMEOUT)
@@ -376,7 +313,7 @@ def restic_maintain(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bo
     else:
         return True, "restic forget + prune OK (check skipped)"
     if code != 0:
-        return False, f"restic check failed: {out}"
+        return False, "restic check failed"
     return True, "restic maintain OK"
 
 
@@ -386,14 +323,28 @@ def restic_verify(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool
     restic = shutil.which("restic") or "/usr/bin/restic"
     restic_cfg = backup_cfg.get("restic") or {}
     mode = str(restic_cfg.get("verify_mode") or "snapshots")
-    code, out = run([restic, "snapshots", "--latest", "1", "--compact"], env=env, timeout=300)
-    if code != 0:
-        return False, f"restic snapshots failed: {out}"
+    state=Path(os.environ.get('STATE_DIR','/var/lib/agentcontrol'))
+    daily=(load_backup_status(state).get('daily') or {}).get('last_result') or {}
+    ref=backup_cfg.get('_snapshot') or daily.get('snapshot')
+    root=backup_cfg.get('_run') or daily.get('run_path')
+    if not root or not ref:return False,'No verified run available for restore'
+    root=Path(root)
+    with tempfile.TemporaryDirectory() as dest:
+        def restore(name):
+            out=Path(dest)/'restored'
+            stream([restic,'dump',ref,str(root/name)],out,RESTIC_TIMEOUT,env=env)
+            return out
+        meta=json.loads(restore('manifest.json').read_text())
+        if meta.get('run')!=root.name or meta.get('format')!='agentcontrol-1':return False,'Invalid manifest'
+        files=meta['files']
+        if not files:return False,'Empty manifest'
+        sample=next((f for f in files if f['path']=='state.tar.gz'),files[0])
+        if checksum(restore(sample['path']))!=sample['sha256']:return False,'Restore checksum mismatch'
     if mode == "subset":
         code, out = run([restic, "check", f"--read-data-subset={restic_cfg.get('verify_subset') or '0.2%'}"],
                         env=env, timeout=RESTIC_TIMEOUT)
         if code != 0:
-            return False, f"restic check failed: {out}"
+            return False, "restic check failed"
     return True, "restic verify OK"
 
 
@@ -410,17 +361,24 @@ def ping(url: str, kind: str) -> None:
             target += "/fail"
         urllib.request.urlopen(target, timeout=10)
     except Exception as exc:  # noqa: BLE001
-        log(f"healthcheck ping failed: {exc}")
+        log(f"healthcheck ping failed: {type(exc).__name__}")
 
 
 def save_status(state_dir: Path, status: dict[str, Any]) -> None:
     path = status_path(state_dir)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json_dumps(status), encoding="utf-8")
-        path.chmod(0o600)
-    except OSError as exc:
-        log(f"status save failed: {exc}")
+    previous=load_backup_status(state_dir)
+    kind=status.get('kind','daily')
+    daily=previous.get('daily',{})
+    if not daily and previous.get('kind','daily')=='daily' and previous.get('status')=='ok':
+        daily={'last_success':previous.get('last_run_ts'),'last_result':previous}
+    summary={k:previous[k] for k in ('verify','maintain') if k in previous}
+    if status['status']=='running':
+        summary['running']=status
+    elif kind=='daily':
+        daily.update(last_result=status,last_attempt=status['last_run_ts'])
+        if status['status']=='ok':daily['last_success']=status['last_run_ts']
+    else:summary[kind]=status
+    atomic_json(path,{**daily.get('last_result',{'status':'unknown'}),**summary,'daily':daily})
 
 
 def json_dumps(data: dict[str, Any]) -> str:
@@ -520,8 +478,10 @@ def main() -> int:
         print(json_dumps(load_backup_status(state_dir)))
         return 0
 
+    os.umask(0o077)
     maintain = "--maintain" in args
     verify_only = "--verify-only" in args
+    status_kind="maintain" if maintain else "verify" if verify_only else "daily"
     if not take_lock():
         log("backup already running")
         return 0
@@ -534,7 +494,7 @@ def main() -> int:
         notifier = Notifier(store, settings_notifications_file())
         env = load_restic_env(cfg)
         log(f"backup start maintain={maintain} verify_only={verify_only}")
-        save_status(state_dir, {"status": "running", "last_run_ts": started, "kind": "maintain" if maintain else "daily"})
+        save_status(state_dir, {"status": "running", "last_run_ts": started, "kind": status_kind})
 
         results: list[dict[str, Any]] = []
         dumps_ok = True
@@ -546,35 +506,41 @@ def main() -> int:
             ok, message = restic_maintain(cfg, env)
             status_kind = "maintain"
         else:
-            results, dumps_ok = run_dumps(cfg)
-            snapshot_agentcontrol_state(state_dir)
-            ok, message = restic_backup(cfg, env)
-            status_kind = "daily"
-            if not dumps_ok and ok:
-                ok = False
-                message = f"dumps failed: {results} / restic: {message}"
-            elif not dumps_ok:
-                message = f"dumps failed: {results} / restic: {message}"
-        duration = time.time() - started
-        partial = results and any(item["ok"] for item in results) and not dumps_ok
-        status_kind = "maintain" if maintain else "verify" if verify_only else "daily"
+            root=Path(cfg['dump_dir'])/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+            root.mkdir(parents=True,mode=0o700)
+            cfg['_run']=root
+            results,dumps_ok=run_dumps(cfg)
+            if not results and cfg.get('require_databases'):raise ValueError('Missing databases')
+            archive_state(state_dir,root/'state.tar.gz')
+            manifest(root,results)
+            ok,message=restic_backup(cfg,env)
+            if not results:message+='; no databases discovered'
+            if ok and dumps_ok:prune(root.parent,root,int(cfg.get('keep_dumps_days') or 7))
+        duration=time.time()-started
+        partial=bool(ok and not dumps_ok and any(item['ok'] for item in results))
+        if not dumps_ok:
+            message='Database dump failure; '+message
+            ok=False
         status = {
-            "status": ("ok_with_errors" if partial else "ok" if ok else "failed"),
+            "status": ("partial" if partial else "ok" if ok else "failed"),
             "kind": status_kind,
             "last_run_ts": started,
             "duration_s": round(duration, 1),
             "message": message[:1000],
             "containers": results,
+            'snapshot':cfg.get('_snapshot'),'run_path':str(cfg.get('_run','')),
         }
         save_status(state_dir, status)
         record_run(store, status_kind, ok, duration, message, {"containers": results})
         if cfg.get("alert_on_failure", True):
-            if ok and partial:
+            if status_kind!='daily':
+                if ok:notifier.resolve('backup:'+status_kind,status_kind+' OK',message)
+                else:notifier.notify('backup','critical',status_kind+' failed',message,key='backup:'+status_kind)
+            elif partial:
                 notifier.notify(
                     "backup", "warning", "Backup finished with dump errors", message,
                     key="backup:partial", detail=json_dumps(status)[:4000],
                 )
-                notifier.resolve("backup:daily", "Backup OK", message)
             elif ok:
                 notifier.resolve("backup:daily", "Backup OK", message)
                 notifier.resolve("backup:partial", "Dump errors resolved", message)
@@ -587,17 +553,25 @@ def main() -> int:
         log(f"backup {'OK' if ok else 'FAILED'} in {duration:.1f}s — {message[:300]}")
         return 0 if ok else 1
     except Exception as exc:  # noqa: BLE001
-        log(f"backup crashed: {exc}")
+        log(f"backup failed: {type(exc).__name__}")
         try:
             save_status(state_dir, {"status": "failed", "last_run_ts": started,
                                     "duration_s": round(time.time() - started, 1),
-                                    "message": str(exc)[:500], "containers": []})
+                                    "message": type(exc).__name__, "kind":status_kind, "containers": locals().get("results",[])})
         except Exception:  # noqa: BLE001
             pass
+        try:
+            reason=type(exc).__name__
+            record_run(store,status_kind,False,time.time()-started,reason,{})
+            if cfg.get('alert_on_failure',True):
+                notifier.notify('backup','critical','Backup failed',reason,key='backup:'+status_kind)
+        except Exception:
+            log('Failure reporting unavailable')
         return 1
     finally:
         try:
             LOCK.unlink(missing_ok=True)
+            _lock_fd.close()
         except OSError:
             pass
 

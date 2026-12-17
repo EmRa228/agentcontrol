@@ -51,15 +51,16 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | GET | `/api/folders` | session/header | projects + worker state |
 | POST | `/api/start/<name>` | session/header | start worker |
 | POST | `/api/restart/<name>` | session/header | stop + start |
-| POST | `/api/stop/<name>` | session/header | SIGTERM process group |
+| POST | `/api/stop/<name>` | session/header | Stop worker and wait for confirmed exit |
 | POST | `/api/hide/<name>` | session/header | write `.agentcontrol-ignore` |
 | POST | `/api/projects/touch/<name>` | session/header | bump recent activity |
-| GET | `/api/ready/<name>` | session/header | readiness probe |
+| GET | `/api/ready/<name>` | session/header | readiness probe; 409 when Cursor disabled |
 | GET | `/api/projects/<name>/details` | session/header | git branch/dirty/ahead-behind + worker details |
 | GET | `/api/logs/<name>` | session/header | `?tail=&bytes=&q=` worker log tail |
 | GET | `/api/logs/<name>/download` | session/header | download worker log |
 | POST | `/api/hide/<name>`, `/api/unhide/<name>` | session/header | hide/restore a project |
 | GET | `/api/hidden` | session/header | hidden projects |
+| GET/POST | `/api/settings/flags` | admin | boolean integration flags; GET/POST return effective flags |
 | GET | `/api/status` | session/header | workers + effective config |
 | GET | `/api/health` | session/header | health snapshot/checks |
 | GET | `/api/health/history?days=` | session/header | persisted health samples |
@@ -94,10 +95,13 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | GET | `/api/opencode/status` | session/header | serve + install state |
 | POST | `/api/opencode/ensure` | session/header | start serve |
 | GET/POST | `/api/opencode/install` | session/header | async install/build |
+| GET | `/api/opencode/versions` | session/header | binary/web/pin/running/verified/eligible/check time and durable job |
+| POST | `/api/opencode/update` | admin | prepare/apply an explicitly approved compatible pair |
+| POST | `/api/opencode/restart` | admin | restart only the isolated OpenCode service under the shared lock |
 | POST | `/api/opencode/open/<name>` | session/header | ensure serve + launch path |
 | GET | `/api/settings/totp` | session/header | TOTP status |
 | POST | `/api/settings/totp/{begin,enable,rotate,disable}` | session/header | TOTP lifecycle |
-| GET | `/api/settings/sync` | admin | full OpenCode settings + credentials blob for Fleet sync |
+| GET | `/api/settings/sync` | admin | full OpenCode settings + credentials blob; `?capabilities=1` returns `{version,enabled}` without secrets |
 | POST | `/api/settings/sync` | admin | apply selected OpenCode settings/credentials (`applied`/`errors`) |
 | GET/POST | `/api/opencode/model-store` | session/header | model favorites/recent store (browser merge) |
 | GET | `/api/backup` | session/header | backup config (secrets masked), status, timer, found DBs |
@@ -106,9 +110,9 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | POST | `/api/backup/settings` | admin | save backup config, rewrite timer drop-ins |
 | POST | `/api/backup/test-alert` | admin | force a `backup` event through channels |
 | GET | `/api/update/check` | session/header | compare with GitHub version |
-| GET | `/api/update/status` | session/header | local/remote + log tail |
-| POST | `/api/update/apply` | admin | detached panel update |
-| GET | `/api/fleet/bundle` | session/header | trimmed payload for Fleet |
+| GET | `/api/update/status` | session/header | local/remote/log; `?runtime=1` returns process SHA, instance ID, version and durable job |
+| POST | `/api/update/apply` | admin | legacy simple update or `{target, request_id}` immutable isolated rollout |
+| GET | `/api/fleet/bundle` | session/header | trimmed Fleet payload including per-server `features` |
 | GET | `/api/fleet/sso?token=` | **open** (single-use) | consume launch token |
 | GET | `/api/caddy/allow?domain=` | loopback only | On-Demand TLS approval |
 | GET | `/oc`, `/oc/`, `/oc/<path>` | session + same-origin | OpenCode SPA/API/SSE |
@@ -158,8 +162,11 @@ Panel `GET/POST /api/settings/sync` (admin) exchange a version-2 payload:
   never part of this payload.
 - Fleet selection (`items` in preview/pull/push/transfer):
   `{"components": ["opencode_secrets", "opencode_json", "model_store", "opencode_credentials"], "credential_ids": ["cred_…"]}`.
-  Omitted `items` means all non-empty components; omitted `credential_ids` means
-  all credentials when `opencode_credentials` is selected.
+  Direct transfer requires an explicit non-empty `components` list and, when
+  `opencode_credentials` is selected, explicit unique `credential_ids`. Missing
+  or malformed selection is rejected; it is never treated as select-all.
+  Legacy saved-entry pull/push APIs keep their compatibility behavior but are
+  deprecated and are no longer exposed by the Fleet UI.
 - Fleet `preview` returns public metadata only: component names, secret field
   names, and credential `{id, integrationID, label, active, type, methodID}` — no
   secret values. Full behavior and troubleshooting: `docs/SHARED_SETTINGS.md`.
@@ -194,8 +201,8 @@ passwords or credential secret values.
 | GET | `/api/fleet/snapshot` | refresh all + persist cache |
 | GET | `/api/fleet/cache` | cached snapshot, no writes |
 | GET | `/api/fleet/server/:id?persist=1` | refresh one server |
-| POST | `/api/fleet/update-all` | `/api/update/apply` on every non-paused server (canary-first) |
-| POST | `/api/fleet/proxy/push` | push proxy settings to all panels |
+| POST | `/api/fleet/update-all` | durable D1 rollout job (canary, max 3 concurrent, verification); requires `request_id` |
+| POST | `/api/fleet/proxy/push` | push proxy settings only to explicit selected server IDs |
 | POST | `/api/fleet/:sid/{start,restart,stop,touch}/:project` | project actions |
 | GET | `/api/fleet/:sid/ready/:project` | readiness |
 | GET/POST | `/api/fleet/:sid/opencode-install` | install OpenCode |
@@ -203,14 +210,21 @@ passwords or credential secret values.
 | GET/POST | `/api/notifications` | Fleet alert config (webhook/telegram, threshold) |
 | POST | `/api/notifications/test` | send a test alert |
 | GET | `/api/fleet/health/:id` | hourly health history samples |
-| GET/POST | `/api/fleet/settings` | list entries with public `summary` / save manual entry |
+| GET/POST | `/api/fleet/settings` | deprecated legacy saved entries (kept for compatibility; not used by UI) |
 | DELETE | `/api/fleet/settings/:key` | delete a shared entry |
 | GET | `/api/fleet/settings/preview?server=:id` | metadata of transferable OpenCode items/credentials (no secrets) |
-| POST | `/api/fleet/settings/transfer` | `{server, servers, items, restart_serve}` — copy selected items directly to explicit targets |
-| POST | `/api/fleet/settings/pull` | `{server, key?, name?, items?}` — pull selected items into encrypted KV entry |
-| POST | `/api/fleet/settings/push` | `{key, servers, items?, restart_serve}` — push selected entry items to explicit targets |
+| POST | `/api/fleet/settings/transfer` | direct copy to explicit targets; max 3 inline, larger selection requires encrypted D1 job and returns 202 |
+| POST | `/api/fleet/settings/pull` | deprecated legacy encrypted KV entry (never auto-deleted) |
+| POST | `/api/fleet/settings/push` | deprecated legacy saved-entry push |
 
-Static: `/`, `/index.html`, `/version.json` from `fleet/public`.
+| GET | `/api/fleet/jobs` | recent durable job summaries |
+| GET/DELETE | `/api/fleet/jobs/:id` | job and target states / cancel only queued targets |
+| GET | `/api/fleet/server/:id` (refresh) | read outside request for long operations |
+| GET/POST | `/api/fleet/settings/transfer` | large jobs read fresh source on each batch and stop on change (no secrets in job) |
+
+Storage is opt-in via `REGISTRY` (`kv` default, `freeze`, `d1`, `rotate`) and a D1
+`DB` binding. Fleet write API calls enforce same-origin checks. Static: `/`,
+`/index.html`, `/version.json` from the built single-file artifact.
 
 ## Error contract
 

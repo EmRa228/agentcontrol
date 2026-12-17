@@ -186,9 +186,10 @@ install_app() {
     sed -i "s|^agent_bin:.*|agent_bin: ${AGENT_PATH}|" "${CONFIG_DIR}/config.yaml"
   fi
 
+  cp "${INSTALL_DIR}/agentcontrol-oc-update.service" "${INSTALL_DIR}/agentcontrol-worker@.service" "${INSTALL_DIR}/agentcontrol-opencode.service" /etc/systemd/system/
   cp "${INSTALL_DIR}/agentcontrol.service" /etc/systemd/system/agentcontrol.service
   systemctl daemon-reload
-  systemctl enable agentcontrol
+  systemctl enable agentcontrol agentcontrol-oc-update.service
 
   # Move Flask behind the bundled Caddy before it restarts, so every install and
   # update gets HTTPS on the public port with the same layout.

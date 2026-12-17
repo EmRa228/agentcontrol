@@ -1,3 +1,8 @@
+import {rotateRegistry,migrateRegistry,exportRegistryToKv,readServers, saveServer, unlock, RegistryError} from './registry';
+import {batch} from './batch';
+import {directSelection} from './settings';
+import {advance,enqueue,jobStatus,enqueueCopy,fingerprint,history,type CopyRef} from './jobs';
+import {classify,transition} from './health';
 import fleetVersion from "../version.json";
 import {
   KV_NOTIFY,
@@ -47,6 +52,11 @@ import {
 import { generateTotpSecret, provisioningUri, verifyTotpCode } from "./totp";
 
 export interface Env {
+  DB?: D1Database;
+  REGISTRY?: 'd1'|'freeze'|'kv'|'rotate';
+  REGISTRY_OPERATION?:'verify'|'apply';
+  KEY_VERSION?:string;
+  PREVIOUS_ENC_KEY?:string;
   KV: KVNamespace;
   ASSETS: Fetcher;
   FLEET_PASSWORD: string;
@@ -54,7 +64,8 @@ export interface Env {
   FLEET_ENC_KEY?: string;
 }
 
-interface StoredServer {
+export interface StoredServer {
+  revision?:number;
   id: string;
   name: string;
   url: string;
@@ -197,38 +208,6 @@ function normalizeUrl(raw: string): string {
 
 const loginAttempts = new Map<string, { count: number; first: number }>();
 
-async function readServers(kv: KVNamespace, env?: Env): Promise<StoredServer[]> {
-  const raw = await kv.get(KV_KEY);
-  if (!raw) return [];
-  try {
-    const data = JSON.parse(raw) as ServerRecord;
-    const servers = data.servers || [];
-    if (env?.FLEET_ENC_KEY) {
-      for (const server of servers) {
-        try {
-          server.password = await revealSecret(server.password, env);
-        } catch {
-          server.password = "";
-        }
-      }
-    }
-    return servers;
-  } catch {
-    return [];
-  }
-}
-
-async function writeServers(kv: KVNamespace, servers: StoredServer[], env?: Env): Promise<void> {
-  let stored = servers;
-  if (env?.FLEET_ENC_KEY) {
-    stored = await Promise.all(
-      servers.map(async (server) => ({ ...server, password: await protectSecret(server.password, env) })),
-    );
-  }
-  const payload: ServerRecord = { servers: stored };
-  await kv.put(KV_KEY, JSON.stringify(payload));
-}
-
 async function readRecentProjects(kv: KVNamespace): Promise<RecentProject[]> {
   const raw = await kv.get(KV_RECENT);
   if (!raw) return [];
@@ -279,7 +258,7 @@ async function touchServerAccess(kv: KVNamespace, serverId: string, env?: Env): 
   const idx = servers.findIndex((s) => s.id === serverId);
   if (idx < 0) return;
   servers[idx].lastAccessedAt = Date.now();
-  await writeServers(kv, servers, env);
+  if(env)await saveServer(env,servers,serverId,'touch');
 }
 
 function authHeadersFor(server: StoredServer): Record<string, string> {
@@ -307,7 +286,7 @@ async function migrateServerToHttps(kv: KVNamespace, env: Env, server: StoredSer
     if (idx < 0 || servers[idx].url.startsWith("https://")) return;
     if (servers[idx].url.replace(/\/$/, "") !== server.url.replace(/\/$/, "")) return;
     servers[idx].url = httpsBase;
-    await writeServers(kv, servers, env);
+    await saveServer(env,servers,server.id,'metadata');
   } catch {
     /* best effort */
   }
@@ -324,7 +303,7 @@ async function proxyAgent(
   const init: RequestInit = {
     method,
     headers: {
-      ...authHeadersFor(server),
+      ...authHeadersFor(await unlock(server,env)),
       Accept: "application/json",
     },
     // Handle the panel's HTTP -> HTTPS redirect ourselves so the auth header
@@ -345,7 +324,7 @@ async function proxyAgent(
   } catch (e) {
     // A stored http:// URL may now be a TLS-only panel port. Retry over https
     // so certificates can be enabled without editing every Fleet entry first.
-    if (!httpsBase) throw e;
+    if (!httpsBase || method!=="GET") throw e;
     res = await send(httpsBase);
     if (env && res.ok) await migrateServerToHttps(env.KV, env, server, httpsBase);
     return res;
@@ -577,6 +556,8 @@ function buildOverview(snapshots: Array<Record<string, unknown>>) {
 
   for (const s of snapshots) {
     const name = String(s.name || s.id);
+    if(s.paused)continue;
+    if(s.condition && !['healthy','offline'].includes(String(s.condition)))alerts.push({level:s.condition==='warning'?'warn':'error',server:name,message:String(s.condition)});
     if (s.online) {
       online += 1;
       const summary = s.summary as { workers?: number } | undefined;
@@ -597,7 +578,7 @@ function buildOverview(snapshots: Array<Record<string, unknown>>) {
         alerts.push({ level: "warn", server: name, message: `High disk: ${sys?.disk_root?.percent}%` });
       }
     } else {
-      offline += 1;
+      if(!s.condition || s.condition==='offline')offline += 1;
       alerts.push({ level: "error", server: name, message: String(s.error || "Server offline") });
     }
   }
@@ -632,7 +613,7 @@ function aggregateRecentProjects(
 ): RecentProject[] {
   const fromSnapshots: RecentProject[] = [];
   for (const s of snapshots) {
-    if (!s.online) continue;
+    if (!s.online || s.paused) continue;
     const folders = (s.folders || []) as Array<{
       name: string;
       running?: boolean;
@@ -655,7 +636,9 @@ function aggregateRecentProjects(
     }
   }
   const merged = new Map<string, RecentProject>();
+  const activeIds=new Set(snapshots.filter(s=>s.online&&!s.paused).map(s=>s.id));
   for (const item of [...kvRecent, ...fromSnapshots]) {
+    if(!activeIds.has(item.serverId))continue;
     const key = `${item.serverId}:${item.project}`;
     const existing = merged.get(key);
     const itemTs = activityTs(item.touchedAt);
@@ -675,6 +658,9 @@ function aggregateRecentProjects(
   return [...merged.values()].sort((a, b) => activityTs(b.touchedAt) - activityTs(a.touchedAt)).slice(0, limit);
 }
 
+function publicHealth(h:any){
+  return {status:h?.status,certificate:{days_left:h?.certificate?.days_left},disk:{percent:h?.disk?.percent},checks:Array.isArray(h?.checks)?h.checks.map((c:any)=>({key:c?.key,status:c?.status})):[]};
+}
 async function snapshotOneServer(server: StoredServer, env?: Env) {
   const base = {
     id: server.id,
@@ -689,18 +675,19 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
   try {
     const bundleRes = await proxyAgent(server, "/api/fleet/bundle", "GET", undefined, env);
     if (bundleRes.status === 401) {
-      return { ...base, online: false, error: "auth failed — re-authenticate this server", auth_required: true };
+      return { ...base, online: false, condition:"auth_required", error: "auth failed — re-authenticate this server", auth_required: true };
     }
     if (!bundleRes.ok) {
       return {
         ...base,
         online: false,
-        error: bundleRedirectHint(bundleRes.status),
+        condition:classify(bundleRes.status),error: bundleRedirectHint(bundleRes.status),
       };
     }
     const raw = await bundleRes.text();
     let bundle: {
       system?: Record<string, unknown>;
+      features?: Record<string, boolean>;
       folders?: unknown[];
       history?: unknown[];
       version?: VersionInfo;
@@ -712,8 +699,9 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
     try {
       bundle = JSON.parse(raw) as typeof bundle;
     } catch {
-      return { ...base, online: false, error: "invalid JSON (response truncated?)" };
+      return { ...base, online: false, condition:"unknown", error: "invalid JSON (response truncated?)" };
     }
+    if(!bundle?.system||!Array.isArray(bundle.folders)|| (bundle.features && ['cursor_enabled','opencode_enabled'].some(k=>typeof bundle.features?.[k]!=='boolean')))return {...base,online:false,condition:'unknown',error:'Invalid bundle'};
     const system = bundle.system || {};
     const folders = (bundle.folders || []) as Array<Record<string, unknown>>;
     const cpu = system.cpu as { percent?: number; load_percent?: number; cores?: number } | undefined;
@@ -733,14 +721,15 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
     const ip = system.ip as string | undefined;
     return {
       ...base,
+      condition:classify(200,bundle.health),checked_at:Date.now(),features:bundle.features?{cursor_enabled:bundle.features.cursor_enabled,opencode_enabled:bundle.features.opencode_enabled}:undefined,
       online: true,
       version: bundle.version?.version || panel?.version || null,
       hostname: hostname || null,
       ip: ip || null,
-      proxy: bundle.proxy || null,
-      health: bundle.health || null,
-      agent: bundle.agent || null,
-      opencode: bundle.opencode || null,
+      proxy:{enabled:bundle.proxy?.enabled===true,listening:bundle.proxy?.listening===true},
+      health:publicHealth(bundle.health),
+      agent:{version:bundle.agent?.version},
+      opencode:{version:bundle.opencode?.version,pinned:bundle.opencode?.pinned,web_version:bundle.opencode?.web_version,healthy:bundle.opencode?.healthy===true},
       summary: {
         cpu: cpu?.percent ?? null,
         load_pct: cpu?.load_percent ?? null,
@@ -754,18 +743,18 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
         workers: panel?.running_workers ?? 0,
         projects: panel?.project_count ?? folders.length,
       },
-      system,
-      folders,
-      history: bundle.history || [],
+      system:{cpu:{percent:cpu?.percent},memory:{percent:memory?.percent},disk_root:{percent:disk?.percent}},
+      folders:folders.map(f=>({name:String(f.name),running:f.running===true,ready:f.ready===true,mtime:f.mtime,touched_at:f.touched_at,touched_relative:f.touched_relative,mtime_relative:f.mtime_relative,worker_id:f.worker_id})),
+      history:[],
     };
   } catch (e) {
-    return { ...base, online: false, error: String(e) };
+    return { ...base, online: false, condition:e instanceof RegistryError?e.message:"offline", error: e instanceof RegistryError ? e.message : "unreachable" };
   }
 }
 
 async function buildFleetSnapshot(kv: KVNamespace, env?: Env) {
   const servers = await readServers(kv, env);
-  const snapshots = await Promise.all(servers.map((server) => snapshotOneServer(server, env)));
+  const snapshots = await batch(servers, server => snapshotOneServer(server,env));
   const sorted = sortSnapshotsByRecent(snapshots);
   const recentKv = await readRecentProjects(kv);
   const recentProjects = aggregateRecentProjects(sorted, recentKv, 10);
@@ -821,7 +810,7 @@ async function reconcileSnapshotWithRegistry(kv: KVNamespace, cached: Record<str
 
   for (const entry of serverList) {
     const reg = registered.find((s) => s.id === String(entry.id));
-    if (reg) entry.paused = Boolean(reg.paused);
+    if(reg){Object.assign(entry,publicServer(reg));if(reg.paused)Object.assign(entry,pausedServerSnapshot(reg),{folders:[],condition:'paused'});}
   }
 
   const sorted = sortSnapshotsByRecent(serverList as Array<{ id: string; lastAccessedAt?: number }>);
@@ -892,73 +881,40 @@ async function refreshFleetServer(kv: KVNamespace, serverId: string, persist = f
   return { server: snapshot, snapshot: payload };
 }
 
-async function pushProxyToServers(kv: KVNamespace, config: Record<string, unknown>, env?: Env) {
-  const servers = await readServers(kv, env);
-  const results = [];
-  for (const server of servers.filter((s) => !s.paused)) {
-    try {
-      const res = await proxyAgent(server, "/api/proxy/pool", "POST", config, env);
-      results.push({
-        server: server.name,
-        id: server.id,
-        ok: res.ok,
-        status: res.status,
-        body: await readJsonSafe(res),
-      });
-    } catch (e) {
-      results.push({ server: server.name, id: server.id, ok: false, error: String(e) });
-    }
-  }
-  return results;
+async function pushTargets(env: Env, ids: string[], path:string, body:object) {
+  const servers=await readServers(env.KV,env);
+  return batch(ids,async id=>{
+    const s=servers.find(x=>x.id===id);
+    const base={server:s?.name||id,id,ok:false};
+    if(!s||s.paused)return {...base,error:'Unavailable'};
+    try{
+      if(path==='/api/settings/sync'){
+        const cap=await proxyAgent(s,'/api/settings/sync?capabilities=1','GET',undefined,env);
+        const info=await cap.json<{version?:number;enabled?:boolean}>().catch(()=>null);
+        if(!cap.ok||info?.version!==2||info.enabled===false)return {...base,error:cap.status===401?'Sign in required':'Check permissions and integration'};
+      }
+      const response=await proxyAgent(s,path,'POST',body,env);
+      const data=await readJsonSafe(response) as {ok?:boolean;applied?:string[]}|null;
+      const sync=path==='/api/settings/sync';
+      const ok=response.status===200 && !!data && typeof data==='object' && (sync?
+        data.ok===true && Array.isArray(data.applied) && Object.keys(body).filter(k=>k!=='version'&&k!=='restart_serve').every(k=>data.applied!.includes(k)):
+        data.ok===true);
+      return {...base,ok,status:response.status,error:ok?undefined:response.status===401?'Sign in required':response.status===207?'Partially applied':'Check destination'};
+    }catch{return {...base,error:'Unknown outcome — verify destination'};}
+  });
 }
-
-async function pushSharedToServers(
-  kv: KVNamespace,
-  payload: SyncPayload,
-  serverIds: string[],
-  restartServe: boolean,
-  env: Env,
-) {
-  const servers = await readServers(kv, env);
-  const body = { ...payload, restart_serve: restartServe };
-  const results = [];
-  for (const serverId of serverIds) {
-    const server = servers.find((s) => s.id === serverId);
-    if (!server) {
-      results.push({ server: serverId, id: serverId, ok: false, status: 404, error: "server not found" });
-      continue;
-    }
-    if (server.paused) {
-      results.push({ server: server.name, id: server.id, ok: false, status: 409, error: "server is paused" });
-      continue;
-    }
-    try {
-      const res = await proxyAgent(server, "/api/settings/sync", "POST", body, env);
-      const responseBody = await readJsonSafe(res);
-      const panelOk =
-        !responseBody || typeof responseBody !== "object" || (responseBody as Record<string, unknown>).ok !== false;
-      results.push({
-        server: server.name,
-        id: server.id,
-        ok: res.ok && panelOk,
-        status: res.status,
-        body: responseBody,
-      });
-    } catch (e) {
-      results.push({ server: server.name, id: server.id, ok: false, error: String(e) });
-    }
-  }
-  return results;
+function pushSharedToServers(kv:KVNamespace,payload:SyncPayload,ids:string[],restart:boolean,env:Env){
+  return pushTargets(env,ids,'/api/settings/sync',{...payload,restart_serve:restart});
 }
 
 async function pullSharedFromServer(kv: KVNamespace, serverId: string, env: Env) {
   const servers = (await readServers(kv, env));
   const server = servers.find((s) => s.id === serverId);
-  if (!server) return { error: "unknown server id" };
+  if (!server || server.paused) return { error: "unavailable source" };
   try {
     const res = await proxyAgent(server, "/api/settings/sync", "GET", undefined, env);
     const data = (await readJsonSafe(res)) as Record<string, unknown>;
-    if (!res.ok) return { error: `panel responded ${res.status}`, detail: data };
+    if (!res.ok || data?.version !== 2 || data.enabled===false) return { error: `Incompatible source or access denied (${res.status})` };
     const credentials = Array.isArray(data.opencode_credentials)
       ? (data.opencode_credentials as SharedCredential[])
       : [];
@@ -971,77 +927,12 @@ async function pullSharedFromServer(kv: KVNamespace, serverId: string, env: Env)
     };
     const warning =
       typeof data.opencode_credentials_error === "string" && data.opencode_credentials_error
-        ? data.opencode_credentials_error
+        ? "Accounts unavailable — check source"
         : undefined;
     return { payload, source: server.name, ...(warning ? { warning } : {}) };
   } catch (e) {
-    return { error: String(e) };
+    return { error: "Source unavailable" };
   }
-}
-
-async function updateAllPanels(kv: KVNamespace, env?: Env) {
-  const servers = (await readServers(kv, env)).filter((s) => !s.paused);
-  const results: Array<Record<string, unknown>> = [];
-  if (!servers.length) return results;
-
-  const updateOne = async (server: StoredServer) => {
-    try {
-      const res = await proxyAgent(server, "/api/update/apply", "POST", undefined, env);
-      return {
-        server: server.name,
-        id: server.id,
-        ok: res.ok || res.status === 202,
-        status: res.status,
-        body: await readJsonSafe(res),
-      };
-    } catch (e) {
-      return { server: server.name, id: server.id, ok: false, error: String(e) };
-    }
-  };
-
-  const canary = servers[0];
-  let before = "";
-  try {
-    const res = await proxyAgent(canary, "/health", "GET", undefined, env);
-    if (res.ok) before = String(((await res.json()) as { version?: string }).version || "");
-  } catch {
-    /* canary may be offline; update result will report it */
-  }
-  const first: Record<string, unknown> = { ...(await updateOne(canary)), canary: true };
-  results.push(first);
-  if (!(first.ok as boolean)) {
-    results.push({ skipped: true, reason: "canary update failed — remaining servers untouched" });
-    return results;
-  }
-  // Wait for the canary to come back healthy (up to 2 minutes).
-  let healthy = false;
-  const deadline = Date.now() + 120_000;
-  const startedAt = Date.now();
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 5000));
-    try {
-      const res = await proxyAgent(canary, "/health", "GET", undefined, env);
-      if (res.ok) {
-        const version = String(((await res.json()) as { version?: string }).version || "");
-        // A no-op update restarts the panel without changing the version; accept
-        // it once the panel has stayed healthy for a grace period.
-        if (!before || version !== before || Date.now() - startedAt > 45_000) {
-          healthy = true;
-          break;
-        }
-      }
-    } catch {
-      /* keep waiting */
-    }
-  }
-  if (!healthy) {
-    results.push({ canary: true, ok: false, error: "canary did not become healthy; rollout stopped" });
-    return results;
-  }
-  for (const server of servers.slice(1)) {
-    results.push(await updateOne(server));
-  }
-  return results;
 }
 
 function serverUrlFor(server: StoredServer): string {
@@ -1179,6 +1070,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return response;
   }
 
+  if(!['GET','HEAD'].includes(request.method)&&!sameOriginRequest(request))return json({error:'cross-origin request rejected'},403);
   const authErr = await requireFleetAuth(request, env);
   if (authErr) return authErr;
 
@@ -1285,7 +1177,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
 
   if (path === "/api/notifications" && request.method === "GET") {
-    return json({ config: publicNotifyConfig(await readNotifyConfig(env.KV)) });
+    const delivery=await batch(await readServers(env.KV,env),async s=>({name:s.name,results:JSON.parse(await env.KV.get(`${KV_HEALTH_STATE}:${s.id}`)||'{}').lastDelivery}));
+    return json({ config: publicNotifyConfig(await readNotifyConfig(env.KV)),delivery });
   }
 
   if (path === "/api/notifications" && request.method === "POST") {
@@ -1311,8 +1204,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (path === "/api/notifications/test" && request.method === "POST") {
     const config = await readNotifyConfig(env.KV);
-    await notifyFleet(config, "info", "AgentControl Fleet test", `Test notification from ${new URL(request.url).host}`);
-    return json({ ok: true });
+    const delivery=await notifyFleet({...config,min_severity:'info'},'info','AgentControl Fleet test','Delivery test');
+    const ok=Object.keys(delivery).length>0&&Object.values(delivery).every(d=>d.ok);
+    return json({ok,delivery,error:ok?undefined:'No delivery or channel failed'},ok?200:502);
   }
 
   const healthHistoryMatch = path.match(/^\/api\/fleet\/health\/([^/]+)$/);
@@ -1363,7 +1257,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       );
     }
     servers.push(entry);
-    await writeServers(env.KV, servers, env);
+    await saveServer(env, servers,entry.id,'create');
     const refreshed = await refreshFleetServer(env.KV, entry.id, true, env);
     if ("error" in refreshed) {
       return json({ server: publicServer(entry), warning: "saved but snapshot refresh failed" });
@@ -1388,7 +1282,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     server.credential = result.credential;
     server.credentialType = result.credentialType;
     server.authRequired = false;
-    await writeServers(env.KV, servers, env);
+    await saveServer(env,servers,server.id,'auth');
     const refreshed = await refreshFleetServer(env.KV, server.id, true, env);
     if ("error" in refreshed) return json({ ok: true, server: publicServer(server) });
     return json({ ok: true, server: publicServer(server), snapshot: refreshed.snapshot });
@@ -1397,8 +1291,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   const deleteMatch = path.match(/^\/api\/servers\/([^/]+)$/);
   if (deleteMatch && request.method === "DELETE") {
     const id = deleteMatch[1];
-    const servers = (await readServers(env.KV, env)).filter((s) => s.id !== id);
-    await writeServers(env.KV, servers, env);
+    await saveServer(env,await readServers(env.KV,env),id,'delete');
     await removeServerFromSnapshot(env.KV, id);
     return json({ ok: true });
   }
@@ -1412,7 +1305,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (idx < 0) return json({ error: "server not found" }, 404);
     const nextPaused = data.paused !== undefined ? Boolean(data.paused) : !servers[idx].paused;
     servers[idx].paused = nextPaused;
-    await writeServers(env.KV, servers, env);
+    await saveServer(env,servers,id,'metadata');
     const refreshed = await refreshFleetServer(env.KV, id, true, env);
     if ("error" in refreshed) {
       return json({ ok: true, server: publicServer(servers[idx]) });
@@ -1447,13 +1340,20 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
 
   if (path === "/api/fleet/update-all" && request.method === "POST") {
-    const results = await updateAllPanels(env.KV, env);
-    return json({ ok: true, results });
+    return enqueue(env,await request.json().catch(()=>({})));
+  }
+  if(path==='/api/fleet/jobs'&&request.method==='GET')return history(env);
+  const job=path.match(/^\/api\/fleet\/jobs\/([a-f0-9]{32})$/);
+  if(job&&['GET','DELETE'].includes(request.method)){
+    return jobStatus(env,job[1],request.method==='DELETE');
   }
 
   if (path === "/api/fleet/proxy/push" && request.method === "POST") {
     const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const results = await pushProxyToServers(env.KV, data, env);
+    if(!data||typeof data!=='object')return json({error:'Invalid request'},400);
+    const {servers,...config}=data;
+    if(!Array.isArray(servers)||!servers.length||servers.length>12||servers.some(id=>typeof id!=='string'))return json({error:'Select servers'},400);
+    const results=await pushTargets(env,[...new Set(servers)],'/api/proxy/pool',config);
     return json({ ok: results.every((r) => r.ok), results });
   }
 
@@ -1504,17 +1404,24 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (path === "/api/fleet/settings/transfer" && request.method === "POST") {
     const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const serverId = String(data.server || "");
-    const serverIds = Array.isArray(data.servers) ? (data.servers as string[]).map(String) : [];
-    if (!serverId) return json({ error: "source server is required" }, 400);
-    if (!serverIds.length) return json({ error: "select at least one target server" }, 400);
+    if(!data||typeof data.server!=='string'||!Array.isArray(data.servers)||data.servers.some(id=>typeof id!=='string'))return json({error:'Invalid selection'},400);
+    const serverId = data.server;
+    const serverIds = data.servers as string[];
+    const ids = [...new Set(serverIds)];
+    if (!serverId || !ids.length || ids.includes(serverId) || (data.servers as unknown[]).some(id=>typeof id!=='string'||!id)) return json({error:'Select distinct servers'},400);
     const result = await pullSharedFromServer(env.KV, serverId, env);
-    if ("error" in result) return json(result, 502);
-    const payload = filterPayload(result.payload, parseSelection(data.items));
-    if (!hasSyncPayload(payload)) {
-      return json({ error: "nothing selected or source has no matching settings" }, 400);
+    if ('error' in result) return json(result,502);
+    const payload=directSelection(data.items,result.payload);
+    if (!payload || (result.warning && payload.opencode_credentials)) return json({error:'Selection unavailable. Refresh source.'},409);
+    if(ids.length>3){
+      if(!env.FLEET_ENC_KEY||ids.length>40)return json({error:'Select up to three servers or configure encrypted D1 jobs (max 40).'},409);
+      const servers=await readServers(env.KV,env);
+      if(ids.some(id=>!servers.find(s=>s.id===id&&!s.paused)))return json({error:'Invalid destinations'},400);
+      const summary=summarizePayload(payload);
+      const ref={server:serverId,components:summary.components,credential_ids:summary.credentials.map(c=>c.id),restart:data.restart_serve===true,fingerprint:await fingerprint(env,payload)};
+      return enqueueCopy(env,ids,ref,data.request_id);
     }
-    const results = await pushSharedToServers(env.KV, payload, serverIds, Boolean(data.restart_serve), env);
+    const results=await pushSharedToServers(env.KV,payload,ids,data.restart_serve===true,env);
     return json({
       ok: results.length > 0 && results.every((r) => r.ok),
       source: result.source,
@@ -1576,10 +1483,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (startMatch && request.method === "POST") {
     const [, serverId, project] = startMatch;
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
-    if (!server) return json({ error: "server not found" }, 404);
+    if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
     await touchRecentProject(env.KV, server, decodeURIComponent(project), true);
-    const res = await proxyAgent(server, `/api/start/${encodeURIComponent(project)}`, "POST", undefined, env);
+    const res = await proxyAgent(server, `/api/start/${encodeURIComponent(decodeURIComponent(project))}`, "POST", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
 
@@ -1587,10 +1494,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (restartMatch && request.method === "POST") {
     const [, serverId, project] = restartMatch;
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
-    if (!server) return json({ error: "server not found" }, 404);
+    if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
     await touchRecentProject(env.KV, server, decodeURIComponent(project), true);
-    const res = await proxyAgent(server, `/api/restart/${encodeURIComponent(project)}`, "POST", undefined, env);
+    const res = await proxyAgent(server, `/api/restart/${encodeURIComponent(decodeURIComponent(project))}`, "POST", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
 
@@ -1598,10 +1505,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (stopMatch && request.method === "POST") {
     const [, serverId, project] = stopMatch;
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
-    if (!server) return json({ error: "server not found" }, 404);
+    if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
     await updateRecentProject(env.KV, server, decodeURIComponent(project), { running: false });
-    const res = await proxyAgent(server, `/api/stop/${encodeURIComponent(project)}`, "POST", undefined, env);
+    const res = await proxyAgent(server, `/api/stop/${encodeURIComponent(decodeURIComponent(project))}`, "POST", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
 
@@ -1609,10 +1516,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (touchMatch && request.method === "POST") {
     const [, serverId, project] = touchMatch;
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
-    if (!server) return json({ error: "server not found" }, 404);
+    if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
     await touchRecentProject(env.KV, server, decodeURIComponent(project));
-    await proxyAgent(server, `/api/projects/touch/${encodeURIComponent(project)}`, "POST", undefined, env);
+    await proxyAgent(server, `/api/projects/touch/${encodeURIComponent(decodeURIComponent(project))}`, "POST", undefined, env);
     return json({ ok: true });
   }
 
@@ -1620,8 +1527,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (readyMatch && request.method === "GET") {
     const [, serverId, project] = readyMatch;
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
-    if (!server) return json({ error: "server not found" }, 404);
-    const res = await proxyAgent(server, `/api/ready/${encodeURIComponent(project)}`, "GET", undefined, env);
+    if (!server || server.paused) return json({ error: "server unavailable" }, 409);
+    const res = await proxyAgent(server, `/api/ready/${encodeURIComponent(decodeURIComponent(project))}`, "GET", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
 
@@ -1629,7 +1536,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (opencodeInstallMatch && (request.method === "GET" || request.method === "POST")) {
     const [, serverId] = opencodeInstallMatch;
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
-    if (!server) return json({ error: "server not found" }, 404);
+    if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     const res = await proxyAgent(server, "/api/opencode/install", request.method, undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
@@ -1639,7 +1546,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const [, serverId, projectSegment] = opencodeMatch;
     const project = decodeURIComponent(projectSegment);
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
-    if (!server) return json({ error: "server not found" }, 404);
+    if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
     await touchRecentProject(env.KV, server, project, true);
     const res = await proxyAgent(
@@ -1686,97 +1593,28 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   return json({ error: "not found" }, 404);
 }
 
+async function prepareCopy(env:Env,ref:CopyRef){
+  const fresh=await pullSharedFromServer(env.KV,ref.server,env);
+  if('error' in fresh)return null;
+  const payload=directSelection(ref,fresh.payload);
+  if(!payload||(payload.opencode_credentials&&fresh.warning)||await fingerprint(env,payload)!==ref.fingerprint)return null;
+  return async(id:string)=>{
+    const [r]=await pushSharedToServers(env.KV,payload,[id],ref.restart,env);
+    return r.ok?'applied':r.error?.startsWith('Unknown')?'unknown':r.error==='Partially applied'?'partial':'failed';
+  };
+}
 async function scheduledHealthCheck(env: Env): Promise<void> {
   const config = await readNotifyConfig(env.KV);
   const servers = (await readServers(env.KV, env)).filter((server) => !server.paused);
-  await Promise.all(
-    servers.map(async (server) => {
-      const stateKey = `${KV_HEALTH_STATE}:${server.id}`;
-      let state: {
-        status?: string;
-        consecutive?: number;
-        notified?: boolean;
-        lastCheck?: number;
-        lastSample?: number;
-      } = {};
-      try {
-        const raw = await env.KV.get(stateKey);
-        state = raw ? JSON.parse(raw) : {};
-      } catch {
-        state = {};
-      }
-      let ok = false;
-      let health: Record<string, unknown> = {};
-      let error = "";
-      try {
-        const res = await proxyAgent(server, "/api/health", "GET", undefined, env);
-        ok = res.ok;
-        if (ok) health = (await res.json()) as Record<string, unknown>;
-        else error = bundleRedirectHint(res.status);
-      } catch (e) {
-        error = String(e);
-      }
-      const now = Date.now();
-      if (ok) {
-        if (state.status === "down" && state.notified && config.events.recovered) {
-          await notifyFleet(
-            config,
-            "info",
-            `${server.name} recovered`,
-            `${server.name} (${serverUrlFor(server)}) is responding again.`,
-          );
-        }
-        const shouldWrite = state.status !== "ok" || Boolean(state.consecutive) || !state.lastCheck;
-        const shouldSample = !state.lastSample || now - state.lastSample > 3_600_000;
-        state = { ...state, status: "ok", consecutive: 0, notified: false, lastCheck: now };
-        if (shouldSample) {
-          state.lastSample = now;
-          try {
-            const rawHistory = await env.KV.get(KV_HEALTH_PREFIX + server.id);
-            const history = rawHistory ? (JSON.parse(rawHistory) as Array<Record<string, unknown>>) : [];
-            history.push({
-              t: now,
-              status: health.status || "ok",
-              uptime_seconds: health.uptime_seconds ?? null,
-              workers_running: health.workers_running ?? null,
-              disk: (health.disk as { percent?: number } | undefined)?.percent ?? null,
-              cert_days: (health.certificate as { days_left?: number } | undefined)?.days_left ?? null,
-            });
-            await env.KV.put(KV_HEALTH_PREFIX + server.id, JSON.stringify(history.slice(-168)));
-          } catch {
-            /* history is best-effort */
-          }
-        }
-        if (shouldWrite || shouldSample) await env.KV.put(stateKey, JSON.stringify(state));
-      } else {
-        const consecutive = (state.consecutive || 0) + 1;
-        const down = consecutive >= Math.max(1, config.fail_threshold || 2);
-        const alreadyDown = state.status === "down";
-        if (down && !state.notified && config.events.down) {
-          await notifyFleet(
-            config,
-            "critical",
-            `${server.name} is down`,
-            `${server.name} (${serverUrlFor(server)}) failed ${consecutive} checks: ${error || "unreachable"}`,
-          );
-        }
-        // Once a server is marked down, stop writing on every cron tick: one
-        // failure write is enough until it recovers or crosses the threshold.
-        if (!alreadyDown) {
-          await env.KV.put(
-            stateKey,
-            JSON.stringify({
-              ...state,
-              status: down ? "down" : "unknown",
-              consecutive,
-              notified: down ? true : Boolean(state.notified),
-              lastCheck: now,
-            }),
-          );
-        }
-      }
-    }),
-  );
+  await batch(servers,async server=>{
+    let observed='offline',health;
+    try{
+      const r=await proxyAgent(server,'/api/health','GET',undefined,env);
+      health=r.ok?await r.json().catch(()=>null):null;
+      observed=classify(r.status,health);
+    }catch(e){if(e instanceof RegistryError)observed=e.message;}
+    await transition(env.KV,`${KV_HEALTH_STATE}:${server.id}`,KV_HEALTH_PREFIX+server.id,config,server.name,observed,health);
+  });
 }
 
 export default {
@@ -1784,7 +1622,8 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith("/api/")) {
-      return handleApi(request, env, url);
+      try { return await handleApi(request,env,url); }
+      catch(e){if(e instanceof RegistryError)return json({error:e.message},409);throw e;}
     }
 
     if (url.pathname === "/version.json") {
@@ -1816,6 +1655,14 @@ export default {
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(scheduledHealthCheck(env));
+    if(_event.cron==='* * * * *'){
+      if(env.REGISTRY==='d1')ctx.waitUntil(advance(env,proxyAgent,ref=>prepareCopy(env,ref)));
+      if(env.REGISTRY_OPERATION && (env.REGISTRY==='freeze'||env.REGISTRY==='rotate')){
+        const dry=env.REGISTRY_OPERATION!=='apply';
+        const run=env.REGISTRY==='rotate'?rotateRegistry:env.REGISTRY_OPERATION.startsWith('export')?exportRegistryToKv:migrateRegistry;
+        ctx.waitUntil(run(env,dry).then(result=>console.log('registry verification',result)));
+      }
+    }
+    else ctx.waitUntil(scheduledHealthCheck(env));
   },
 };

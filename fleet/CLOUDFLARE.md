@@ -80,11 +80,48 @@ Constants in `fleet/public/index.html`: `POLL_MS = 60000`, `REGISTRY_POLL_EVERY 
 | `fleet_shared_settings` | Shared settings entries: metadata + AES-GCM encrypted payload (OpenCode settings + credentials) | Explicit pull/save/delete; **not** polling or push |
 | `fleet_ui_html` / `fleet_ui_version` | Cached UI from GitHub | CI deploy, manual “Update fleet UI” |
 
-### Health cron
+### Health and job crons
 
-`*/5 * * * *` fetches `/api/health` per server (one KV read). State writes happen
-only on transitions or while failures accumulate; history is appended at most once
-per hour per server. Do not lower the interval without re-estimating writes.
+`*/5 * * * *` fetches `/api/health` per server (one KV read per server and per
+visible-tab sample). State writes happen only on transitions, while failures
+accumulate, or while an undelivered channel needs retry; history is appended at
+most once per hour per server. Successful channel deliveries are not repeated
+when retrying a failed second channel. Do not lower the interval without
+re-estimating writes.
+
+`* * * * *` advances at most one durable D1 job (rollout or large direct-copy),
+using a 4-minute lease and at most 3 concurrent targets. Jobs and per-target
+states live in D1, not KV; job status polling is lightweight and separate from
+the 5-minute health cron.
+
+### Optional D1 registry and KV cost per N servers
+
+KV-only mode touches one `servers` value (legacy full list) on add/auth/pause/
+delete/touch; with N servers a list rewrite is O(N) serialized JSON and is not a
+transactional store for concurrent touches/reauths. D1 mode replaces those writes
+with row revisions and small SQL updates (O(1) per changed server, plus one
+snapshot KV write on explicit persist). KV still stores O(1) snapshot/auth keys
+regardless of N. Estimate: a 30-server dashboard polling one server/minute
+reads only snapshot + 1 server (~2 KV reads/min/tab), while writes happen only on
+changes/manual refresh; 3 tabs share a 55–60 s local sample lock and hidden tabs
+do no polling. D1 is paid-plan or included quota dependent — verify current
+Cloudflare D1 row read/write pricing before enabling; if D1 is absent keep the
+default `kv` registry rather than provisioning an empty binding.
+
+Operator D1 rollout (run only with writes frozen):
+
+```bash
+cd fleet
+npx wrangler d1 execute agentcontrol-fleet --file migrations/0001_registry.sql --remote
+# set REGISTRY=freeze and REGISTRY_OPERATION=verify, trigger cron, inspect count/IDs/decryptability
+# set REGISTRY_OPERATION=apply, trigger cron; verify, then set REGISTRY=d1
+# rollback after new writes: freeze, REGISTRY_OPERATION=export-verify then export-apply, set REGISTRY=kv
+```
+
+Never point `REGISTRY=d1` at a missing/empty database or replace the key without
+the rotation steps in `docs/OPERATIONS.md`. The migration backups are encrypted
+and preserve existing ciphertext; key rotation updates `key_version` after a
+verified read. `fleet_shared_settings` is legacy-only and safely left untouched.
 
 ### API endpoints and KV impact
 
@@ -97,12 +134,14 @@ per hour per server. Do not lower the interval without re-estimating writes.
 | `DELETE /api/servers/:id` | servers + snapshot | servers + snapshot |
 | `POST /api/servers/:id/pause` | servers + snapshot | servers + optional snapshot |
 | `POST /api/fleet/.../start\|stop` | servers + recent | recent (+ touch server list) |
-| `POST /api/fleet/update-all` | servers | **none** |
+| `POST /api/fleet/update-all` | servers + D1 job rows | D1 only; **no KV secret data** |
+| `GET/DELETE /api/fleet/jobs[/:id]` | D1 job rows | cancel only queued target rows |
 | `GET /api/fleet/settings/preview?server=:id` | servers + proxies source panel `/api/settings/sync` | **none** |
 | `POST /api/fleet/settings/transfer` | servers + pulls source panel + pushes explicit targets | **none** (no saved entry) |
 | `POST /api/fleet/settings/pull` | servers + source panel | **1** (`fleet_shared_settings`) |
 | `POST /api/fleet/settings/push` | servers + 1 shared entry read | **none** |
-| `GET/POST/DELETE /api/fleet/settings` | 1 shared store read (+ servers for save) | POST/DELETE write `fleet_shared_settings` |
+| `GET/POST/DELETE /api/fleet/settings` | deprecated legacy entry API: 1 store read (+ servers for save) | POST/DELETE legacy KV write; UI does not call it |
+| `D1 mode servers/activity` | D1 row reads/writes (N servers minor) | no full-list KV rewrite per touch; KV snapshot still O(1) |
 
 ---
 

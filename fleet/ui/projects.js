@@ -1,0 +1,259 @@
+    function folderFor(serverId, project) {
+      const s = (lastSnapshot?.servers || []).find(x => x.id === serverId);
+      return (s?.folders || []).find(f => f.name === project) || null;
+    }
+    function projectAgentUrl(serverId, project) {
+      return folderFor(serverId, project)?.agent_url || null;
+    }
+    function cursorBtn(serverId, project, agentUrl) {
+      if (!agentUrl) return '';
+      const encUrl = encodeURIComponent(agentUrl);
+      const encProj = encodeURIComponent(project);
+      return `<button class="btn btn-primary btn-sm" type="button" onclick="openCursorWithActivity('${esc(serverId)}','${encProj}',decodeURIComponent('${encUrl}'))">Cursor</button>`;
+    }
+    function fleetOpencodeUrl(serverId, folder) {
+      const s = (lastSnapshot?.servers || []).find(x => x.id === serverId);
+      if (!s?.url || !folder?.opencode_path) return null;
+      return s.url.replace(/\/$/, '') + folder.opencode_path;
+    }
+    function opencodeBtn(serverId, project, folder) {
+      const encProj = encodeURIComponent(project).replace(/'/g, '%27');
+      const key = actionKey('opencode', serverId, project);
+      if (isLoading(key)) return loadingBtn('OpenCode', 'btn-ghost');
+      return `<button class="btn btn-ghost btn-sm" type="button" onclick="openOpencodeWorker('${esc(serverId)}','${encProj}')">OpenCode</button>`;
+    }
+    async function openOpencodeWorker(serverId, project) {
+      if (busy||!enabled(serverId,'opencode')) return;
+      busy = true;
+      const key = actionKey('opencode', serverId, decodeURIComponent(project));
+      try {
+        let res = await api(`/api/fleet/${serverId}/opencode/${project}`, { method: 'POST' });
+        let data = await res.json();
+        if (data.status === 'install_required') {
+          const target = data.version ? `OpenCode ${data.version}` : 'OpenCode';
+          if (!confirm(`Install ${target} on this server? This downloads the binary and builds the web UI, and can take several minutes. Existing chats and settings are kept.`)) {
+            return;
+          }
+          setLoading(key, true);
+          const installUrl = `/api/fleet/${serverId}/opencode-install`;
+          const start = await api(installUrl, { method: 'POST' });
+          let installation = await start.json();
+          if (!start.ok && installation.status !== 'installing') {
+            throw new Error(installation.error || 'Could not start OpenCode installation.');
+          }
+          while (installation.status === 'installing') {
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            installation = await (await api(installUrl)).json();
+          }
+          if (installation.status !== 'ready') {
+            throw new Error(installation.error || 'OpenCode installation failed.');
+          }
+          res = await api(`/api/fleet/${serverId}/opencode/${project}`, { method: 'POST' });
+          data = await res.json();
+        }
+        if (!res.ok) {
+          if (data.fleet_panel_url) {
+            location.assign(data.fleet_panel_url);
+            return;
+          }
+          throw new Error(data.error || 'OpenCode failed');
+        }
+        if(!enabled(serverId,'opencode'))return;
+        const url = data.fleet_opencode_url || data.opencode_url;
+        if (url) location.assign(url);
+        else if (data.fleet_panel_url) location.assign(data.fleet_panel_url);
+      } catch (e) {
+        alert(e.message || 'OpenCode failed');
+      } finally {
+        setLoading(key, false);
+        busy = false;
+        refreshActionButtons();
+      }
+    }
+    function enabled(id, name) {
+      const s = lastSnapshot?.servers?.find(x => x.id === id);
+      return s?.online && !s.paused && (!s.features || s.features[name+'_enabled'] === true);
+    }
+    function renderProjectActions(serverId, folder) {
+      const enc = encodeURIComponent(folder.name).replace(/'/g,'%27');
+      const stopKey = actionKey('stop', serverId, folder.name);
+      const startKey = actionKey('start', serverId, folder.name);
+      const restartKey = actionKey('restart', serverId, folder.name);
+      const parts = [];
+      if (enabled(serverId,'cursor') && folder.running) {
+        const agentUrl = folder.agent_url || projectAgentUrl(serverId, folder.name);
+        if (agentUrl) parts.push(cursorBtn(serverId, folder.name, agentUrl));
+      }
+      if (enabled(serverId,'opencode')) parts.push(opencodeBtn(serverId, folder.name, folder));
+      if (!enabled(serverId,'cursor')) {
+        const server=lastSnapshot?.servers.find(s=>s.id===serverId);
+        if(!parts.length&&server?.online&&!server.paused)parts.push(`<a class="btn btn-ghost" href="${esc(server.url)}/#settings/integrations">Enable integrations</a>`);
+        return parts.join('');
+      }
+      parts.push(isLoading(startKey)
+        ? loadingBtn('Start', 'btn-primary')
+        : `<button class="btn btn-primary btn-sm" type="button" onclick="startWorker('${esc(serverId)}','${enc}')">Start</button>`);
+      parts.push(isLoading(stopKey)
+        ? loadingBtn('Stop', 'btn-danger')
+        : `<button class="btn btn-danger btn-sm" type="button" onclick="stopWorker('${esc(serverId)}','${enc}')">Stop</button>`);
+      parts.push(isLoading(restartKey)
+        ? loadingBtn('Restart', 'btn-warn')
+        : `<button class="btn btn-sm restart" type="button" onclick="restartWorker('${esc(serverId)}','${enc}')">Restart</button>`);
+      return `<span class="btn-group">${parts.filter(Boolean).join('')}</span>`;
+    }
+    function refreshActionButtons() {
+      if (!lastSnapshot) return;
+      renderRecentProjects(lastSnapshot);
+      renderServersTable(lastSnapshot.servers || []);
+      if (modalServer) {
+        const s = (lastSnapshot.servers || []).find(x => x.id === modalServer.id);
+        if (s) renderServerModalProjects(s);
+      }
+    }
+    function relTime(ts) {
+      if (!ts) return '—';
+      const sec = Math.floor((Date.now() - ts * (ts < 1e12 ? 1000 : 1)) / 1000);
+      if (sec < 0) return 'just now';
+      if (sec < 60) return sec + 's ago';
+      if (sec < 3600) return Math.floor(sec/60) + 'm ago';
+      if (sec < 86400) return Math.floor(sec/3600) + 'h ago';
+      return Math.floor(sec/86400) + 'd ago';
+    }
+    function normalizeSearch(value) { return (value || '').trim().toLowerCase(); }
+    function matchesProjectSearch(name, serverName, query) {
+      const q = normalizeSearch(query);
+      if (!q) return true;
+      const hay = `${name || ''} ${serverName || ''}`.toLowerCase();
+      return hay.includes(q);
+    }
+    function onProjectSearchInput() {
+      field('recent-section').querySelector('details').open=true;
+      projectSearch = document.getElementById('project-search').value;
+      if (lastSnapshot) renderRecentProjects(lastSnapshot);
+    }
+
+    async function api(path, opts = {}) {
+      opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      opts.credentials = opts.credentials || 'same-origin';
+      const res = await fetch(path, opts);
+      if (res.status === 401) { showLogin(); throw new Error('unauthorized'); }
+      return res;
+    }
+
+    function showSetup() {
+      document.getElementById('setup').classList.remove('hidden');
+      document.getElementById('login').classList.add('hidden');
+      document.getElementById('app').classList.add('hidden');
+      stopPoll();
+    }
+    function showLogin() { document.getElementById('login').classList.remove('hidden'); document.getElementById('setup').classList.add('hidden'); document.getElementById('app').classList.add('hidden'); stopPoll(); }
+    function showApp() { document.getElementById('login').classList.add('hidden'); document.getElementById('setup').classList.add('hidden'); document.getElementById('app').classList.remove('hidden'); startPoll(); }
+    function stopPoll() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
+    function startPoll() {
+      stopPoll();
+      if (document.hidden) return;
+      pollTimer = setTimeout(pollFleet, POLL_MS);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      const live = document.getElementById('live');
+      if (document.hidden) {
+        stopPoll();
+        if (live && !document.getElementById('app').classList.contains('hidden')) {
+          live.textContent = '○ paused';
+        }
+      } else if (!document.getElementById('app').classList.contains('hidden')) {
+        pollFleet();
+      }
+    });
+
+    let pendingLoginToken = '';
+    async function doLogin() {
+      const btn = document.getElementById('login-btn');
+      const p = document.getElementById('login-pw').value;
+      const totpEl = document.getElementById('login-totp');
+      const totpRow = document.getElementById('login-totp-row');
+      document.getElementById('login-err').textContent = '';
+      await withButtonLoading(btn, async () => {
+        try {
+          const body = { password: p };
+          if (pendingLoginToken) {
+            body.login_token = pendingLoginToken;
+            body.totp = totpEl.value.trim();
+          }
+          let res = await fetch(pendingLoginToken ? '/api/login/totp' : '/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          let data = await res.json().catch(() => ({}));
+          if (!res.ok && data.totp_required && data.login_token && !pendingLoginToken) {
+            pendingLoginToken = data.login_token;
+            totpRow.classList.remove('hidden');
+            totpEl.focus();
+            document.getElementById('login-err').textContent = 'Enter the authenticator code';
+            return;
+          }
+          if (!res.ok && data.totp_required && pendingLoginToken) {
+            document.getElementById('login-err').textContent = data.error || 'Invalid authenticator code';
+            return;
+          }
+          if (!res.ok) {
+            pendingLoginToken = '';
+            totpRow.classList.add('hidden');
+            document.getElementById('login-err').textContent = data.error || 'Wrong password';
+            return;
+          }
+          pendingLoginToken = '';
+          totpEl.value = '';
+          totpRow.classList.add('hidden');
+          document.getElementById('login-pw').value = '';
+          showApp();
+          await checkFleetUpdate(false);
+          await pollFleet();
+          setInterval(() => checkFleetUpdate(false), 300000);
+        } catch (e) { document.getElementById('login-err').textContent = e.message; }
+      });
+    }
+
+    async function logout() {
+      try { await api('/api/logout', { method: 'POST' }); } catch (_) {}
+      showLogin();
+    }
+
+    async function submitSetup() {
+      const btn = document.getElementById('setup-btn');
+      const p1 = document.getElementById('setup-pw').value;
+      const p2 = document.getElementById('setup-pw2').value;
+      const errEl = document.getElementById('setup-err');
+      errEl.textContent = '';
+      if (!p1 || p1.length < 8) { errEl.textContent = 'Password must be at least 8 characters'; return; }
+      if (p1 !== p2) { errEl.textContent = 'Passwords do not match'; return; }
+      await withButtonLoading(btn, async () => {
+        try {
+          const res = await fetch('/api/setup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: p1 }),
+          });
+          const data = await res.json();
+          if (!res.ok) { errEl.textContent = data.error || 'Setup failed'; return; }
+          showApp();
+          await checkFleetUpdate(false);
+          await pollFleet();
+          setInterval(() => checkFleetUpdate(false), 300000);
+        } catch (e) { errEl.textContent = e.message; }
+      });
+    }
+
+    async function loadVersionLabel() {
+      try {
+        const res = await fetch('/api/version');
+        const v = await res.json();
+        document.getElementById('app-version').textContent = 'v' + (v.version || '?');
+      } catch (_) {}
+    }
+
+    async function touchServer(serverId) {
+      try { await api('/api/servers/touch', { method: 'POST', body: JSON.stringify({ serverId }) }); } catch (_) {}
+    }

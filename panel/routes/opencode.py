@@ -41,15 +41,16 @@ def api_opencode_versions():
     installed = opencode_panel.binary_version(binary)
     web = opencode_panel.web_build_version()
     latest = STORE.meta_get("opencode_latest", "")
-    if request.args.get("refresh") == "1":
+    checked=STORE.meta_get('opencode_checked','')
+    if request.args.get("refresh") == "1" and (not checked or time.time()-float(checked)>300):
         try:
-            releases = json.loads(urlopen(
+            upstream = json.loads(urlopen(
                 "https://api.github.com/repos/anomalyco/opencode/releases?per_page=30", timeout=10
             ).read().decode("utf-8"))
             versions = []
-            for rel in releases:
+            for rel in upstream:
                 tag = str(rel.get("tag_name") or "").lstrip("v")
-                if rel.get("prerelease") or not tag:
+                if rel.get("prerelease") or rel.get("draft") or not releases.number(tag):
                     continue
                 try:
                     versions.append((tuple(int(x) for x in tag.split(".")), tag))
@@ -58,8 +59,14 @@ def api_opencode_versions():
             if versions:
                 latest = max(versions)[1]
                 STORE.meta_set("opencode_latest", latest)
+                checked=str(time.time())
+                STORE.meta_set('opencode_checked',checked)
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
+    approved=releases.candidate(installed)
+    running=releases.runtime(CFG,serve_password_for_panel()) if installed else None
+    eligible=bool(approved and running==web==installed and processes.enabled())
+    job=releases.status(STATE_DIR)
     patch_file = INSTALL_DIR / "scripts" / f"opencode-web-{latest}.patch"
     return jsonify(
         {
@@ -68,7 +75,11 @@ def api_opencode_versions():
             "pinned": pinned,
             "latest": latest or None,
             "patch_available": patch_file.is_file(),
-            "update_available": bool(latest and latest != installed),
+            "update_available": releases.number(latest)>releases.number(installed),
+            'running':running,'verified':approved['version'] if approved else None,'eligible':eligible,
+            'reason_code':None if eligible else 'unverified' if not approved else 'preflight_required',
+            'checked_at':float(checked) if checked else None,
+            'job':{k:job.get(k) for k in ('id','version','stage','error_code','updated_at')},
         }
     )
 
@@ -76,29 +87,40 @@ def api_opencode_versions():
 @bp.post("/api/opencode/update")
 def api_opencode_update():
     data = request.get_json(silent=True) or {}
+    if not isinstance(data,dict):return jsonify(error="Expected object"),400
     target = str(data.get("version") or "").strip()
-    script = INSTALL_DIR / "scripts" / "update-opencode.sh"
-    if not script.is_file():
-        return jsonify({"error": "update script missing"}), 500
-    log_file = STATE_DIR / "opencode-update.log"
-    cmd = ["bash", str(script)]
-    if target:
-        cmd += ["--version", target]
-    env = {**os.environ, "STATE_DIR": str(STATE_DIR), "INSTALL_DIR": str(INSTALL_DIR)}
+    installed=opencode_panel.binary_version(opencode_panel.find_opencode_bin(CFG))
+    approved=releases.candidate(installed)
+    if not processes.enabled() or not approved or target!=approved['version']:
+        return jsonify(error='Verified compatible release required'),409
+    if installed!=opencode_panel.web_build_version() or installed!=releases.runtime(CFG,serve_password_for_panel()):
+        return jsonify(error='Runtime mismatch'),409
     try:
-        with log_file.open("ab") as log:
-            log.write(f"\n=== update requested at {datetime.now(timezone.utc).isoformat()} ===\n".encode())
-            subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
-    except OSError as exc:
-        return jsonify({"error": str(exc)}), 500
-    audit_log.record(STORE, "opencode.update", detail={"version": target or "latest"})
-    return jsonify({"status": "started", "version": target or "latest", "log": str(log_file)}), 202
+        with releases.exclusive(STATE_DIR):
+            job=releases.status(STATE_DIR)
+            if job.get('stage') in releases.SWITCHING|{'queued','running','applying'}:return jsonify(error='Release busy'),409
+            if data.get('apply') is True:
+                if job.get('stage') not in ('prepared','waiting_for_idle') or job['id']!=data.get('id') or job['version']!=target:
+                    return jsonify(error='Prepare this release first'),409
+                stage='applying'
+            else:
+                job=dict(id=releases.uuid.uuid4().hex,version=target,from_version=installed,created_at=time.time())
+                stage='queued'
+            releases.save(STATE_DIR,job,stage)
+        try:processes.ctl('start','agentcontrol-oc-update.service')
+        except OSError:
+            releases.save(STATE_DIR,job,'failed');raise
+    except OSError:return jsonify(error='Release service busy or unavailable'),409
+    audit_log.record(STORE,'opencode.update',detail={'version':target,'id':job['id'],'stage':stage})
+    return jsonify(id=job['id'],stage=stage,version=target),202
 
 
 @bp.post("/api/opencode/restart")
 def api_opencode_restart():
     try:
-        opencode_panel.kill_serve_process(STATE_DIR)
+        with releases.exclusive(STATE_DIR):
+            result=opencode_panel.start_serve_process(CFG,STATE_DIR,serve_password_for_panel(),force=True)
+            if not result.get('ok'):return jsonify(error='Restart failed'),503
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
     audit_log.record(STORE, "opencode.restart")
@@ -158,7 +180,7 @@ def opencode_proxy(subpath: str):
     denied = opencode_proxy_access()
     if denied is not None:
         return denied
-    web_root = Path(__file__).resolve().parent / "opencode-web"
+    web_root = opencode_panel.opencode_web_root()
     if request.method in {"GET", "HEAD"}:
         asset = safe_join(str(web_root), subpath)
         session_route = re.fullmatch(r"server/[^/]+/session/[^/]+", subpath)

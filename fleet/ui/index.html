@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Fleet AgentControl</title>
+  <style>
+    :root, [data-theme="midnight"] {
+      --bg: #0b0d12; --card: #141820; --surface: #0d1016; --border: #252b38;
+      --text: #eef1f6; --muted: #8b93a7; --accent: #5b8cff;
+      --green: #3dd68c; --yellow: #e8c468; --red: #f07178;
+      --overlay: rgba(11,13,18,.92);
+    }
+    [data-theme="light"] {
+      --bg: #f4f6fa; --card: #ffffff; --surface: #eef1f6; --border: #d5dbe6;
+      --text: #1a1f2e; --muted: #5c6578; --accent: #2563eb;
+      --green: #059669; --yellow: #d97706; --red: #dc2626;
+      --overlay: rgba(244,246,250,.95);
+    }
+    [data-theme="nord"] {
+      --bg: #2e3440; --card: #3b4252; --surface: #434c5e; --border: #4c566a;
+      --text: #eceff4; --muted: #d8dee9; --accent: #88c0d0;
+      --green: #a3be8c; --yellow: #ebcb8b; --red: #bf616a;
+      --overlay: rgba(46,52,64,.94);
+    }
+    [data-theme="dracula"] {
+      --bg: #282a36; --card: #343746; --surface: #3a3d4f; --border: #44475a;
+      --text: #f8f8f2; --muted: #bd93f9; --accent: #ff79c6;
+      --green: #50fa7b; --yellow: #f1fa8c; --red: #ff5555;
+      --overlay: rgba(40,42,54,.94);
+    }
+    [data-theme="solarized"] {
+      --bg: #002b36; --card: #073642; --surface: #0a3d4a; --border: #586e75;
+      --text: #fdf6e3; --muted: #93a1a1; --accent: #268bd2;
+      --green: #859900; --yellow: #b58900; --red: #dc322f;
+      --overlay: rgba(0,43,54,.94);
+    }
+    [data-theme="github"] {
+      --bg: #0d1117; --card: #161b22; --surface: #21262d; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e; --accent: #2f81f7;
+      --green: #3fb950; --yellow: #d29922; --red: #f85149;
+      --overlay: rgba(13,17,23,.94);
+    }
+    [data-theme="rose"] {
+      --bg: #191724; --card: #1f1d2e; --surface: #26233a; --border: #403d52;
+      --text: #e0def4; --muted: #908caa; --accent: #ebbcba;
+      --green: #9ccfd8; --yellow: #f6c177; --red: #eb6f92;
+      --overlay: rgba(25,23,36,.94);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Inter, system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+    .wrap { max-width: 1440px; margin: 0 auto; padding: 20px 24px 40px; }
+    .hidden { display: none !important; }
+    .gate { min-height: 70vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .panel { width: 100%; max-width: 400px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+    input, select, textarea { width: 100%; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; padding: 10px 12px; font-size: .88rem; }
+    textarea { min-height: 80px; resize: vertical; font-family: ui-monospace, monospace; font-size: .78rem; }
+    label { display: block; font-size: .72rem; color: var(--muted); margin: 10px 0 4px; }
+    .btn { border: none; border-radius: 8px; padding: 9px 14px; font-weight: 600; cursor: pointer; font-size: .82rem; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
+    .btn-sm { padding: 6px 10px; font-size: .75rem; }
+    .btn-warn { background: rgba(232,196,104,.15); color: var(--yellow); border: 1px solid rgba(232,196,104,.35); }
+    .btn-danger { background: rgba(240,113,120,.15); color: var(--red); border: 1px solid rgba(240,113,120,.3); }
+    .btn.loading, .btn:disabled { opacity: 0.65; cursor: wait; }
+    .btn-group { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .err { color: var(--red); font-size: .78rem; min-height: 1.2em; margin-top: 8px; }
+    header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
+    h1 { font-size: 1.35rem; }
+    h2 { font-size: 1rem; margin-bottom: 10px; }
+    .sub { color: var(--muted); font-size: .78rem; line-height: 1.4; }
+    .live { color: var(--green); font-size: .72rem; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .section { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; margin-bottom: 16px; }
+    .section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+    .section-title { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
+    .shared-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); justify-content: space-between; flex-wrap: wrap; }
+    .shared-servers { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+    .shared-server-row { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; color: var(--text); }
+    .shared-items { display: flex; flex-direction: column; gap: 7px; margin: 6px 0 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+    .shared-items label { margin: 0; font-size: .8rem; color: var(--text); }
+    .overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .stat .label { font-size: .62rem; color: var(--muted); text-transform: uppercase; }
+    .stat .value { font-size: 1.1rem; font-weight: 700; margin-top: 4px; }
+    .alerts { display: flex; flex-direction: column; gap: 6px; }
+    .alert { padding: 8px 10px; border-radius: 8px; font-size: .78rem; border: 1px solid var(--border); background: var(--surface); }
+    .alert.ok { border-color: rgba(61,214,140,.3); color: var(--green); }
+    .alert.warn { border-color: rgba(232,196,104,.35); color: var(--yellow); }
+    .alert.error { border-color: rgba(240,113,120,.35); color: var(--red); }
+    .table-wrap{overflow-x:auto;max-width:100%}.section,.proj-list{min-width:0}
+    .projects-table, .servers-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+    .projects-table th, .servers-table th { text-align: left; color: var(--muted); font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    .projects-table td, .servers-table td { padding: 10px; border-bottom: 1px solid rgba(37,43,56,.6); vertical-align: middle; }
+    .projects-table tr:hover, .servers-table tr:hover { background: rgba(255,255,255,.02); }
+    .project-cell { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .project-cell-name { font-weight: 600; }
+    .project-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .search-input { max-width: 280px; margin-bottom: 0; width: auto; min-width: 180px; flex: 1 1 180px; }
+    .search-hint { font-size: .68rem; color: var(--muted); }
+    .header-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .theme-select { width: auto; padding: 2px 6px; font-size: .65rem; color: var(--muted); border: 1px solid transparent; background: transparent; border-radius: 6px; cursor: pointer; }
+    .theme-select:hover { color: var(--text); border-color: var(--border); background: var(--surface); }
+    .proj-name { font-weight: 600; }
+    .badge { font-size: .62rem; padding: 2px 7px; border-radius: 999px; font-weight: 700; }
+    .badge.ok { background: rgba(61,214,140,.15); color: var(--green); }
+    .badge.bad { background: rgba(240,113,120,.15); color: var(--red); }
+    .badge.run { background: rgba(91,140,255,.15); color: var(--accent); }
+    .link { color: var(--accent); text-decoration: none; }
+    .link:hover { text-decoration: underline; }
+    .server-row { cursor: pointer; }
+    .metric-mini { display: flex; gap: 8px; flex-wrap: wrap; font-size: .7rem; color: var(--muted); }
+    .metric-mini span b { color: var(--text); }
+    .badge.pause { background: rgba(232,196,104,.15); color: var(--yellow); }
+    .server-row.paused td { opacity: 0.72; }
+    .modal-overlay { position: fixed; inset: 0; background: var(--overlay); display: flex; align-items: flex-start; justify-content: center; padding: max(16px, 4vh) 16px 16px; z-index: 50; overflow: auto; }
+    @media (min-width: 800px) { .modal-overlay { align-items: center; } }
+    .modal { width: 100%; max-width: min(720px, 96vw); background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; max-height: min(90vh, 900px); overflow: auto; margin: auto 0; }
+    .modal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 640px) { .modal-grid { grid-template-columns: 1fr; } }
+    .modal-wide { max-width: min(920px, 96vw); }
+    .modal-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+    .modal-header h2, .modal-header h3 { margin: 0; }
+    .modal-close-x { border: none; background: transparent; color: var(--muted); font-size: 1.25rem; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+    .modal-close-x:hover { color: var(--text); background: rgba(255,255,255,.04); }
+    .badge.git { background: rgba(232,196,104,.12); color: var(--yellow); }
+    .btn.restart { background: rgba(232,196,104,.15); color: var(--yellow); border: 1px solid rgba(232,196,104,.35); }
+    .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; flex-wrap: wrap; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 700px) { .grid-2 { grid-template-columns: 1fr; } .wrap { padding: 12px; } }
+    .update-banner { margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; text-align: center; font-size: .78rem; border: 1px solid rgba(91,140,255,.35); background: rgba(91,140,255,.12); color: var(--accent); }
+    .proxy-log { margin-top: 10px; padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; font-size: .68rem; max-height: 160px; overflow: auto; font-family: ui-monospace, monospace; }
+    .server-detail-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 12px 0; }
+    .chart-box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+    .chart-box h3 { font-size: .65rem; color: var(--muted); margin-bottom: 4px; }
+    canvas { width: 100%; display: block; }
+    .proj-list { margin-top: 10px; }
+    .modal-steps { list-style: none; margin: 12px 0; padding: 0; }
+    .modal-steps li { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: .82rem; color: var(--muted); }
+    .modal-steps li.active { color: var(--accent); }
+    .modal-steps li.done { color: var(--green); }
+    .modal-steps li.error { color: var(--red); }
+    .step-dot { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; font-size: .68rem; flex-shrink: 0; }
+    .modal-steps li.active .step-dot { border-color: var(--accent); background: rgba(91,140,255,.15); }
+    .modal-steps li.done .step-dot { border-color: var(--green); background: rgba(61,214,140,.15); }
+    .modal-steps li.error .step-dot { border-color: var(--red); background: rgba(240,113,120,.15); }
+    .server-loading td { opacity: 0.55; }
+    .server-loading .badge.run { animation: pulse 1.2s ease-in-out infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
+    #msg { text-align: center; color: var(--muted); font-size: .78rem; margin-top: 12px; }
+      #shared-modal .modal{max-width:680px}#copy-form>label{color:var(--text);font-weight:600;margin:16px 0 7px}
+    #copy-search{margin-bottom:8px}.copy-footer{font-size:.85rem}.btn-primary{background:#285bc4;color:#fff}
+    .options,.copy-footer{background:var(--card);padding:12px;display:grid;gap:10px;border:1px solid var(--border);border-radius:12px}
+    .options{position:absolute;z-index:12;right:12px;max-height:70vh;overflow:auto}
+    .copy-footer{position:sticky;bottom:0}.shared-server-row[hidden]{display:none!important}
+    .modal fieldset{min-width:0}.modal{overflow-wrap:anywhere}summary{cursor:pointer}
+    @media(max-width:760px){.btn,.modal :is(input,select){min-height:44px}.modal-overlay{padding:6px}.modal{padding:12px;max-width:100%}}
+  </style>
+</head>
+<body>
+  <div id="setup" class="gate hidden">
+    <div class="panel">
+      <h1>Fleet setup</h1>
+      <p class="sub">First visit — choose a password for this Fleet dashboard.</p>
+      <label>Password</label>
+      <input id="setup-pw" type="password" autocomplete="new-password">
+      <label>Confirm password</label>
+      <input id="setup-pw2" type="password" autocomplete="new-password">
+      <button class="btn btn-primary" type="button" id="setup-btn" style="width:100%;margin-top:12px" onclick="submitSetup()">Continue</button>
+      <p id="setup-err" class="err"></p>
+    </div>
+  </div>
+
+  <div id="login" class="gate hidden">
+    <div class="panel">
+      <h1>AgentControl Fleet</h1>
+      <p class="sub">Enter the fleet password. The session is stored in a secure cookie on this device.</p>
+      <label>Fleet password</label>
+      <input id="login-pw" type="password" autocomplete="current-password">
+      <div id="login-totp-row" class="hidden">
+        <label>Authenticator code</label>
+        <input id="login-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+      </div>
+      <button class="btn btn-primary" type="button" id="login-btn" style="width:100%;margin-top:12px" onclick="doLogin()">Sign in</button>
+      <p id="login-err" class="err"></p>
+    </div>
+  </div>
+
+  <div id="app" class="wrap hidden">
+    <header>
+      <div>
+        <h1>AgentControl Fleet</h1>
+        <p class="sub">Multi-server overview · <span id="app-version">v…</span></p>
+      </div>
+      <div class="header-tools">
+
+        <div class="live" id="live">● connecting…</div>
+      </div>
+    </header>
+    <p id="update-banner" class="update-banner hidden"></p>
+    <div class="toolbar">
+      <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
+      <button class="btn btn-primary btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Copy OpenCode settings</button>
+      <details id="fleet-settings"><summary class="btn btn-ghost">Settings</summary><div class="options">
+      <strong>Operations</strong>      <button class="btn btn-ghost btn-sm" type="button" id="panel-update-all-btn" onclick="updateAllPanels()">Update all panels</button><button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>      <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button><strong>Network distribution</strong>      <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button><strong>Appearance</strong><select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
+          <option value="midnight">Theme: Midnight</option>
+          <option value="light">Theme: Light</option>
+          <option value="nord">Theme: Nord</option>
+          <option value="dracula">Theme: Dracula</option>
+          <option value="solarized">Theme: Solarized</option>
+          <option value="github">Theme: GitHub</option>
+          <option value="rose">Theme: Rosé Pine</option>
+        </select></div></details>
+      <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
+    </div>
+    <div id="panel-update-results" class="update-banner hidden" role="status"></div>
+
+    <section class="section" id="overview-section">
+      <div class="section-title" style="margin-bottom:10px">Fleet status</div>
+      <div class="overview" id="overview-stats"></div>
+      <div class="alerts" id="overview-alerts"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div class="section-title">Servers</div><select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
+      </div>
+      <div class="table-wrap"><table class="servers-table">
+        <thead><tr><th>Name</th><th>Host / IP</th><th>Version</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Disk IO</th><th>Workers</th><th>Proxy</th><th>Actions</th></tr></thead>
+        <tbody id="servers-table"></tbody>
+      </table></div>
+    </section>
+    <section class="section" id="recent-section"><details open><summary>Project activity</summary>
+      <div class="section-head">
+        <div>
+          <div class="section-title" id="projects-section-title">Recent projects</div>
+          <span class="search-hint" id="project-search-hint"></span>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" id="toggle-all-projects" onclick="toggleAllProjects()">All projects</button>
+      </div>
+      <div class="table-wrap"><table class="projects-table">
+        <thead><tr><th>Project</th><th>Server</th><th>Last activity</th><th>Status</th></tr></thead>
+        <tbody id="recent-projects"></tbody>
+      </table></div></details>
+    </section>
+
+
+    <p id="msg"></p>
+  </div>
+
+  <div id="add-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal" style="max-width:420px">
+      <div class="modal-header"><h2>Add server</h2><button type="button" class="modal-close-x" onclick="closeAddModal()" aria-label="Close">×</button></div>
+      <p class="sub">Use a hostname (not raw IP) — Cloudflare Workers block direct IPs.</p>
+      <div id="new-server"><label>Name</label><input id="add-name" placeholder="e.g. iran-1">
+      <label>URL</label><input id="add-url" placeholder="https://ac.example.com:30228">
+      </div><label>Panel password</label><input id="add-password" type="password">
+      <div id="add-totp-row" class="hidden">
+        <label>Authenticator code</label>
+        <input id="add-totp" inputmode="numeric" maxlength="6" placeholder="6-digit code">
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeAddModal()">Cancel</button>
+        <button class="btn btn-primary btn-sm" type="button" id="add-submit-btn" onclick="addServer()">Add</button>
+      </div>
+      <p id="add-err" class="err"></p>
+    </div>
+  </div>
+
+  <div id="security-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2>Fleet security</h2><button type="button" class="modal-close-x" onclick="closeSecurityModal()" aria-label="Close">×</button></div>
+      <div class="section-title">Change password</div>
+      <label>Current password</label><input id="sec-current" type="password" autocomplete="current-password">
+      <div class="modal-grid">
+        <div><label>New password</label><input id="sec-new" type="password" autocomplete="new-password"></div>
+        <div><label>Confirm new password</label><input id="sec-new2" type="password" autocomplete="new-password"></div>
+      </div>
+      <div id="sec-totp-row" class="hidden">
+        <label>Authenticator code</label>
+        <input id="sec-totp" inputmode="numeric" maxlength="6">
+      </div>
+      <button class="btn btn-primary btn-sm" type="button" id="sec-password-btn" onclick="changeFleetPassword()">Change password</button>
+      <p id="sec-password-msg" class="err"></p>
+
+      <div class="section-title" style="margin-top:18px">Authenticator (TOTP)</div>
+      <p class="sub" id="sec-totp-status">…</p>
+      <div id="sec-totp-setup" class="hidden">
+        <button class="btn btn-primary btn-sm" type="button" id="sec-totp-begin-btn" onclick="beginFleetTotp()">Start authenticator setup</button>
+        <label>Secret (add it to your authenticator app)</label>
+        <textarea id="sec-totp-secret" readonly rows="1"></textarea>
+        <label>otpauth URI</label>
+        <textarea id="sec-totp-uri" readonly rows="2"></textarea>
+        <label>Enter the 6-digit code to enable</label>
+        <input id="sec-totp-enable-code" inputmode="numeric" maxlength="6">
+        <button class="btn btn-primary btn-sm" type="button" id="sec-totp-enable-btn" onclick="enableFleetTotp()">Enable authenticator</button>
+      </div>
+      <div id="sec-totp-disable-row" class="hidden">
+        <label>Password</label><input id="sec-disable-pw" type="password" autocomplete="current-password">
+        <label>Authenticator code</label><input id="sec-disable-code" inputmode="numeric" maxlength="6">
+        <button class="btn btn-danger btn-sm" type="button" id="sec-totp-disable-btn" onclick="disableFleetTotp()">Disable authenticator</button>
+      </div>
+      <p id="sec-totp-msg" class="err"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeSecurityModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="server-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2 id="server-modal-title">Server</h2><button type="button" class="modal-close-x" onclick="closeServerModal()" aria-label="Close">×</button></div>
+      <p class="sub" id="server-modal-url"></p>
+      <div class="server-detail-metrics" id="server-modal-metrics"></div>
+      <button class="btn btn-ghost" id="copy-from" onclick="const id=modalServer.id;closeServerModal();openSharedModal(id)">Copy from this server</button>
+      <div class="section-title">Projects</div>
+      <div class="proj-list" id="server-modal-projects"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="openServerPanel()">Open panel</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeServerModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="proxy-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2>Fleet proxy settings</h2><button type="button" class="modal-close-x" onclick="closeProxyModal()" aria-label="Close">×</button></div>
+      <p class="sub">Replace proxy settings on selected servers. Each server runs failover on worker start.</p>
+      <label><input type="checkbox" id="proxy-enabled" style="width:auto;margin-right:6px"> Enable proxy on all servers</label>
+      <label>Proxy share links (one per line)</label>
+      <textarea id="proxy-links" placeholder="vless://...&#10;trojan://..."></textarea>
+      <div id="proxy-targets"></div><label>Subscription URLs (one per line)</label>
+      <textarea id="proxy-subs" placeholder="https://sub.example.com/..."></textarea>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeProxyModal()">Cancel</button>
+        <button class="btn btn-primary btn-sm" type="button" id="proxy-submit-btn" onclick="pushProxy()">Apply to selected</button>
+      </div>
+      <div class="proxy-log hidden" id="proxy-push-log"></div>
+      <p id="proxy-err" class="err"></p>
+    </div>
+  </div>
+
+  <div id="notify-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2>Alerts</h2><button type="button" class="modal-close-x" onclick="closeNotifyModal()" aria-label="Close">×</button></div>
+      <p class="sub">Fleet checks every server every 5 minutes. Alerts fire after the failure threshold and recoveries are optional.</p>
+      <label><input type="checkbox" id="notify-enabled" style="width:auto;margin-right:6px"> Enable Fleet alerts</label>
+      <div class="modal-grid">
+        <div><label>Minimum severity</label>
+          <select id="notify-severity">
+            <option value="info">Info</option>
+            <option value="warning">Warning</option>
+            <option value="critical">Critical only</option>
+          </select>
+        </div>
+        <div><label>Failures before alert</label><input id="notify-threshold" type="number" min="1" max="12" value="2"></div>
+      </div>
+      <label><input type="checkbox" id="notify-down" style="width:auto;margin-right:6px"> Alert when a server goes down</label>
+      <label><input type="checkbox" id="notify-recovered" style="width:auto;margin-right:6px"> Alert when a server recovers</label>
+      <div class="section-title">Webhook</div>
+      <label><input type="checkbox" id="notify-webhook-enabled" style="width:auto;margin-right:6px"> Enable webhook</label>
+      <input id="notify-webhook-url" placeholder="https://hooks.example.com/agentcontrol">
+      <input id="notify-webhook-secret" type="password" placeholder="Signing secret (optional)">
+      <div class="section-title">Telegram</div>
+      <label><input type="checkbox" id="notify-telegram-enabled" style="width:auto;margin-right:6px"> Enable Telegram</label>
+      <input id="notify-telegram-token" type="password" placeholder="Bot token">
+      <input id="notify-telegram-chat" placeholder="Chat ID">
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeNotifyModal()">Cancel</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="testNotify()">Send test</button>
+        <button class="btn btn-primary btn-sm" type="button" onclick="saveNotify()">Save</button>
+      </div>
+      <p id="delivery-history" style="white-space:pre-line"></p><p id="notify-err" class="err"></p>
+    </div>
+  </div>
+
+  <div id="shared-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2>Copy OpenCode settings</h2><button type="button" class="modal-close-x" onclick="closeSharedModal()" aria-label="Close">×</button></div>
+      <fieldset id="copy-form" style="border:0" onchange="reviewCopy()">
+        <label for="shared-source-server">1 · From</label><select id="shared-source-server" onchange="sharedLoadSource()"></select>
+        <label>2 · What to copy</label><div id="shared-source-items" class="shared-items"></div>
+        <p class="sub">Keys and accounts merge. Config (may contain secrets) and model preferences replace the selected files.</p>
+        <label for="copy-search">3 · To</label><input type="search" id="copy-search" placeholder="Filter destinations" oninput="reviewCopy()">
+        <button class="btn btn-ghost" onclick="selectTargets(true)">Select visible eligible</button>
+        <button class="btn btn-ghost" onclick="selectTargets(false)">Clear all</button>
+        <div id="shared-target-servers" class="shared-servers"></div>
+        <label><input type="checkbox" id="shared-copy-restart" style="width:auto"> Restart after copy (interrupts sessions)</label>
+      </fieldset>
+      <div id="copy-results" role="status"></div>
+      <div class="copy-footer"><p id="copy-review"></p><button class="btn btn-primary" id="copy-go" disabled onclick="sharedCopy()">Copy</button></div>
+      <p id="shared-err" class="err"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeSharedModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="start-modal" class="modal-overlay hidden" data-modal-closable="1" data-modal-guard-busy="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2 id="start-title">Starting…</h2><button type="button" class="modal-close-x" onclick="closeStartModal()" aria-label="Close">×</button></div>
+      <ul class="modal-steps" id="start-steps">
+        <li data-step="request"><span class="step-dot">1</span>Send start request</li>
+        <li data-step="launch"><span class="step-dot">2</span>Launch worker process</li>
+        <li data-step="connect"><span class="step-dot">3</span>Connect to Cursor cloud</li>
+        <li data-step="redirect"><span class="step-dot">4</span>Open Cursor</li>
+      </ul>
+      <p id="start-msg" class="err"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" id="start-close" type="button" onclick="closeStartModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+<!-- include:core.js --><!-- include:projects.js --><!-- include:dashboard.js --><!-- include:settings.js --><!-- include:copy.js --><!-- include:distribution.js --><!-- include:workers.js --><!-- include:operations.js --><!-- include:boot.js -->  </script>
+</body>
+</html>

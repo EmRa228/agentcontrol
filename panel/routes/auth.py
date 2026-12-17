@@ -150,7 +150,7 @@ def api_auth_status():
             "auth_required": auth_enabled(),
             "api_key_set": api_key_configured(),
             "needs_password": not auth_enabled(),
-            "needs_api_key": not api_key_configured(),
+            "needs_api_key": integration_flags()["cursor_enabled"] and not api_key_configured(),
             "totp": panel_totp.public_totp_status(socket.gethostname()),
         }
     )
@@ -161,8 +161,8 @@ def api_setup_status():
     return jsonify(
         {
             "needs_password": not auth_enabled(),
-            "needs_api_key": not api_key_configured(),
-            "ready": auth_enabled() and api_key_configured(),
+            "needs_api_key": integration_flags()["cursor_enabled"] and not api_key_configured(),
+            "ready": auth_enabled() and (not integration_flags()["cursor_enabled"] or api_key_configured()),
         }
     )
 

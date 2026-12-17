@@ -1,0 +1,16 @@
+[Unit]
+Description=AgentControl shared OpenCode
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/agentcontrol
+ExecStart=/usr/bin/python3 /opt/agentcontrol/scripts/service-exec.py %n
+UMask=0077
+Restart=on-failure
+RestartSec=3
+RestartPreventExitStatus=64
+TimeoutStopSec=30
+KillMode=control-group

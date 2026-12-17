@@ -158,13 +158,19 @@ One dashboard for all servers, no central VPS. Deploy steps:
 [fleet/README.md](fleet/README.md). Polling/KV limits:
 [fleet/CLOUDFLARE.md](fleet/CLOUDFLARE.md).
 
-- **Shared settings:** copy OpenCode-only state between servers with per-item and
-  per-target selection — panel OpenCode provider keys/default model,
+- **Copy OpenCode settings:** copy OpenCode-only state between servers with
+  per-item and per-account selection — panel OpenCode provider keys/default model,
   `opencode.json`, model favorites, OpenRouter API key, and OAuth accounts
-  (OpenAI/OpenCode/etc.). Choose what to copy from any source to any subset of
-  target servers (direct copy or saved entries). Panel login/TOTP/Cursor settings
-  on the target are never touched. Secrets are encrypted in KV when
-  `FLEET_ENC_KEY` is set. Details: [docs/SHARED_SETTINGS.md](docs/SHARED_SETTINGS.md).
+  (OpenAI/OpenCode/etc.) — directly from a source to explicit targets. Saved-entry
+  UI is gone; legacy entry APIs remain deprecated for compatibility. Panel
+  login/TOTP/Cursor settings on the target are never touched. Credentials can be
+  encrypted at rest with `FLEET_ENC_KEY`. Details:
+  [docs/SHARED_SETTINGS.md](docs/SHARED_SETTINGS.md).
+- **Optional D1 persistence / verified rollouts:** canary-first durable jobs,
+  server revisions, encrypted credential storage, and legacy KV migration/rollback
+  are opt-in via Worker bindings/variables; see `fleet/CLOUDFLARE.md`. Missing
+  binding/key fails closed. CI builds the single-file Fleet UI from `fleet/ui/`
+  before deploy and runs Worker tests.
 - TOTP-protected panels keep working: the Fleet OpenCode button uses a one-time
   launch-token SSO (`opencode_sso_with_totp: false` to disable), and Fleet signs
   in to servers with password + authenticator code and stores the returned panel

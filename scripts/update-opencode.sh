@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
-# Safe OpenCode upgrade pipeline.
-#
-#   scripts/update-opencode.sh --check                 # report latest version
-#   scripts/update-opencode.sh --version 2.4.2         # upgrade (needs a patch)
-#   scripts/update-opencode.sh --reuse-patch 2.4.1     # try 3-way with an older patch
-#
-# Verifies release digests, applies the frontend patch with `git apply --3way`,
-# builds with the pinned Bun, smoke-tests the output, swaps `opencode-web`
-# atomically and updates scripts/opencode-versions.sh. On failure it restores the
-# previous pin/symlink/binary and exits non-zero.
+# Build a candidate only; activation requires the reviewed catalog and release service.
+# --check | --version X --dry-run | --version X --stage EMPTY_DIRECTORY
 set -euo pipefail
 
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,6 +9,7 @@ bin_dir="$state_dir/opencode-bin"
 versions_file="$repo/scripts/opencode-versions.sh"
 current_version="$(sed -n 's/^opencode_version=//p' "$versions_file")"
 target=""
+stage=""
 reuse_patch=""
 dry_run=0
 
@@ -24,6 +17,7 @@ usage() { sed -n '2,12p' "$0"; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --stage) stage="${2:-}"; shift 2 ;;
     --check) dry_run=2; shift ;;
     --dry-run) dry_run=1; shift ;;
     --version) target="${2:-}"; shift 2 ;;
@@ -43,7 +37,7 @@ resolve_latest() {
 rows=[]
 for rel in json.load(sys.stdin):
     tag=(rel.get("tag_name") or "").lstrip("v")
-    if rel.get("prerelease") or not tag: continue
+    if rel.get("prerelease") or rel.get("draft") or len(tag.split("."))!=3: continue
     try: rows.append((tuple(int(p) for p in tag.split(".")), tag))
     except ValueError: pass
 print(max(rows)[1] if rows else "")'
@@ -52,15 +46,19 @@ print(max(rows)[1] if rows else "")'
 if [[ "$dry_run" == 2 ]]; then
   latest="$(resolve_latest)"
   [[ -n "$latest" ]] || die "could not resolve the latest release"
-  echo "installed: $current_version"
+  echo "pinned: $current_version"
   echo "latest:    $latest"
-  [[ "$latest" == "$current_version" ]] && echo "up to date" || echo "update available"
+  echo "Upstream information only; see the panel for approved versions."
   exit 0
 fi
 
-[[ -n "$target" ]] || target="$(resolve_latest)"
+[[ "$dry_run" == 1 || ( -d "$stage" && -z "$(ls -A "$stage")" ) ]] || die "Expected an empty staging directory"
+[[ -z "$reuse_patch" || ( "$dry_run" == 1 && "${CI:-}" == true ) ]] || die "Patch reuse is CI dry-run only"
+[[ "$target" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Specify a stable version"
+mkdir -p "$state_dir"
 [[ -n "$target" ]] || die "could not resolve a target version"
 target="${target#v}"
+if [[ -n "$stage" ]]; then stage="$(realpath "$stage")"; fi
 log "target OpenCode $target (installed $current_version)"
 
 release_json="$state_dir/.opencode-release-$target.json"
@@ -105,8 +103,9 @@ log "resolving source revision"
 revision="$(git ls-remote "https://github.com/anomalyco/opencode.git" "refs/tags/v$target" 2>/dev/null | awk '{print $1}' | head -n1)"
 [[ -n "$revision" ]] || die "could not resolve the tag commit for v$target"
 
+[[ "$revision" =~ ^[0-9a-f]{40}$ && "$revision" == "${AC_REVISION:-$revision}" ]] || die "Unexpected source revision"
 log "downloading source v$target"
-curl -fsSL --max-time 300 -o "$work/source.tar.gz" "https://github.com/anomalyco/opencode/archive/refs/tags/v$target.tar.gz" \
+curl -fsSL --max-time 300 -o "$work/source.tar.gz" "https://github.com/anomalyco/opencode/archive/$revision.tar.gz" \
   || die "source download failed"
 mkdir -p "$work/source"
 tar -xzf "$work/source.tar.gz" -C "$work/source" --strip-components=1
@@ -163,38 +162,6 @@ if [[ "$dry_run" == 1 ]]; then
   exit 0
 fi
 
-web_prev="$(readlink "$repo/opencode-web" || true)"
-binary_prev="$bin_dir/opencode"
-[[ -f "$binary_prev" ]] && cp -a "$binary_prev" "$work/opencode.previous" || true
-cp -a "$versions_file" "$work/versions.backup"
-success=0
-
-rollback() {
-  [[ "$success" == "1" ]] && return 0
-  cp -a "$work/versions.backup" "$versions_file" 2>/dev/null || true
-  if [[ -n "$web_prev" ]]; then
-    ln -sfn "$web_prev" "$repo/opencode-web"
-  fi
-  if [[ -f "$work/opencode.previous" ]]; then
-    mv -f "$work/opencode.previous" "$binary_prev"
-  fi
-}
-trap 'rollback; cleanup' EXIT
-
-log "installing the web build atomically"
-mkdir -p "$repo/.opencode-web-builds"
-release="$(mktemp -d "$repo/.opencode-web-builds/$target.XXXXXXXX")"
-cp -a "$work/source/packages/app/dist/." "$release/"
-link="$(mktemp -d "$repo/.opencode-web-link.XXXXXXXX")"
-ln -s ".opencode-web-builds/${release##*/}" "$link/opencode-web"
-mv -Tf -- "$link/opencode-web" "$repo/opencode-web"
-rmdir -- "$link"
-
-[[ -s "$repo/opencode-web/index.html" ]] || die "web build missing index.html"
-[[ -d "$repo/opencode-web/assets" ]] || die "web build missing assets/"
-[[ "$(cat "$repo/opencode-web/OPENCODE_VERSION" 2>/dev/null)" == "$target" ]] || die "web build version marker mismatch"
-log "web smoke test passed"
-
 case "$(uname -m)" in
   x86_64|amd64) asset=opencode-linux-x64-baseline.tar.gz; digest="$x64_digest" ;;
   aarch64|arm64) asset=opencode-linux-arm64.tar.gz; digest="$arm_digest" ;;
@@ -205,37 +172,13 @@ download_verified "https://github.com/anomalyco/opencode/releases/download/v$tar
   || die "binary download/checksum failed"
 tar -xOzf "$work/opencode.tar.gz" opencode > "$work/opencode"
 chmod 755 "$work/opencode"
+if [[ -n "${AC_BINARY_HASH:-}" ]]; then
+  printf '%s  %s\n' "$AC_BINARY_HASH" "$work/opencode" | sha256sum --check --status || die 'Unapproved binary'
+fi
 [[ "$("$work/opencode" --version 2>/dev/null | tail -n1 | sed 's/^opencode v//')" == "$target" ]] \
   || die "downloaded binary reports an unexpected version"
 
-mkdir -p "$bin_dir"
-mv -f -- "$work/opencode" "$binary_prev"
-
-log "updating pins"
-python3 - "$versions_file" "$target" "$revision" "$x64_digest" "$arm_digest" <<'PY'
-import pathlib, re, sys
-path, version, revision, x64, arm = sys.argv[1:6]
-text = pathlib.Path(path).read_text()
-text = re.sub(r"^opencode_version=.*$", f"opencode_version={version}", text, flags=re.M)
-text = re.sub(r"^opencode_revision=.*$", f"opencode_revision={revision}", text, flags=re.M)
-out, section = [], ""
-for line in text.splitlines():
-    if line.startswith("Linux:x86_64"):
-        section = "x64"
-    elif line.startswith("Linux:aarch64"):
-        section = "arm"
-    elif section and line.strip().startswith("oc_hash="):
-        line = f"        oc_hash={x64 if section == 'x64' else arm}"
-    elif section and line.strip().startswith("}"):
-        section = ""
-    out.append(line)
-pathlib.Path(path).write_text("\n".join(out) + "\n")
-PY
-
-if ! "$binary_prev" --version >/dev/null 2>&1; then
-  die "binary smoke test failed"
-fi
-
-success=1
-bash "$repo/scripts/cleanup-builds.sh" >/dev/null 2>&1 || true
-log "OpenCode $target installed (web + binary). It is used on the next /api/opencode/open request."
+cp -a "$work/source/packages/app/dist" "$stage/web"
+cp -a "$work/opencode" "$stage/opencode"
+printf '%s' "$revision" >"$stage/revision"
+log "Candidate staged. Active installation unchanged."

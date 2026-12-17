@@ -16,6 +16,8 @@ defaults below; environment variables can override several.
 | `tls_cert_file`, `tls_key_file` | `""` | reuse an existing certificate |
 | `acme_email` | `""` (`ACME_EMAIL`) | Let's Encrypt account email |
 | `session_days` | `30` (`SESSION_DAYS`) | browser session TTL |
+| `cursor_enabled` | `true` | boolean UI/API switch for Cursor worker actions; doesn't stop running processes |
+| `opencode_enabled` | `true` | boolean UI/API switch for OpenCode actions; panel login remains independent |
 | `max_login_attempts` | `10` | failures before a lockout |
 | `lockout_seconds` | `300` | lockout duration |
 | `monitor_interval_seconds` | `60` | health/alert loop |
@@ -75,6 +77,7 @@ Settings → Backup via timer drop-ins).
 | `timezone` | `""` | optional, e.g. `Asia/Tehran` |
 | `dump_dir` | `/var/backups/agentcontrol` | logical dumps per container |
 | `keep_dumps_days` | `7` | local dump retention |
+| `require_databases` | `false` | fail daily backup if discovery finds no databases (set true when DB backup is required) |
 | `alert_on_failure` | `true` | alerts via `notifications.yaml` (`backup` event) |
 | `healthcheck_url` | `""` | optional ping (`/fail` suffix on failure) |
 | `databases.auto_discover` | `true` | find DB containers automatically |
@@ -106,7 +109,17 @@ and drives monitor alerts. CLI: `scripts/backup.py run [--maintain|--verify-only
 `ACME_EMAIL`, `SESSION_DAYS`, `INSTALL_DIR`, `AGENTCONTROL_GITHUB_RAW`,
 `AGENTCONTROL_TOTP_FILE`, `PROXY_POOL_FILE`, `PROXY_POOL_STATUS_FILE`,
 `XRAY_CONFIG`, `XRAY_CLIENT_FILE`, `XRAY_STATUS_FILE`, `GIT_FETCH_TIMEOUT`,
-`NOTIFICATIONS_FILE`, `PANEL_DISABLE_BACKGROUND`.
+`NOTIFICATIONS_FILE`, `PANEL_DISABLE_BACKGROUND`, `AGENTCONTROL_UNITS` (`1` opts
+into independent systemd services for workers/OpenCode; drain legacy processes
+before enabling), `AC_TARGET`/`AC_JOB_ID`/`AC_ISOLATED` (set by the panel for the
+isolated updater), `AC_REVISION`/`AC_BINARY_HASH` (candidate staging checks).
+
+Fleet Worker variables (operator-only, not exposed through API): `REGISTRY`
+(`kv` default, `freeze`, `d1`, `rotate`), `KEY_VERSION`, `PREVIOUS_ENC_KEY`,
+`REGISTRY_OPERATION` (`verify` or `apply`, or `export-verify`/`export-apply` for
+D1→KV rollback sync), and `FLEET_ENC_KEY` (base64 32 bytes). D1 binding `DB` must
+exist before selecting `d1`; missing binding/key fails closed rather than showing
+an empty server list.
 
 Installer-only: `CURSOR_API_KEY`, `PANEL_PASSWORD`, `AGENTCONTROL_REPO`,
 `AGENTCONTROL_NETWORK_MODE` (`1` direct / `2` xray), `AGENTCONTROL_PROXY_PORT`,
@@ -164,7 +177,10 @@ covers selective credential copies; see `docs/SHARED_SETTINGS.md`.
 | `<project>.log` | worker stdout/stderr (appended per start, marker-separated) |
 | `worker-data/<project>/` | `--data-dir` for the Cursor agent |
 | `update.log`, `update.lock` | panel update output and PID lock |
-| `opencode-bin/`, `opencode-serve.json`, `opencode-serve.log` | managed OpenCode |
+| `opencode-bin/`, `opencode-serve.json`, `opencode-serve.log` | legacy managed OpenCode pair |
+| `oc-releases/current`, `oc-releases/previous`, `oc-releases/<job>`, `oc-releases/snapshot-<job>` | verified staged/active/previous OpenCode pairs and quiescent data snapshots |
+| `opencode-job.json` | durable OpenCode prepare/apply/verify/rollback journal |
+| `update-job.json`, `update.log`, `update.lock`, `rollout.flock` | panel rollout state and log |
 | `opencode-install.log`, `opencode-install.lock` | async installer |
 | `bin/caddy`, `caddy/` | bundled Caddy binary + data |
 | `proxy-pool-status.json`, `xray-status.json` | proxy status caches |
