@@ -198,7 +198,7 @@ Release checklist:
 ./venv/bin/python -m unittest tests.test_agent_inbox tests.test_agent_inbox_routes -v
 cd fleet && npm test          # includes test-inbox.mjs + build freshness
 cd fleet && npx tsc --noEmit
-cd fleet && npx wrangler d1 migrations apply INBOX_DB --local --yes
+cd fleet && npx wrangler deploy --dry-run --outdir /tmp/fleet-inbox-dryrun
 cd fleet && node --check public/sw.js
 ```
 

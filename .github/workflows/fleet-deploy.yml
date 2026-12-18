@@ -104,49 +104,6 @@ jobs:
           fi
           echo "id=${KV_ID}" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve and migrate Agent Inbox D1 database
-        working-directory: fleet
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          {
-            if grep -q '00000000-0000-0000-0000-000000000000' wrangler.jsonc; then
-              D1_ID="$(npx wrangler d1 list --json | jq -r '.[] | select(.name=="agentcontrol-inbox") | .uuid' | head -n1 || true)"
-              if [ -z "$D1_ID" ] || [ "$D1_ID" = "null" ]; then
-                npx wrangler d1 create agentcontrol-inbox
-                D1_ID="$(npx wrangler d1 list --json | jq -r '.[] | select(.name=="agentcontrol-inbox") | .uuid' | head -n1)"
-              fi
-              if [ -z "$D1_ID" ] || [ "$D1_ID" = "null" ]; then
-                echo "Could not create/find agentcontrol-inbox D1 database" >&2
-                exit 1
-              fi
-              # The deployed config is in this checkout; committing back from a
-              # detached Actions checkout is fragile. Bootstrap the ID locally for
-              # this deploy (and use the same deterministic lookup next run).
-              sed -i "s/00000000-0000-0000-0000-000000000000/${D1_ID}/" wrangler.jsonc
-            fi
-            npx wrangler d1 migrations apply INBOX_DB --remote
-          } 2>&1 | tee /tmp/d1.log
-
-      - name: Publish D1 setup diagnostics
-        if: failure()
-        working-directory: ${{ github.workspace }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set +e
-          if [ -f /tmp/d1.log ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            cp /tmp/d1.log "d1-debug-${GITHUB_RUN_ID}.txt"
-            git add -f "d1-debug-${GITHUB_RUN_ID}.txt"
-            git commit -m "debug: D1 setup log ${GITHUB_RUN_ID} [skip ci]"
-            git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/debug-d1-${GITHUB_RUN_ID}"
-          fi
-          exit 0
-
       - name: Deploy to Cloudflare Workers
         working-directory: fleet
         env:

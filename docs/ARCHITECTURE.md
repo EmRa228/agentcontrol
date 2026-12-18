@@ -249,7 +249,7 @@ OpenCode serve (loopback)
        ├─ SSE /api/event + periodic /api/session reconciliation
        ├─ panel.db agent_runs / agent_requests / agent_events (dedup)
        └─ agent_outbox (seq, HMAC-signed batches) ──HTTPS──► Fleet /api/agent-inbox/v1/events
-                                                              └─ INBOX_DB (D1): sources, events, tasks, runs, deliveries, devices, preferences, presence
+                                                              └─ INBOX_STORE (DO SQLite) or optional INBOX_DB (D1): sources, events, tasks, runs, deliveries, devices, preferences, presence
                                                                    └─ Durable Object InboxScheduler: alarms + websocket invalidation
                                                                    └─ Web Push (VAPID/RFC 8291) / Telegram / ntfy
                                                                         └─ PWA / Fleet UI → one-click panel SSO → /oc/ session route

@@ -2,6 +2,7 @@
 // smart notification dispatch, Web Push, Telegram/ntfy and the Fleet API.
 import type { Env, StoredServer } from "./index";
 import { json } from "./http";
+import { databaseFor } from "./inbox_store";
 import { readServers } from "./registry";
 import {
   protectSecret,
@@ -91,7 +92,7 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 function dbOf(env: Env): D1Database | null {
-  return env.INBOX_DB || null;
+  return databaseFor(env);
 }
 
 async function rememberPublicOrigin(env: Env, requestUrl: string): Promise<void> {
@@ -310,7 +311,7 @@ async function applyIngestEvent(
   eventHash: string,
   previousSeq: number,
 ): Promise<{ ok: boolean; status?: number; error?: string; code?: string }> {
-  const db = env.INBOX_DB!;
+  const db = dbOf(env)!;
   const now = nowMs();
   const eventId = safeText(event.id, 200);
   const kind = safeText(event.kind, 40);
@@ -1154,7 +1155,7 @@ async function readChannels(env: Env): Promise<Record<string, any>> {
   }
 }
 async function writeChannels(env: Env, channels: Record<string, any>): Promise<void> {
-  const db = env.INBOX_DB!;
+  const db = dbOf(env)!;
   const raw = JSON.stringify(channels);
   const value = env.FLEET_ENC_KEY ? await protectSecret(raw, env) : raw;
   await db.prepare("INSERT INTO meta(key,value) VALUES('channels',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
@@ -1406,7 +1407,7 @@ async function buildDeliveryStatements(
   now: number,
   opts: { purpose?: string; dueAt?: number } = {},
 ): Promise<D1PreparedStatement[]> {
-  const db = env.INBOX_DB!;
+  const db = dbOf(env)!;
   if (task.muted) return [];
   const prefs = await effectivePrefs(env, task);
   const enabledChannels = new Set(Array.isArray(prefs.channels) ? prefs.channels : ["push", "telegram", "ntfy"]);
@@ -1525,7 +1526,7 @@ async function sendChannel(
   attentionRev: number,
   options: { urgency?: string; taskId?: string } = {},
 ): Promise<{ ok: boolean; retryable: boolean; code: string; status?: number }> {
-  const db = env.INBOX_DB!;
+  const db = dbOf(env)!;
   const publicBase = await publicOrigin(env);
   if (channel === "push") {
     throw new Error("push requires a device target");
@@ -1664,7 +1665,7 @@ export async function dispatchDue(env: Env, limit = 50): Promise<{ processed: nu
 }
 
 async function markDelivery(env: Env, id: number, state: string, errorCode: string, dueAt?: number) {
-  const db = env.INBOX_DB!;
+  const db = dbOf(env)!;
   const now = nowMs();
   if (state === "queued" && dueAt) {
     await db.prepare("UPDATE deliveries SET state='queued', lease_until=NULL, last_error_code=?, due_at=MAX(due_at,?), updated_at=? WHERE id=?")
@@ -1676,7 +1677,7 @@ async function markDelivery(env: Env, id: number, state: string, errorCode: stri
 }
 
 async function deliverDigest(env: Env, rows: any[], tasks: any[], channels: Record<string, any>): Promise<void> {
-  const db = env.INBOX_DB!;
+  const db = dbOf(env)!;
   const now = nowMs();
   const first = rows[0];
   const task = tasks[0];
@@ -1712,7 +1713,7 @@ async function deliverDigest(env: Env, rows: any[], tasks: any[], channels: Reco
 }
 
 async function deliverOne(env: Env, delivery: any, channels: Record<string, any>): Promise<void> {
-  const db = env.INBOX_DB!;
+  const db = dbOf(env)!;
   const now = nowMs();
   const task = await taskRow(db, delivery.task_id);
   if (!task) return markDelivery(env, delivery.id, "cancelled", "task_missing");
@@ -1810,7 +1811,7 @@ async function deliverPushTarget(
   channels: Record<string, any>,
   prefsMaybe?: Record<string, any>,
 ): Promise<{ ok: boolean; retryable: boolean; code: string }> {
-  const db = env.INBOX_DB!;
+  const db = dbOf(env)!;
   const prefs = prefsMaybe || await effectivePrefs(env, task as TaskLike, deviceId);
   const device = await db.prepare("SELECT revoked_at FROM devices WHERE id=?").bind(deviceId).first<any>();
   if (!device || device.revoked_at) return { ok: false, retryable: false, code: "device_revoked" };

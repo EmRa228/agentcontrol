@@ -332,13 +332,14 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 
 ## Agent Inbox (Fleet hub + per-panel watcher)
 
-1. In Cloudflare create the independent D1 database (`npx wrangler d1 create
-   agentcontrol-inbox`), put its ID in `fleet/wrangler.jsonc` `INBOX_DB`, then run
-   `npx wrangler d1 migrations apply INBOX_DB --remote`. Deploy the Worker binding
-   `INBOX_SCHEDULER`; set `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`/`VAPID_SUBJECT`
-   with `wrangler secret put` (public key may be a plain var) and keep
-   `FLEET_ENC_KEY`. The Worker retains the existing 5-minute health cron and uses
-   the 1-minute cron as the scheduler alarm fallback.
+1. Deploy the Worker with its SQLite-backed Durable Object `INBOX_STORE` and
+   alarm/WebSocket coordinator `INBOX_SCHEDULER` (both configured in
+   `fleet/wrangler.jsonc`; no Cloudflare D1 provisioning is required). Set
+   `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`/`VAPID_SUBJECT` with `wrangler secret
+   put` (public key may be a plain var) and keep `FLEET_ENC_KEY`. An optional
+   independent D1 `INBOX_DB` binding is also supported for deployments that
+   prefer D1. The Worker retains the existing 5-minute health cron and uses the
+   1-minute cron as the scheduler alarm fallback.
 2. Update panels normally (never restart `agentcontrol` blindly; check running
    workers first). `install.sh` and `scripts/panel-update.sh` install
    `agentcontrol-inbox.service`, which runs `scripts/agent-inbox.py` with a

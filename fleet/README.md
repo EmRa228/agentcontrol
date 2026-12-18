@@ -289,16 +289,14 @@ No Cloudflare Tunnel. No config changes on individual servers.
 
 ## Agent Inbox (PWA + push + task center)
 
-The Inbox is part of the same Fleet Worker and UI. It uses a separate D1 binding
-`INBOX_DB` and a Durable Object `INBOX_SCHEDULER`; do not point `INBOX_DB` at the
-optional registry database. Create the database and apply only the additive inbox
-migrations before deploying:
+The Inbox is part of the same Fleet Worker and UI. Its default storage is the
+SQLite-backed Durable Object `INBOX_STORE`; the alarm/WebSocket coordinator is
+`INBOX_SCHEDULER`. No D1 database provisioning is required. If you prefer D1,
+bind an independent `INBOX_DB` (never the optional registry database) and apply
+`fleet/migrations/inbox/`. Deploy with VAPID secrets:
 
 ```bash
 cd fleet
-npx wrangler d1 create agentcontrol-inbox
-# paste its database_id into wrangler.jsonc (INBOX_DB)
-npx wrangler d1 migrations apply INBOX_DB --remote
 npx wrangler secret put VAPID_PRIVATE_KEY   # base64url 32-byte P-256 scalar
 npx wrangler secret put VAPID_SUBJECT       # mailto:you@example.com
 # Set VAPID_PUBLIC_KEY (uncompressed base64url public key) as a Worker var/secret

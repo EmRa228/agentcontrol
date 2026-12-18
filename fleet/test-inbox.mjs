@@ -12,6 +12,7 @@ const bundle = await build({
       "export * from './src/device'",
       "export * from './src/inbox'",
       "export * from './src/webpush'",
+      "export * from './src/inbox_store'",
       "export {default as worker} from './src/index'",
     ].join(';'),
   },
@@ -95,6 +96,39 @@ const event = (seq, kind, extra = {}) => ({
   runId: 'run_1', projectRef: 'p_1', locationRef: 'loc_1', kind,
   at: 1797600000000 + seq * 1000, startedAt: 1797600000000, title: 'بررسی بکاپ', reason: null,
   ...extra,
+});
+
+test('Durable Object SQLite facade supports statements and batches', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  const fakeSql = {
+    exec(sql, ...params) {
+      const text = String(sql).trim();
+      if (/^(select|with)\b/i.test(text)) {
+        const rows = sqlite.prepare(text).all(...params);
+        return { toArray: () => rows };
+      }
+      if (/^create\b/i.test(text)) {
+        sqlite.exec(text);
+        return { toArray: () => [] };
+      }
+      try { sqlite.prepare(text).run(...params); } catch (e) { throw e; }
+      return { toArray: () => [] };
+    },
+  };
+  const storage = { sql: fakeSql, transactionSync(fn) { sqlite.exec('BEGIN'); try { const r = fn(); sqlite.exec('COMMIT'); return r; } catch (e) { sqlite.exec('ROLLBACK'); throw e; } } };
+  const ctx = { storage };
+  const store = new ac.InboxStore(ctx, {});
+  const namespace = { idFromName: () => 'id', get: () => ({ fetch: (url, init) => store.fetch(new Request(url, init)) }) };
+  const db = ac.databaseFor({ INBOX_STORE: namespace });
+  await db.prepare("INSERT INTO meta(key,value) VALUES(?,?)").bind('probe', 'ok').run();
+  const row = await db.prepare("SELECT value FROM meta WHERE key=?").bind('probe').first();
+  assert.equal(row.value, 'ok');
+  const results = await db.batch([
+    db.prepare("UPDATE meta SET value=? WHERE key=?").bind('ok2', 'probe'),
+    db.prepare("INSERT INTO meta(key,value) VALUES(?,?)").bind('probe2', 'yes'),
+  ]);
+  assert.equal(results.length, 2);
+  assert.equal((await db.prepare("SELECT value FROM meta WHERE key='probe'").first()).value, 'ok2');
 });
 
 test('Python/TypeScript HMAC signature vector matches', async () => {

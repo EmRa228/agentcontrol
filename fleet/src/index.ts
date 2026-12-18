@@ -80,9 +80,11 @@ export interface Env {
   FLEET_PASSWORD: string;
   /** Optional base64 32-byte key: encrypts stored server passwords (AES-GCM). */
   FLEET_ENC_KEY?: string;
-  /** Independent D1 database for Agent Inbox (never the registry tables). */
+  /** Optional independent D1 database for Agent Inbox. */
   INBOX_DB?: D1Database;
-  /** Alarm/WebSocket coordinator; D1 remains the durable delivery queue. */
+  /** Default SQLite-backed Durable Object store for Agent Inbox. */
+  INBOX_STORE?: DurableObjectNamespace;
+  /** Alarm/WebSocket coordinator; the store remains the durable queue. */
   INBOX_SCHEDULER?: DurableObjectNamespace;
   INBOX_PUBLIC_ORIGIN?: string;
   VAPID_PUBLIC_KEY?: string;
@@ -1768,4 +1770,5 @@ export default {
   },
 };
 
-export { InboxScheduler };
+import { InboxStore } from "./inbox_store";
+export { InboxScheduler, InboxStore };

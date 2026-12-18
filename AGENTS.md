@@ -103,9 +103,9 @@ by `id` / function name instead of reading them whole.
   `agentcontrol-inbox` (local Agent Inbox watcher; waits quietly until paired);
   timers: `agentcontrol-maintenance.timer`, `agentcontrol-backup.timer`,
   `agentcontrol-backup-maintain.timer`.
-- Fleet Agent Inbox uses independent D1 `INBOX_DB`, Durable Object
-  `INBOX_SCHEDULER`, VAPID secrets, and panel watcher modules under
-  `panel/agents/`; see `docs/OPERATIONS.md` § Agent Inbox and
+- Fleet Agent Inbox uses SQLite Durable Object `INBOX_STORE`, scheduler
+  `INBOX_SCHEDULER`, optional D1 `INBOX_DB`, VAPID secrets, and panel watcher
+  modules under `panel/agents/`; see `docs/OPERATIONS.md` § Agent Inbox and
   `fleet/README.md` § Agent Inbox.
 
 ## Hard invariants

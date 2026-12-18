@@ -219,10 +219,12 @@ data. Env/config overrides:
 
 Fleet Worker bindings/secret values:
 
-- `INBOX_DB`: independent D1 database (`fleet/migrations/inbox/`), not the optional
-  registry `DB`. Never reuse registry tables.
+- `INBOX_STORE`: SQLite-backed Durable Object `InboxStore` (default storage for
+  Inbox state, requires no separate database provisioning).
+- `INBOX_DB` (optional): independent D1 database (`fleet/migrations/inbox/`) if
+  the deployment wants D1 instead; never reuse the registry `DB`.
 - `INBOX_SCHEDULER`: Durable Object `InboxScheduler` binding for alarms and
-  authenticated WebSocket invalidations; D1 remains the durable delivery queue.
+  authenticated WebSocket invalidations; the store remains the durable queue.
 - `INBOX_PUBLIC_ORIGIN` (optional): click/Open URL origin embedded in push, Telegram
   and ntfy notifications. If omitted on first deploy, it is captured automatically
   from the first public HTTPS request to the Worker; set it explicitly if the

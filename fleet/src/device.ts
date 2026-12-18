@@ -1,5 +1,6 @@
 // Per-device short-lived sessions + rotating opaque refresh tokens stored in D1.
 import type { Env } from "./index";
+import { databaseFor } from "./inbox_store";
 
 export const DEVICE_SESSION_COOKIE = "__Host-fleet_device_session";
 export const DEVICE_REFRESH_COOKIE = "__Host-fleet_device_refresh";
@@ -68,7 +69,7 @@ export function clearDeviceCookies(request: Request): string[] {
   ];
 }
 function inboxDb(env: Env): D1Database | null {
-  return env.INBOX_DB || null;
+  return databaseFor(env);
 }
 async function encryptSmall(value: string, env: Env): Promise<string> {
   const raw = env.FLEET_ENC_KEY ? unb64u(env.FLEET_ENC_KEY) : null;
