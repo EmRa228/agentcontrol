@@ -190,7 +190,7 @@ Target routine polling at **~0 writes/hour/tab**.
 |------------|--------------|
 | No `fetch()` to raw IP | Server URL should be `https://hostname:30228` (plain HTTP redirects) |
 | Request timeout | `proxyAgent` uses 45s timeout to panels |
-| No long-lived connections | No SSE from Worker to browser for fleet state; use polling |
+| No long-lived connections (legacy fleet state) | Fleet status still polls; Agent Inbox may use an authenticated hibernatable WebSocket invalidation channel (D1 remains authoritative) |
 | Subrequest limits | Avoid fan-out of dozens of parallel panel calls per user request |
 
 ---
@@ -220,3 +220,21 @@ GitHub Actions (`fleet-deploy.yml`) writes `fleet_ui_html` and `fleet_ui_version
 - [fleet/README.md](README.md) — install and user guide
 - [docs/SHARED_SETTINGS.md](../docs/SHARED_SETTINGS.md) — Shared settings credentials contract and safety rules
 - [AGENTS.md](../AGENTS.md) — agent context and repo map
+
+## Agent Inbox D1 + Durable Object notes
+
+Agent Inbox adds an independent D1 database (`INBOX_DB`) and a Durable Object
+(`INBOX_SCHEDULER`). It is intentionally **not** stored in KV: per-event rows,
+presence heartbeats, WebSocket invalidations and delivery attempts would blow the
+free KV write cap. Treat D1 rows read/write and Durable Object duration/requests
+as separate Cloudflare quotas; apply migrations with
+`npx wrangler d1 migrations apply INBOX_DB --remote` before deploying the Worker.
+The Durable Object only coordinates alarms and authenticated WebSocket
+invalidations; D1 is the durable queue (`deliveries`), so alarm loss falls back to
+the existing 1-minute cron. `dispatchDue` leases, retries with backoff/Retry-After,
+dead-letters permanent failures, and only keeps bounded retention buckets.
+`INBOX_DB` must be present (or Inbox endpoints return `503
+inbox_unconfigured`) and `FLEET_ENC_KEY` must be set for source pairing/push
+subscription storage; missing VAPID keys disable Push cleanly without breaking
+the rest of Fleet. CI resolves/creates the D1 database ID like the KV namespace
+ID when the placeholder is present.

@@ -200,3 +200,39 @@ covers selective credential copies; see `docs/SHARED_SETTINGS.md`.
 Disk growth watch: worker logs are never rotated by the panel (largest files in
 practice), and `caddy/` keeps ACME state. Back up `/etc/agentcontrol` plus
 `opencode` config/data before service changes.
+
+## Agent Inbox
+
+Panel local state is stored in `state_dir/panel.db` tables prefixed `agent_*`
+(local runs, event dedup, open permission/form requests, retryable outbox).
+Pairing material is written atomically to `agent_inbox_config_file` (default
+`/etc/agentcontrol/agent-inbox.json`, mode `0600`) and contains only the source
+ID, key ID, generation, pinned Fleet HTTPS origin, and per-source ingest secret.
+It is intentionally excluded from Shared settings and backups that copy OpenCode
+data. Env/config overrides:
+
+- `AGENT_INBOX_CONFIG` (or `agent_inbox_config_file`): pairing file path.
+- `AGENT_INBOX_FLEET_ORIGIN` (or `agent_inbox_fleet_origin`): optional pinned Fleet
+  HTTPS origin. If omitted, the first authenticated pairing request pins that
+  HTTPS origin; use **Revoke** (or change config) and re-pair to move domains.
+- `AGENT_INBOX_DB` (watcher CLI `--store`): SQLite file, default `panel.db`.
+
+Fleet Worker bindings/secret values:
+
+- `INBOX_DB`: independent D1 database (`fleet/migrations/inbox/`), not the optional
+  registry `DB`. Never reuse registry tables.
+- `INBOX_SCHEDULER`: Durable Object `InboxScheduler` binding for alarms and
+  authenticated WebSocket invalidations; D1 remains the durable delivery queue.
+- `INBOX_PUBLIC_ORIGIN` (optional): click/Open URL origin embedded in push, Telegram
+  and ntfy notifications. If omitted on first deploy, it is captured automatically
+  from the first public HTTPS request to the Worker; set it explicitly if the
+  Worker is only reached through a custom domain later.
+- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, optional `VAPID_KID`:
+  real Web Push (RFC 8291/8292) configuration. Use `wrangler secret put` for the
+  private key/subject and keep `VAPID_PUBLIC_KEY` available to the UI. Missing
+  VAPID disables Push cleanly while Inbox/Telegram/ntfy remain available.
+- `FLEET_ENC_KEY` is mandatory for pairing source secrets, push subscriptions and
+  rotating refresh-token replacement values; without it those endpoints return
+  `encryption_key_required` rather than storing plaintext.
+- Telegram/ntfy channel tokens are configured through the Inbox settings UI and
+  stored in D1 `meta.channels`, AES-GCM protected when `FLEET_ENC_KEY` is set.

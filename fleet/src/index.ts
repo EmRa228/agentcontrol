@@ -40,6 +40,7 @@ import {
   requireFleetAuth,
   revealSecret,
   revokeAllFleetSessions,
+  revokeAllSecuritySessions,
   revokeFleetSession,
   revokeOtherFleetSessions,
   sameOriginRequest,
@@ -50,6 +51,22 @@ import {
   type FleetTotpRecord,
 } from "./auth";
 import { generateTotpSecret, provisioningUri, verifyTotpCode } from "./totp";
+import {
+  InboxScheduler,
+  dispatchDue,
+  handleInboxIngest,
+  handleInboxApi,
+  handlePresenceIngest,
+  pruneInbox,
+  scheduleNextAlarm,
+} from "./inbox";
+import {
+  clearDeviceCookies,
+  createDeviceSession,
+  getDeviceContext,
+  refreshDeviceSession,
+  revokeCurrentDevice,
+} from "./device";
 
 export interface Env {
   DB?: D1Database;
@@ -63,6 +80,15 @@ export interface Env {
   FLEET_PASSWORD: string;
   /** Optional base64 32-byte key: encrypts stored server passwords (AES-GCM). */
   FLEET_ENC_KEY?: string;
+  /** Independent D1 database for Agent Inbox (never the registry tables). */
+  INBOX_DB?: D1Database;
+  /** Alarm/WebSocket coordinator; D1 remains the durable delivery queue. */
+  INBOX_SCHEDULER?: DurableObjectNamespace;
+  INBOX_PUBLIC_ORIGIN?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
+  VAPID_KID?: string;
 }
 
 export interface StoredServer {
@@ -942,8 +968,57 @@ function serverUrlFor(server: StoredServer): string {
   return server.url.replace(/\/$/, "");
 }
 
-async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+async function issueLoginResponse(
+  request: Request,
+  env: Env,
+  data: { remember_device?: unknown; device_label?: unknown },
+  extra: Record<string, unknown> = {},
+): Promise<Response> {
+  const remember = data?.remember_device === true;
+  if (remember) {
+    const device = await createDeviceSession(env, request, String(data?.device_label || "Personal device"));
+    if (!device) return json({ error: "Agent Inbox storage is not configured", code: "inbox_unconfigured" }, 503);
+    const response = json({ ok: true, remembered: true, ...extra });
+    for (const cookie of device.cookies) response.headers.append("Set-Cookie", cookie);
+    return response;
+  }
+  const token = await createFleetSession(request, env);
+  const response = json({ ok: true, ...extra });
+  response.headers.append("Set-Cookie", sessionCookie(request, token));
+  return response;
+}
+
+async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
   const path = url.pathname;
+
+  // Machine-to-machine ingest is authenticated by its own HMAC contract and
+  // must never pass through the browser session gate.
+  if (path === "/api/agent-inbox/v1/events") return handleInboxIngest(request, env, ctx);
+  if (path === "/api/agent-inbox/v1/presence") return handlePresenceIngest(request, env);
+
+  // Trusted-device refresh/logout authenticate with dedicated rolling cookies.
+  if (path === "/api/auth/device/refresh" && request.method === "POST") {
+    if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+    const refreshed = await refreshDeviceSession(env, request);
+    if (!refreshed.ok) {
+      const response = json({ error: refreshed.code, code: refreshed.code }, refreshed.status);
+      for (const cookie of clearDeviceCookies(request)) response.headers.append("Set-Cookie", cookie);
+      return response;
+    }
+    const response = json({ ok: true, replayed: Boolean(refreshed.replayedGrace) });
+    for (const cookie of refreshed.cookies) response.headers.append("Set-Cookie", cookie);
+    return response;
+  }
+  if (path === "/api/auth/device/logout" && request.method === "POST") {
+    if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+    await revokeCurrentDevice(request, env);
+    const response = json({ ok: true });
+    for (const cookie of clearDeviceCookies(request)) response.headers.append("Set-Cookie", cookie);
+    return response;
+  }
+  if (path === "/api/auth/device/status" && request.method === "GET") {
+    return json({ device: Boolean(await getDeviceContext(request, env)) });
+  }
 
   if (path === "/api/version" && request.method === "GET") {
     const version = await getActiveFleetVersion(env.KV);
@@ -975,7 +1050,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (await env.KV.get(`fleet_lock:${ip}`)) {
       return json({ error: "too many failed attempts — try again in 5 minutes", retry_after: 300 }, 429);
     }
-    const data = (await request.json().catch(() => ({}))) as { password?: string; totp?: string; login_token?: string };
+    const data = (await request.json().catch(() => ({}))) as {
+      password?: string; totp?: string; login_token?: string;
+      remember_device?: boolean; device_label?: string;
+    };
     if (!(await fleetPasswordConfigured(env.KV, env))) {
       return json({ error: "setup required", needs_password: true }, 403);
     }
@@ -992,10 +1070,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       if (!(await verifyTotpCode(totpRecord.secret, String(data.totp || "")))) {
         return json({ error: "invalid authenticator code", totp_required: true }, 401);
       }
-      const token = await createFleetSession(request, env);
-      const response = json({ ok: true, totp: true });
-      response.headers.append("Set-Cookie", sessionCookie(request, token));
-      return response;
+      return issueLoginResponse(request, env, data, { totp: true });
     }
 
     const password = data.password || "";
@@ -1023,31 +1098,29 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       const loginToken = await createLoginToken(env);
       return json({ ok: false, totp_required: true, login_token: loginToken }, 401);
     }
-    const token = await createFleetSession(request, env);
-    const response = json({ ok: true });
-    response.headers.append("Set-Cookie", sessionCookie(request, token));
-    return response;
+    return issueLoginResponse(request, env, data);
   }
 
   if (path === "/api/login/totp" && request.method === "POST") {
     if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
-    const data = (await request.json().catch(() => ({}))) as { login_token?: string; totp?: string };
+    const data = (await request.json().catch(() => ({}))) as {
+      login_token?: string; totp?: string; remember_device?: boolean; device_label?: string;
+    };
     const consumed = await consumeLoginToken(env, String(data.login_token || ""));
     if (!consumed) return json({ error: "login expired — start again with your password", code: "login_expired" }, 401);
     const totpRecord = await readFleetTotp(env);
     if (!(await verifyTotpCode(totpRecord.secret, String(data.totp || "")))) {
       return json({ error: "invalid authenticator code", totp_required: true }, 401);
     }
-    const token = await createFleetSession(request, env);
-    const response = json({ ok: true, totp: true });
-    response.headers.append("Set-Cookie", sessionCookie(request, token));
-    return response;
+    return issueLoginResponse(request, env, data, { totp: true });
   }
 
   if (path === "/api/logout" && request.method === "POST") {
     await revokeFleetSession(request, env);
+    await revokeCurrentDevice(request, env);
     const response = json({ ok: true });
     response.headers.append("Set-Cookie", sessionCookie(request, "", 0));
+    for (const cookie of clearDeviceCookies(request)) response.headers.append("Set-Cookie", cookie);
     return response;
   }
 
@@ -1077,6 +1150,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   const authErr = await requireFleetAuth(request, env);
   if (authErr) return authErr;
 
+  if (path.startsWith("/api/fleet/inbox")) {
+    const response = await handleInboxApi(request, env, url, ctx, { proxyAgent });
+    if (response) return response;
+  }
+
   // ---- dashboard security: password change + authenticator (TOTP) -----------
   if (path === "/api/auth/status" && request.method === "GET") {
     const record = await readFleetTotp(env);
@@ -1103,7 +1181,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }
     if (next.length < 8) return json({ error: "password must be at least 8 characters" }, 400);
     await writeFleetPassword(env.KV, next);
-    const revoked = await revokeOtherFleetSessions(request, env);
+    const revoked = await revokeAllSecuritySessions(env);
     await notifyFleet(
       await readNotifyConfig(env.KV),
       "info",
@@ -1143,10 +1221,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     record.pending = "";
     record.enabled = true;
     await writeFleetTotp(env, record);
-    // Signing in now needs a fresh code: sign every session out.
-    const revoked = await revokeAllFleetSessions(env);
+    // Signing in now needs a fresh code: sign every session and trusted device out.
+    const revoked = await revokeAllSecuritySessions(env);
     const response = json({ ok: true, revoked_sessions: revoked });
     response.headers.append("Set-Cookie", sessionCookie(request, "", 0));
+    for (const cookie of clearDeviceCookies(request)) response.headers.append("Set-Cookie", cookie);
     return response;
   }
 
@@ -1164,9 +1243,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     record.secret = "";
     record.pending = "";
     await writeFleetTotp(env, record);
-    const revoked = await revokeAllFleetSessions(env);
+    const revoked = await revokeAllSecuritySessions(env);
     const response = json({ ok: true, revoked_sessions: revoked });
     response.headers.append("Set-Cookie", sessionCookie(request, "", 0));
+    for (const cookie of clearDeviceCookies(request)) response.headers.append("Set-Cookie", cookie);
     return response;
   }
 
@@ -1624,12 +1704,26 @@ async function scheduledHealthCheck(env: Env): Promise<void> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith("/api/")) {
-      try { return await handleApi(request,env,url); }
+      try { return await handleApi(request,env,url,ctx); }
       catch(e){if(e instanceof RegistryError)return json({error:e.message},409);throw e;}
+    }
+
+    // Service worker and manifest must be revalidated and served from root scope.
+    if (url.pathname === "/sw.js" || url.pathname === "/manifest.webmanifest") {
+      const assetResponse = await env.ASSETS.fetch(request);
+      const headers = new Headers(assetResponse.headers);
+      headers.set("Cache-Control", "no-cache, no-store, must-revalidate");
+      if (url.pathname === "/sw.js") {
+        headers.set("Service-Worker-Allowed", "/");
+        headers.set("Content-Type", "application/javascript; charset=utf-8");
+      } else {
+        headers.set("Content-Type", "application/manifest+json; charset=utf-8");
+      }
+      return new Response(assetResponse.body, { status: assetResponse.status, headers });
     }
 
     if (url.pathname === "/version.json") {
@@ -1661,8 +1755,11 @@ export default {
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    if(_event.cron==='* * * * *'){
+    if(_event.cron === '* * * * *'){
       if(env.REGISTRY==='d1')ctx.waitUntil(advance(env,proxyAgent,ref=>prepareCopy(env,ref)));
+      // Durable fallback when the scheduler Durable Object alarm is unavailable.
+      ctx.waitUntil(dispatchDue(env).then(() => scheduleNextAlarm(env)).catch(() => {}));
+      if (Math.random() < 0.05) ctx.waitUntil(pruneInbox(env));
       if(env.REGISTRY_OPERATION && (env.REGISTRY==='freeze'||env.REGISTRY==='rotate')){
         ctx.waitUntil(executeRegistryOperation(env).then(result=>console.log('registry operation',result)).catch(error=>console.log('registry operation failed',error instanceof Error?error.message:'unknown')));
       }
@@ -1670,3 +1767,5 @@ export default {
     else ctx.waitUntil(scheduledHealthCheck(env));
   },
 };
+
+export { InboxScheduler };

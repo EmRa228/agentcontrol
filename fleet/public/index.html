@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#141820">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <title>Fleet AgentControl</title>
   <style>
     :root, [data-theme="midnight"] {
@@ -155,6 +162,34 @@
     .copy-footer{position:sticky;bottom:0}.shared-server-row[hidden]{display:none!important}
     .modal fieldset{min-width:0}.modal{overflow-wrap:anywhere}summary{cursor:pointer}
     @media(max-width:760px){.btn,.modal :is(input,select){min-height:44px}.modal-overlay{padding:6px}.modal{padding:12px;max-width:100%}}
+    #inbox-section{border-color:rgba(91,140,255,.35)}
+    .inbox-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center}
+    .inbox-toolbar .search-input{width:auto;min-width:150px;flex:1 1 160px;margin:0}
+    .inbox-tab{border:1px solid var(--border);background:transparent;color:var(--text);border-radius:999px;padding:5px 10px;font-size:.73rem;cursor:pointer}
+    .inbox-tab.active{background:rgba(91,140,255,.18);border-color:rgba(91,140,255,.5);color:var(--accent);font-weight:700}
+    .inbox-list{display:flex;flex-direction:column;gap:8px}
+    .inbox-card{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:10px 12px;display:grid;gap:6px}
+    .inbox-card.unread{border-left:3px solid var(--accent)}
+    .inbox-card.pinned{box-shadow:inset 0 0 0 1px rgba(232,196,104,.35)}
+    .inbox-card.done{opacity:.68}
+    .inbox-card-top{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+    .inbox-title{font-weight:650;font-size:.88rem;overflow-wrap:anywhere}
+    .inbox-meta{display:flex;gap:8px;flex-wrap:wrap;font-size:.69rem;color:var(--muted)}
+    .inbox-actions{display:flex;gap:5px;flex-wrap:wrap}
+    .inbox-actions .btn{padding:5px 8px;font-size:.69rem}
+    .inbox-state{font-size:.64rem;border-radius:999px;padding:2px 7px;border:1px solid var(--border)}
+    .inbox-state.ready{color:var(--green);border-color:rgba(61,214,140,.4)}
+    .inbox-state.failed,.inbox-state.interrupted,.inbox-state.unknown,.inbox-state.offline{color:var(--red);border-color:rgba(240,113,120,.4)}
+    .inbox-state.permission,.inbox-state.question,.inbox-state.stalled{color:var(--yellow);border-color:rgba(232,196,104,.4)}
+    .inbox-state.running,.inbox-state.retrying{color:var(--accent);border-color:rgba(91,140,255,.4)}
+    .inbox-pager{text-align:center;margin-top:8px}
+    .inbox-toasts{position:fixed;right:12px;bottom:12px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:min(380px,94vw)}
+    .inbox-toast{border:1px solid var(--border);background:var(--card);border-radius:10px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:.78rem}
+    .inbox-toast .btn{margin-top:7px;margin-right:5px}
+    .inbox-empty{color:var(--muted);font-size:.8rem;padding:14px;text-align:center;border:1px dashed var(--border);border-radius:10px}
+    .inbox-check{display:flex;align-items:center;gap:7px;font-size:.78rem;color:var(--text);margin:5px 0}
+    .inbox-check input{width:auto}
+    @media(max-width:640px){#inbox-section{margin-left:-4px;margin-right:-4px}.header-tools{width:100%}.header-tools .btn{flex:1}#inbox-nav-btn{position:fixed;right:12px;bottom:12px;z-index:45;flex:0 0 auto;width:auto;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.35)}}
   </style>
 </head>
 <body>
@@ -181,6 +216,9 @@
         <label>Authenticator code</label>
         <input id="login-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
       </div>
+      <label style="display:flex;align-items:center;gap:8px;color:var(--text);margin-top:10px"><input id="login-remember" type="checkbox" style="width:auto"> Remember this device (trusted device, revocable in Settings)</label>
+      <label>Device name (optional)</label>
+      <input id="login-device-label" placeholder="Phone / Desktop" maxlength="120">
       <button class="btn btn-primary" type="button" id="login-btn" style="width:100%;margin-top:12px" onclick="doLogin()">Sign in</button>
       <p id="login-err" class="err"></p>
     </div>
@@ -193,7 +231,7 @@
         <p class="sub">Multi-server overview · <span id="app-version">v…</span></p>
       </div>
       <div class="header-tools">
-
+        <button class="btn btn-primary btn-sm" type="button" id="inbox-nav-btn" onclick="focusInbox()">Inbox <span id="inbox-nav-count" class="badge run hidden">0</span></button>
         <div class="live" id="live">● connecting…</div>
       </div>
     </header>
@@ -216,6 +254,35 @@
       <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
     </div>
     <div id="panel-update-results" class="update-banner hidden" role="status"></div>
+
+    <section class="section" id="inbox-section" aria-label="Agent Inbox">
+      <div class="section-head">
+        <div>
+          <div class="section-title">Agent Inbox</div>
+          <span class="search-hint" id="inbox-summary">All servers · loading…</span>
+        </div>
+        <div class="btn-group">
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openInboxSettings()">Inbox settings</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="inbox-install-btn" onclick="promptPwaInstall()">Install app</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="refreshInbox(true)">Refresh</button>
+        </div>
+      </div>
+      <div class="inbox-toolbar" id="inbox-filters" role="tablist" aria-label="Inbox filters"></div>
+      <div class="inbox-toolbar">
+        <input id="inbox-search" class="search-input" type="search" placeholder="Search tasks…" oninput="onInboxSearch()" aria-label="Search tasks">
+        <select id="inbox-server-filter" class="search-input" onchange="refreshInbox()" aria-label="Filter by server"></select>
+        <select id="inbox-state-filter" class="search-input" onchange="refreshInbox()" aria-label="Filter by state">
+          <option value="">All states</option><option value="ready">Ready</option><option value="failed">Failed</option>
+          <option value="permission">Permission</option><option value="question">Question</option>
+          <option value="interrupted">Interrupted</option><option value="stalled">Stalled</option>
+          <option value="unknown">Needs review</option><option value="running">Running</option>
+        </select>
+      </div>
+      <div id="inbox-list" class="inbox-list" aria-live="polite"></div>
+      <div class="inbox-pager"><button class="btn btn-ghost btn-sm hidden" id="inbox-more-btn" type="button" onclick="loadMoreInbox()">Load more</button></div>
+      <p id="inbox-msg" class="err"></p>
+      <div id="inbox-toasts" class="inbox-toasts" aria-live="polite"></div>
+    </section>
 
     <section class="section" id="overview-section">
       <div class="section-title" style="margin-bottom:10px">Fleet status</div>
@@ -655,7 +722,11 @@
     async function api(path, opts = {}) {
       opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
       opts.credentials = opts.credentials || 'same-origin';
-      const res = await fetch(path, opts);
+      let res = await fetch(path, opts);
+      if (res.status === 401 && !path.startsWith('/api/auth/device/refresh') && typeof window.refreshFleetSession === 'function') {
+        const refreshed = await window.refreshFleetSession();
+        if (refreshed) res = await fetch(path, opts);
+      }
       if (res.status === 401) { showLogin(); throw new Error('unauthorized'); }
       return res;
     }
@@ -665,9 +736,23 @@
       document.getElementById('login').classList.add('hidden');
       document.getElementById('app').classList.add('hidden');
       stopPoll();
+      if (typeof stopInbox === 'function') stopInbox();
     }
-    function showLogin() { document.getElementById('login').classList.remove('hidden'); document.getElementById('setup').classList.add('hidden'); document.getElementById('app').classList.add('hidden'); stopPoll(); }
-    function showApp() { document.getElementById('login').classList.add('hidden'); document.getElementById('setup').classList.add('hidden'); document.getElementById('app').classList.remove('hidden'); startPoll(); }
+    function showLogin() {
+      document.getElementById('login').classList.remove('hidden');
+      document.getElementById('setup').classList.add('hidden');
+      document.getElementById('app').classList.add('hidden');
+      stopPoll();
+      if (typeof stopInbox === 'function') stopInbox();
+    }
+    function showApp() {
+      document.getElementById('login').classList.add('hidden');
+      document.getElementById('setup').classList.add('hidden');
+      document.getElementById('app').classList.remove('hidden');
+      startPoll();
+      if (typeof initPwa === 'function') initPwa();
+      if (typeof initInbox === 'function') initInbox();
+    }
     function stopPoll() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
     function startPoll() {
       stopPoll();
@@ -697,6 +782,10 @@
       await withButtonLoading(btn, async () => {
         try {
           const body = { password: p };
+          const rememberEl = document.getElementById('login-remember');
+          const deviceLabelEl = document.getElementById('login-device-label');
+          body.remember_device = Boolean(rememberEl && rememberEl.checked);
+          body.device_label = deviceLabelEl ? deviceLabelEl.value.trim() : '';
           if (pendingLoginToken) {
             body.login_token = pendingLoginToken;
             body.totp = totpEl.value.trim();
@@ -728,6 +817,7 @@
           totpEl.value = '';
           totpRow.classList.add('hidden');
           document.getElementById('login-pw').value = '';
+          if (data.remembered && typeof showInboxToast === 'function') showInboxToast('Trusted device', 'This device will stay signed in until you sign out or revoke it.');
           showApp();
           await checkFleetUpdate(false);
           await pollFleet();
@@ -738,6 +828,12 @@
 
     async function logout() {
       try { await api('/api/logout', { method: 'POST' }); } catch (_) {}
+      if ('caches' in window) {
+        try { for (const key of await caches.keys()) if (key.startsWith('fleet-')) await caches.delete(key); } catch (_) {}
+      }
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        try { navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_NOTIFICATIONS' }); } catch (_) {}
+      }
       showLogin();
     }
 
@@ -1162,6 +1258,11 @@
           totpRow.classList.add('hidden');
           closeAddModal();
           await refreshNow();
+          if (id && window.__pendingInboxOpen) {
+            const pending = window.__pendingInboxOpen;
+            window.__pendingInboxOpen = null;
+            if (typeof openInboxTask === 'function') openInboxTask(pending.id, pending.rev);
+          }
         } catch (e) { document.getElementById('add-err').textContent = e.message; }
       });
     }
@@ -1817,9 +1918,1157 @@
     async function applyFleetUpdate() {
       await checkFleetUpdate(true);
     }
+// Fleet Agent Inbox UI, smart notification settings, PWA push and source pairing.
+(function () {
+  'use strict';
+  const inboxState = {
+    initialized: false,
+    loading: false,
+    view: 'open',
+    items: [],
+    counts: {},
+    nextCursor: null,
+    changeCursor: 0,
+    serverFilter: '',
+    stateFilter: '',
+    search: '',
+    searchTimer: null,
+    caps: null,
+    ws: null,
+    wsTimer: null,
+    wsBackoff: 1000,
+    pollTimer: null,
+    presenceTimer: null,
+    lastInteraction: Date.now(),
+    detailsId: null,
+    settings: null,
+    servers: [],
+    toastTimers: new Set(),
+  };
+
+  const stateLabels = {
+    ready: 'Ready', failed: 'Failed', interrupted: 'Interrupted', permission: 'Permission',
+    question: 'Question', stalled: 'Stalled', unknown: 'Needs review', running: 'Running',
+    retrying: 'Retrying', stopped: 'Stopped', offline: 'Service offline', online: 'Online',
+  };
+
+  function inboxEsc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+  function inboxUuid() {
+    if (crypto.randomUUID) return crypto.randomUUID().replaceAll('-', '');
+    return Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  function inboxDate(ms) {
+    if (!ms) return '—';
+    try { return new Date(ms).toLocaleString(); } catch (_) { return String(ms); }
+  }
+  function inboxRel(ms) {
+    if (!ms) return '—';
+    const diff = Date.now() - Number(ms);
+    if (diff < 0) return inboxDate(ms);
+    if (diff < 60000) return 'just now';
+    if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
+    if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
+    return `${Math.floor(diff / 86400000)}d ago`;
+  }
+  function inboxDuration(item) {
+    const start = item.startedAt || item.changedAt;
+    if (!start) return '';
+    const end = (item.state === 'running' || item.state === 'retrying') ? Date.now() : (item.changedAt || Date.now());
+    const sec = Math.max(0, Math.round((end - start) / 1000));
+    if (sec < 60) return `${sec}s`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m ${sec % 60}s`;
+    return `${Math.floor(min / 60)}h ${min % 60}m`;
+  }
+  function inboxIsRunning() {
+    return !document.getElementById('app')?.classList.contains('hidden') && !document.hidden;
+  }
+
+  function inboxShowError(message) {
+    const el = document.getElementById('inbox-msg');
+    if (el) el.textContent = message || '';
+  }
+
+  function renderInboxFilters() {
+    const el = document.getElementById('inbox-filters');
+    if (!el) return;
+    const counts = inboxState.counts || {};
+    const defs = [
+      ['open', 'Open', counts.open || 0],
+      ['unread', 'Unread', counts.unread || 0],
+      ['running', 'Running', counts.running || 0],
+      ['snoozed', 'Snoozed', counts.snoozed || 0],
+      ['done', 'Done', counts.done || 0],
+      ['all', 'All', ''],
+    ];
+    el.innerHTML = defs.map(([value, label, count]) =>
+      `<button type="button" class="inbox-tab ${inboxState.view === value ? 'active' : ''}" data-inbox-view="${value}">${inboxEsc(label)}${count !== '' ? ` <span>${inboxEsc(count)}</span>` : ''}</button>`
+    ).join('');
+    el.querySelectorAll('[data-inbox-view]').forEach((btn) => {
+      btn.addEventListener('click', () => { inboxState.view = btn.dataset.inboxView; inboxState.nextCursor = null; refreshInbox(); });
+    });
+  }
+
+  function inboxServerName(serverId) {
+    const found = (inboxState.servers || []).find((s) => (s.id || s.serverId) === serverId);
+    return found?.name || found?.serverName || serverId || 'server';
+  }
+
+  function renderInboxCards() {
+    const list = document.getElementById('inbox-list');
+    const more = document.getElementById('inbox-more-btn');
+    if (!list) return;
+    if (!inboxState.items.length) {
+      list.innerHTML = '<div class="inbox-empty">No tasks in this view. Try another filter or refresh.</div>';
+      if (more) more.classList.add('hidden');
+      return;
+    }
+    list.innerHTML = inboxState.items.map((item) => {
+      const state = item.state || 'unknown';
+      const stateLabel = stateLabels[state] || state;
+      const badges = [];
+      if (item.unread) badges.push('<span class="badge run">unread</span>');
+      if (item.pinned) badges.push('<span class="badge pause">pinned</span>');
+      if (item.snoozed) badges.push('<span class="badge">snoozed</span>');
+      if (item.muted) badges.push('<span class="badge">muted</span>');
+      if (item.done) badges.push('<span class="badge ok">done</span>');
+      const reason = item.reason ? `<div class="inbox-meta">${inboxEsc(item.reason)}</div>` : '';
+      const actions = [];
+      actions.push(`<button class="btn btn-primary" type="button" data-inbox-action="open" data-id="${inboxEsc(item.id)}" data-rev="${inboxEsc(item.attentionRev)}">Open</button>`);
+      actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="details" data-id="${inboxEsc(item.id)}">Details</button>`);
+      if (item.done) actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="reopen" data-id="${inboxEsc(item.id)}">Reopen</button>`);
+      else if (item.attentionRev > 0) actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="done" data-id="${inboxEsc(item.id)}">Done</button>`);
+      if (item.unread) actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="read" data-id="${inboxEsc(item.id)}">Mark read</button>`);
+      else actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="unread" data-id="${inboxEsc(item.id)}">Unread</button>`);
+      if (item.snoozed) actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="unsnooze" data-id="${inboxEsc(item.id)}">Unsnooze</button>`);
+      else if (!item.done && item.attentionRev > 0) actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="snooze" data-id="${inboxEsc(item.id)}">Snooze</button>`);
+      actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="${item.pinned ? 'unpin' : 'pin'}" data-id="${inboxEsc(item.id)}">${item.pinned ? 'Unpin' : 'Pin'}</button>`);
+      actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="${item.muted ? 'unmute' : 'mute'}" data-id="${inboxEsc(item.id)}">${item.muted ? 'Unmute' : 'Mute'}</button>`);
+      actions.push(`<button class="btn btn-ghost" type="button" data-inbox-action="session" data-id="${inboxEsc(item.id)}">Session settings</button>`);
+      return `<article class="inbox-card ${item.unread ? 'unread' : ''} ${item.pinned ? 'pinned' : ''} ${item.done ? 'done' : ''}" data-inbox-id="${inboxEsc(item.id)}">
+        <div class="inbox-card-top">
+          <div class="inbox-title">${inboxEsc(item.title || item.sessionId || 'Untitled session')}</div>
+          <span class="inbox-state ${inboxEsc(state)}">${inboxEsc(stateLabel)}</span>
+        </div>
+        <div class="inbox-meta">
+          <span>${inboxEsc(item.serverName || inboxServerName(item.serverId))}</span>
+          <span>${inboxEsc(item.provider || 'agent')}</span>
+          <span>${inboxEsc(item.projectRef || '')}</span>
+          <span>${inboxEsc(inboxRel(item.changedAt || item.updatedAt))}</span>
+          <span>${inboxEsc(inboxDuration(item))}</span>
+          ${badges.join(' ')}
+        </div>
+        ${reason}
+        <div class="inbox-actions">${actions.join('')}</div>
+      </article>`;
+    }).join('');
+    if (more) more.classList.toggle('hidden', !inboxState.nextCursor);
+  }
+
+  function updateInboxBadgeMetrics() {
+    const counts = inboxState.counts || {};
+    const nav = document.getElementById('inbox-nav-count');
+    if (nav) {
+      const n = Number(counts.open || 0);
+      nav.textContent = String(n);
+      nav.classList.toggle('hidden', n <= 0);
+    }
+    const summary = document.getElementById('inbox-summary');
+    if (summary) {
+      summary.textContent = `${counts.open || 0} open · ${counts.unread || 0} unread · ${counts.running || 0} running`;
+    }
+    const running = Number(counts.running || 0);
+    const open = Number(counts.open || 0);
+    const base = window.fleetOriginalTitle || 'Fleet AgentControl';
+    if (running > 0) document.title = `⏳ (${running}) ${base}`;
+    else if (open > 0) document.title = `✅ (${open}) ${base}`;
+    else document.title = base;
+    window.setFleetBadge(open || 0);
+  }
+
+  window.setFleetBadge = function (count) {
+    if (navigator.setAppBadge) {
+      (count > 0 ? navigator.setAppBadge(count) : navigator.clearAppBadge()).catch(() => {});
+    }
+  };
+
+  function renderInboxServerFilter() {
+    const select = document.getElementById('inbox-server-filter');
+    if (!select) return;
+    const current = select.value;
+    const servers = inboxState.servers.length ? inboxState.servers : (lastSnapshot?.servers || []);
+    const opts = ['<option value="">All servers</option>'];
+    for (const s of servers) {
+      const id = s.id || s.serverId;
+      if (!id) continue;
+      if (!opts.some(o => o.includes(`value="${inboxEsc(id)}"`))) {
+        opts.push(`<option value="${inboxEsc(id)}">${inboxEsc(s.name || s.serverName || id)}</option>`);
+      }
+    }
+    if (inboxState.serverFilter && !opts.some(o => o.includes(`value="${inboxEsc(inboxState.serverFilter)}"`))) {
+      opts.push(`<option value="${inboxEsc(inboxState.serverFilter)}">${inboxEsc(inboxState.serverFilter)}</option>`);
+    }
+    select.innerHTML = opts.join('');
+    select.value = current || inboxState.serverFilter || '';
+  }
+
+  async function refreshInbox() {
+    if (inboxState.loading || !inboxIsRunning()) return;
+    inboxState.loading = true;
+    inboxShowError('');
+    try {
+      const params = new URLSearchParams();
+      params.set('view', inboxState.view);
+      params.set('limit', '50');
+      if (inboxState.serverFilter) params.set('server', inboxState.serverFilter);
+      if (inboxState.stateFilter) params.set('state', inboxState.stateFilter);
+      if (inboxState.search) params.set('q', inboxState.search);
+      const res = await api('/api/fleet/inbox/tasks?' + params.toString());
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Inbox unavailable');
+      inboxState.items = data.items || [];
+      inboxState.counts = data.counts || {};
+      inboxState.nextCursor = data.nextCursor || null;
+      inboxState.changeCursor = data.changeCursor || 0;
+      renderInboxFilters();
+      renderInboxCards();
+      renderInboxServerFilter();
+      updateInboxBadgeMetrics();
+      if (data.serverTime) updateInboxServerTime(data.serverTime);
+    } catch (e) {
+      if (e.message !== 'unauthorized') inboxShowError(e.message || 'Could not load inbox');
+    } finally {
+      inboxState.loading = false;
+    }
+  }
+
+  function updateInboxServerTime() { /* reserved for clock skew display */ }
+
+  async function loadMoreInbox() {
+    if (!inboxState.nextCursor || inboxState.loading) return;
+    inboxState.loading = true;
+    try {
+      const params = new URLSearchParams({ view: inboxState.view, limit: '50', cursor: inboxState.nextCursor });
+      if (inboxState.serverFilter) params.set('server', inboxState.serverFilter);
+      if (inboxState.stateFilter) params.set('state', inboxState.stateFilter);
+      if (inboxState.search) params.set('q', inboxState.search);
+      const res = await api('/api/fleet/inbox/tasks?' + params.toString());
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Inbox unavailable');
+      const seen = new Set(inboxState.items.map((i) => i.id));
+      inboxState.items.push(...(data.items || []).filter((i) => !seen.has(i.id)));
+      inboxState.nextCursor = data.nextCursor || null;
+      inboxState.counts = data.counts || inboxState.counts;
+      renderInboxCards();
+      renderInboxFilters();
+      updateInboxBadgeMetrics();
+    } catch (e) { inboxShowError(e.message); }
+    finally { inboxState.loading = false; }
+  }
+
+  window.onInboxSearch = function () {
+    const el = document.getElementById('inbox-search');
+    inboxState.search = el ? el.value.trim() : '';
+    clearTimeout(inboxState.searchTimer);
+    inboxState.searchTimer = setTimeout(() => refreshInbox(), 280);
+  };
+
+  function findInboxItem(id) { return inboxState.items.find((i) => i.id === id); }
+
+  async function openInboxTask(id, rev) {
+    const item = findInboxItem(id);
+    const body = { requestId: inboxUuid() };
+    if (rev !== undefined && rev !== null && Number(rev) > 0) body.expectedAttentionRev = Number(rev);
+    else if (item && item.attentionRev > 0) body.expectedAttentionRev = item.attentionRev;
+    try {
+      const res = await api(`/api/fleet/inbox/tasks/${encodeURIComponent(id)}/open`, {
+        method: 'POST', body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && data.code === 'server_auth_required') {
+        window.__pendingInboxOpen = { id, rev: rev || (item?.attentionRev || 0) };
+        showInboxToast('Server sign-in required', 'Sign in to this server again; Fleet will continue opening the same session.', { serverId: data.serverId });
+        if (data.serverId && typeof openReauthModal === 'function') openReauthModal(data.serverId);
+        return;
+      }
+      if (!res.ok || !data.url) {
+        showInboxToast('Could not open session', data.error || 'The server could not open this session.');
+        if (res.status === 409) refreshInbox();
+        return;
+      }
+      window.location.assign(data.url);
+    } catch (e) {
+      showInboxToast('Could not open session', e.message || 'Network error');
+    }
+  }
+  window.openInboxTask = openInboxTask;
+
+  async function inboxAction(id, action, extra = {}) {
+    const item = findInboxItem(id);
+    const body = {
+      action, requestId: inboxUuid(),
+      ...(item ? { expectedRevision: item.revision, expectedAttentionRev: item.attentionRev } : {}),
+      ...extra,
+    };
+    try {
+      const res = await api(`/api/fleet/inbox/tasks/${encodeURIComponent(id)}/action`, {
+        method: 'POST', body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        showInboxToast('Task changed', 'The task was updated on another device; refreshing.');
+        await refreshInbox();
+        return null;
+      }
+      if (!res.ok) { showInboxToast('Action failed', data.error || 'Could not update task'); return null; }
+      if (action === 'done') {
+        const task = data.task;
+        showInboxToast('Marked done', task?.title || 'Task completed', {
+          actions: [{ label: 'Undo', run: () => inboxAction(id, 'reopen') }],
+        });
+      }
+      await refreshInbox();
+      return data;
+    } catch (e) { showInboxToast('Action failed', e.message || 'Network error'); return null; }
+  }
+
+  function openInboxSnooze(id) {
+    const existing = document.getElementById('inbox-snooze-modal');
+    if (existing) existing.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'inbox-snooze-modal';
+    wrap.className = 'modal-overlay';
+    wrap.innerHTML = `<div class="modal" style="max-width:420px">
+      <div class="modal-header"><h2>Snooze task</h2><button type="button" class="modal-close-x" aria-label="Close">×</button></div>
+      <div class="btn-group" style="margin:10px 0">
+        <button class="btn btn-ghost btn-sm" data-snooze="15">15 minutes</button>
+        <button class="btn btn-ghost btn-sm" data-snooze="60">1 hour</button>
+        <button class="btn btn-ghost btn-sm" data-snooze="tonight">Tonight 20:00</button>
+        <button class="btn btn-ghost btn-sm" data-snooze="morning">Tomorrow 09:00</button>
+      </div>
+      <label>Or choose a time</label>
+      <input id="inbox-snooze-custom" type="datetime-local">
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" data-snooze-cancel>Cancel</button>
+        <button class="btn btn-primary btn-sm" type="button" data-snooze-custom-apply>Save</button>
+      </div>
+    </div>`;
+    document.body.appendChild(wrap);
+    const close = () => wrap.remove();
+    wrap.querySelector('.modal-close-x').addEventListener('click', close);
+    wrap.querySelector('[data-snooze-cancel]').addEventListener('click', close);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+    const choose = async (until) => { close(); await inboxAction(id, 'snooze', { until }); };
+    wrap.querySelectorAll('[data-snooze]').forEach((btn) => btn.addEventListener('click', () => {
+      const key = btn.dataset.snooze;
+      const now = new Date();
+      let until = now.getTime();
+      if (key === 'tonight') {
+        const d = new Date(now); d.setHours(20, 0, 0, 0);
+        if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
+        until = d.getTime();
+      } else if (key === 'morning') {
+        const d = new Date(now); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0);
+        until = d.getTime();
+      } else {
+        until = now.getTime() + Number(key) * 60000;
+      }
+      choose(until);
+    }));
+    wrap.querySelector('[data-snooze-custom-apply]').addEventListener('click', () => {
+      const value = document.getElementById('inbox-snooze-custom').value;
+      if (!value) return;
+      const until = new Date(value).getTime();
+      if (!Number.isFinite(until) || until <= Date.now()) { showInboxToast('Invalid time', 'Choose a future time.'); return; }
+      choose(until);
+    });
+  }
+
+  async function openInboxDetails(id) {
+    try {
+      const res = await api(`/api/fleet/inbox/tasks/${encodeURIComponent(id)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not load task');
+      const task = data.task;
+      const runs = (data.runs || []).map((r) => `<tr><td>${inboxEsc(inboxDate(r.changed_at ? r.changed_at * (r.changed_at < 1e12 ? 1000 : 1) : null))}</td><td>${inboxEsc(r.state)}</td><td>${inboxEsc(r.reason || '')}</td></tr>`).join('');
+      const events = (data.events || []).map((e) => `<tr><td>${inboxEsc(inboxDate(e.occurred_at < 1e12 ? e.occurred_at * 1000 : e.occurred_at))}</td><td>${inboxEsc(e.kind)}</td><td>${inboxEsc(e.run_id || '')}</td></tr>`).join('');
+      const wrap = document.createElement('div');
+      wrap.id = 'inbox-details-modal';
+      wrap.className = 'modal-overlay';
+      wrap.innerHTML = `<div class="modal modal-wide">
+        <div class="modal-header"><h2>${inboxEsc(task.title || task.sessionId || 'Task')}</h2><button class="modal-close-x" aria-label="Close">×</button></div>
+        <p class="sub">${inboxEsc(task.serverId)} · ${inboxEsc(task.provider)} · ${inboxEsc(task.state)} · ${inboxEsc(task.sessionId)}</p>
+        <p class="sub">${inboxEsc(task.reason || 'No additional reason')}</p>
+        <div class="modal-actions" style="justify-content:flex-start">
+          <button class="btn btn-primary btn-sm" data-detail-open>Open session</button>
+          <button class="btn btn-ghost btn-sm" data-detail-done>${task.done ? 'Reopen' : 'Done'}</button>
+          <button class="btn btn-ghost btn-sm" data-detail-snooze>Snooze</button>
+        </div>
+        <div class="section-title" style="margin-top:14px">Runs</div>
+        <div class="table-wrap"><table class="projects-table"><thead><tr><th>When</th><th>State</th><th>Reason</th></tr></thead><tbody>${runs || '<tr><td colspan="3" class="sub">No runs</td></tr>'}</tbody></table></div>
+        <div class="section-title" style="margin-top:14px">Recent events</div>
+        <div class="table-wrap"><table class="projects-table"><thead><tr><th>When</th><th>Kind</th><th>Run</th></tr></thead><tbody>${events || '<tr><td colspan="3" class="sub">No events</td></tr>'}</tbody></table></div>
+        <div class="modal-actions"><button class="btn btn-ghost btn-sm" data-detail-close>Close</button></div>
+      </div>`;
+      document.body.appendChild(wrap);
+      const close = () => wrap.remove();
+      wrap.querySelector('.modal-close-x').addEventListener('click', close);
+      wrap.querySelector('[data-detail-close]').addEventListener('click', close);
+      wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+      wrap.querySelector('[data-detail-open]').addEventListener('click', () => { close(); openInboxTask(id, task.attentionRev); });
+      wrap.querySelector('[data-detail-done]').addEventListener('click', async () => { close(); await inboxAction(id, task.done ? 'reopen' : 'done'); });
+      wrap.querySelector('[data-detail-snooze]').addEventListener('click', () => { close(); openInboxSnooze(id); });
+      // Explicitly opening the detail page counts as reading the current attention.
+      if (task.unread) inboxAction(id, 'read');
+    } catch (e) { showInboxToast('Could not load details', e.message); }
+  }
+
+  window.showInboxToast = function (title, body, options = {}) {
+    const container = document.getElementById('inbox-toasts');
+    if (!container) {
+      if (options.taskId) window.openInboxTask && openInboxTask(options.taskId, options.rev || 0);
+      return;
+    }
+    const el = document.createElement('div');
+    el.className = 'inbox-toast';
+    const strong = document.createElement('strong');
+    strong.textContent = title || 'AgentControl Fleet';
+    const p = document.createElement('div');
+    p.textContent = body || '';
+    el.append(strong, p);
+    const btnRow = document.createElement('div');
+    if (options.taskId) {
+      const open = document.createElement('button');
+      open.className = 'btn btn-primary btn-sm';
+      open.textContent = 'Open';
+      open.addEventListener('click', () => { el.remove(); window.openInboxTask(options.taskId, options.rev || 0); });
+      btnRow.appendChild(open);
+    }
+    for (const action of (options.actions || [])) {
+      const b = document.createElement('button');
+      b.className = 'btn btn-ghost btn-sm';
+      b.textContent = action.label;
+      b.addEventListener('click', () => { el.remove(); action.run(); });
+      btnRow.appendChild(b);
+    }
+    const dismiss = document.createElement('button');
+    dismiss.className = 'btn btn-ghost btn-sm';
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', () => el.remove());
+    btnRow.appendChild(dismiss);
+    el.appendChild(btnRow);
+    container.appendChild(el);
+    const timer = setTimeout(() => { el.remove(); inboxState.toastTimers.delete(timer); }, 120000);
+    inboxState.toastTimers.add(timer);
+    if (options.serverId && typeof openReauthModal === 'function') { /* link handled by caller */ }
+    if (options.playSound !== false) playInboxSound(options.urgent);
+  };
+
+  let inboxAudioContext = null;
+  function playInboxSound(urgent) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      inboxAudioContext = inboxAudioContext || new Ctx();
+      if (inboxAudioContext.state === 'suspended') return; // requires a user gesture
+      const osc = inboxAudioContext.createOscillator();
+      const gain = inboxAudioContext.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = urgent ? 880 : 660;
+      gain.gain.setValueAtTime(0.0001, inboxAudioContext.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.08, inboxAudioContext.currentTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, inboxAudioContext.currentTime + (urgent ? 0.35 : 0.22));
+      osc.connect(gain).connect(inboxAudioContext.destination);
+      osc.start();
+      osc.stop(inboxAudioContext.currentTime + (urgent ? 0.36 : 0.24));
+    } catch (_) {}
+  }
+
+  // ---- realtime invalidation + smart presence ------------------------------
+  async function syncInboxChanges() {
+    if (!inboxIsRunning()) return;
+    try {
+      const res = await api(`/api/fleet/inbox/changes?after=${encodeURIComponent(inboxState.changeCursor || 0)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.reset) { inboxState.changeCursor = 0; await refreshInbox(); return; }
+      if ((data.changed || []).length) {
+        const beforeRev = new Map(inboxState.items.map((i) => [i.id, i.attentionRev || 0]));
+        await refreshInbox();
+        // Surface new local changes as a desktop/in-app toast, never auto-mark them done.
+        for (const item of (data.changed || [])) {
+          if (item.unread && (beforeRev.get(item.id) || 0) < (item.attentionRev || 0)) {
+            showInboxToast('Agent update', `${item.title || item.sessionId} · ${stateLabels[item.state] || item.state}`, { taskId: item.id, rev: item.attentionRev, urgent: ['permission', 'question', 'failed', 'interrupted'].includes(item.state), playSound: true });
+          }
+        }
+      }
+      if (data.cursor) inboxState.changeCursor = Math.max(inboxState.changeCursor || 0, data.cursor);
+      if (data.counts) { inboxState.counts = data.counts; updateInboxBadgeMetrics(); renderInboxFilters(); }
+    } catch (_) {}
+  }
+
+  function connectInboxWs() {
+    if (!inboxState.caps || !inboxState.caps.realtime || !('WebSocket' in window) || !inboxIsRunning()) return;
+    if (inboxState.ws && (inboxState.ws.readyState === WebSocket.OPEN || inboxState.ws.readyState === WebSocket.CONNECTING)) return;
+    try {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/api/fleet/inbox/ws`);
+      inboxState.ws = ws;
+      ws.onopen = () => { inboxState.wsBackoff = 1000; try { ws.send('ping'); } catch (_) {} };
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'invalidate' || msg.type === 'hello') syncInboxChanges();
+        } catch (_) {}
+      };
+      ws.onclose = () => {
+        inboxState.ws = null;
+        if (!inboxIsRunning()) return;
+        clearTimeout(inboxState.wsTimer);
+        const delay = inboxState.wsBackoff + Math.floor(Math.random() * 400);
+        inboxState.wsBackoff = Math.min(60000, inboxState.wsBackoff * 2);
+        inboxState.wsTimer = setTimeout(connectInboxWs, delay);
+      };
+      ws.onerror = () => { try { ws.close(); } catch (_) {} };
+    } catch (_) {}
+  }
+
+  function sendInboxPresence() {
+    if (!inboxIsRunning()) return;
+    const focused = document.hasFocus ? document.hasFocus() : false;
+    fetch('/api/fleet/inbox/presence', {
+      method: 'POST', credentials: 'same-origin', keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taskId: '', visible: document.visibilityState === 'visible', focused, lastInteractionAt: inboxState.lastInteraction }),
+    }).catch(() => {});
+  }
+  function bindInboxPresence() {
+    ['pointerdown', 'keydown', 'touchstart'].forEach((name) => window.addEventListener(name, () => { inboxState.lastInteraction = Date.now(); }, { passive: true }));
+    ['focus', 'visibilitychange', 'pageshow'].forEach((name) => window.addEventListener(name, () => { inboxState.lastInteraction = Date.now(); sendInboxPresence(); }, { passive: true }));
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) { sendInboxPresence(); syncInboxChanges(); if (inboxState.ws) connectInboxWs(); }
+    });
+  }
+
+  async function loadInboxCaps() {
+    try {
+      const res = await api('/api/fleet/inbox/capabilities');
+      if (!res.ok) return;
+      inboxState.caps = await res.json();
+      try {
+        const sres = await api('/api/servers');
+        if (sres.ok) {
+          const list = await sres.json();
+          inboxState.servers = list.servers || [];
+          renderInboxServerFilter();
+          renderInboxCards();
+        }
+      } catch (_) {}
+      connectInboxWs();
+      if (inboxState.caps.vapid?.configured) document.getElementById('inbox-install-btn')?.classList.remove('hidden');
+    } catch (_) {}
+  }
+
+  async function consumeInboxDeepLink() {
+    const url = new URL(location.href);
+    const id = url.searchParams.get('inboxTask');
+    if (!id) return;
+    const rev = Number(url.searchParams.get('rev') || 0);
+    const intent = url.searchParams.get('intent') || '';
+    const action = url.searchParams.get('action') || '';
+    const minutes = Number(url.searchParams.get('minutes') || 60);
+    url.searchParams.delete('inboxTask'); url.searchParams.delete('rev'); url.searchParams.delete('intent');
+    url.searchParams.delete('action'); url.searchParams.delete('minutes');
+    try { history.replaceState(history.state, '', url.pathname + url.search + url.hash); } catch (_) {}
+    if (intent === 'confirm' && action) {
+      if (action === 'done') await inboxAction(id, 'done', { expectedAttentionRev: rev || undefined });
+      else if (action === 'snooze') await inboxAction(id, 'snooze', { until: Date.now() + Math.max(1, minutes) * 60000 });
+      return;
+    }
+    if (intent === 'open') await openInboxTask(id, rev);
+    else document.getElementById('inbox-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  window.initInbox = async function () {
+    if (!inboxState.initialized) {
+      inboxState.initialized = true;
+      const list = document.getElementById('inbox-list');
+      if (list) {
+        list.addEventListener('click', (event) => {
+          const btn = event.target.closest('[data-inbox-action]');
+          if (!btn) return;
+          const id = btn.dataset.id;
+          const action = btn.dataset.inboxAction;
+          if (action === 'open') openInboxTask(id, btn.dataset.rev);
+          else if (action === 'details') openInboxDetails(id);
+          else if (action === 'snooze') openInboxSnooze(id);
+          else if (action === 'session') openSessionSettings(id);
+          else inboxAction(id, action);
+        });
+      }
+      const more = document.getElementById('inbox-more-btn');
+      if (more) more.addEventListener('click', loadMoreInbox);
+      bindInboxPresence();
+      inboxState.presenceTimer = setInterval(sendInboxPresence, 20000);
+      inboxState.pollTimer = setInterval(() => {
+        if (inboxIsRunning()) { refreshInbox(); syncInboxChanges(); if (inboxState.caps?.realtime) connectInboxWs(); }
+      }, 60000);
+      sendInboxPresence();
+      loadInboxCaps();
+    }
+    renderInboxFilters();
+    renderInboxServerFilter();
+    await refreshInbox();
+    await consumeInboxDeepLink();
+  };
+
+  window.stopInbox = function () {
+    clearTimeout(inboxState.wsTimer);
+    clearInterval(inboxState.pollTimer);
+    clearInterval(inboxState.presenceTimer);
+    inboxState.pollTimer = null;
+    inboxState.presenceTimer = null;
+    if (inboxState.ws) { try { inboxState.ws.close(); } catch (_) {} inboxState.ws = null; }
+    inboxState.initialized = false;
+  };
+
+  window.focusInbox = function () {
+    document.getElementById('inbox-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  // ---- settings modal -------------------------------------------------------
+  function settingsModal() { return document.getElementById('inbox-settings-modal'); }
+
+  window.openInboxSettings = async function () {
+    closeInboxSettings();
+    const wrap = document.createElement('div');
+    wrap.id = 'inbox-settings-modal';
+    wrap.className = 'modal-overlay';
+    wrap.innerHTML = `<div class="modal modal-wide">
+      <div class="modal-header"><h2>Inbox settings</h2><button class="modal-close-x" aria-label="Close">×</button></div>
+      <div id="inbox-settings-body"><p class="sub">Loading…</p></div>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" data-inbox-settings-close>Close</button></div>
+    </div>`;
+    document.body.appendChild(wrap);
+    wrap.querySelector('.modal-close-x').addEventListener('click', closeInboxSettings);
+    wrap.querySelector('[data-inbox-settings-close]').addEventListener('click', closeInboxSettings);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) closeInboxSettings(); });
+    await loadInboxSettings();
+  };
+  function closeInboxSettings() { settingsModal()?.remove(); }
+  window.closeInboxSettings = closeInboxSettings;
+
+  async function loadInboxSettings() {
+    const body = document.getElementById('inbox-settings-body');
+    if (!body) return;
+    body.innerHTML = '<p class="sub">Loading…</p>';
+    try {
+      const [capsRes, channelsRes, devicesRes, prefsRes, sourcesRes, serversRes, deviceStatus] = await Promise.all([
+        api('/api/fleet/inbox/capabilities'),
+        api('/api/fleet/inbox/channels'),
+        api('/api/fleet/inbox/devices'),
+        api('/api/fleet/inbox/preferences?scope=global&scopeId='),
+        api('/api/fleet/inbox/sources'),
+        api('/api/servers'),
+        window.fleetDeviceStatus ? window.fleetDeviceStatus() : Promise.resolve({ device: false }),
+      ]);
+      const caps = await capsRes.json().catch(() => ({}));
+      const channels = await channelsRes.json().catch(() => ({}));
+      const devices = await devicesRes.json().catch(() => ({}));
+      const prefsData = await prefsRes.json().catch(() => ({}));
+      const sources = await sourcesRes.json().catch(() => ({}));
+      const servers = await serversRes.json().catch(() => ({}));
+      const pref = (prefsData.preferences || []).find((p) => p.scope === 'global' && p.scopeId === '' && p.channel === 'global')?.settings || {};
+      inboxState.servers = servers.servers || [];
+      const sourceMap = new Map((sources.sources || []).map((s) => [s.serverId, s]));
+      const ch = channels.channels || {};
+      const prefJson = JSON.stringify(pref, null, 2);
+      body.innerHTML = `
+        <div class="section-title">Install / PWA</div>
+        <p class="sub" id="pwa-settings-status"></p>
+        <div class="btn-group"><button class="btn btn-primary btn-sm" type="button" id="pwa-install-settings">Install app</button>
+        <button class="btn btn-ghost btn-sm" type="button" id="pwa-test-push">Enable push on this device</button>
+        <button class="btn btn-ghost btn-sm" type="button" id="pwa-test-notify">Send test notification</button></div>
+        <p class="sub" id="pwa-push-status"></p>
+
+        <div class="section-title" style="margin-top:16px">Notification rules</div>
+        <div class="modal-grid">
+          <div><label>Mode</label><select id="inbox-pref-mode"><option value="smart">Smart (respect focus/presence)</option><option value="always">Always notify every device</option><option value="action_only">Only needs attention / errors</option><option value="inbox_only">Inbox only (no push)</option></select></div>
+          <div><label>Privacy on lock screen</label><select id="inbox-pref-privacy"><option value="status">Status only (default)</option><option value="project">Project + title</option><option value="summary">Short summary (opt-in)</option></select></div>
+          <div><label>Delay while an active device is focused (seconds)</label><input id="inbox-pref-delay" type="number" min="0" max="3600" value="${inboxEsc(pref.delaySeconds ?? 30)}"></div>
+          <div><label>Group normal updates (seconds)</label><input id="inbox-pref-group" type="number" min="0" max="120" value="${inboxEsc(pref.groupingSeconds ?? 10)}"></div>
+          <div><label>Minimum task duration before notification (seconds)</label><input id="inbox-pref-min" type="number" min="0" max="86400" value="${inboxEsc(pref.minDurationSec ?? 0)}"></div>
+        </div>
+        <label class="inbox-check"><input type="checkbox" id="inbox-pref-sound" ${pref.sound !== false ? 'checked' : ''}> Sound on this device</label>
+        <div class="modal-grid">
+          <div><label>Quiet hours</label><label class="inbox-check"><input type="checkbox" id="inbox-pref-quiet" ${pref.quietHours?.enabled ? 'checked' : ''}> Enable quiet hours</label></div>
+          <div><label>Quiet start / end (24h)</label><div class="btn-group"><input id="inbox-pref-quiet-start" style="width:90px" value="${inboxEsc(pref.quietHours?.start || '22:00')}"><input id="inbox-pref-quiet-end" style="width:90px" value="${inboxEsc(pref.quietHours?.end || '07:00')}"></div></div>
+          <div><label>Time zone (IANA)</label><input id="inbox-pref-tz" value="${inboxEsc(pref.quietHours?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')}"></div>
+          <div><label>Reminder after (minutes)</label><input id="inbox-pref-reminder" type="number" min="5" max="10080" value="${inboxEsc(pref.reminders?.afterMinutes ?? 120)}"></div>
+        </div>
+        <label class="inbox-check"><input type="checkbox" id="inbox-pref-reminders" ${pref.reminders?.enabled !== false ? 'checked' : ''}> Remind about pending tasks that are read but not done</label>
+        <div class="btn-group" style="margin-top:8px"><button class="btn btn-primary btn-sm" type="button" id="inbox-save-prefs">Save notification rules</button></div>
+        <p class="sub">Advanced raw preference (for automation):</p><details><summary class="sub">Raw JSON</summary><textarea id="inbox-pref-raw" rows="6">${inboxEsc(prefJson)}</textarea></details>
+
+        <div class="section-title" style="margin-top:18px">Channels</div>
+        <div class="modal-grid">
+          <div><label class="inbox-check"><input type="checkbox" id="inbox-tg-enabled" ${ch.telegram?.enabled ? 'checked' : ''}> Telegram</label>
+            <input id="inbox-tg-token" type="password" placeholder="${ch.telegram?.bot_token_set ? 'Token saved (leave blank to keep)' : 'Bot token'}">
+            <input id="inbox-tg-chat" placeholder="Chat ID" value="${inboxEsc(ch.telegram?.chat_id || '')}">
+            <div class="btn-group" style="margin-top:6px"><button class="btn btn-ghost btn-sm" type="button" id="inbox-tg-test">Test Telegram</button></div>
+          </div>
+          <div><label class="inbox-check"><input type="checkbox" id="inbox-ntfy-enabled" ${ch.ntfy?.enabled ? 'checked' : ''}> ntfy</label>
+            <input id="inbox-ntfy-url" placeholder="https://ntfy.sh" value="${inboxEsc(ch.ntfy?.url || 'https://ntfy.sh')}">
+            <input id="inbox-ntfy-topic" placeholder="Private topic" value="${inboxEsc(ch.ntfy?.topic || '')}">
+            <input id="inbox-ntfy-token" type="password" placeholder="${ch.ntfy?.token_set ? 'Token saved (leave blank to keep)' : 'Access token (optional)'}">
+            <div class="btn-group" style="margin-top:6px"><button class="btn btn-ghost btn-sm" type="button" id="inbox-ntfy-test">Test ntfy</button></div>
+          </div>
+        </div>
+        <div class="btn-group" style="margin-top:8px"><button class="btn btn-primary btn-sm" type="button" id="inbox-save-channels">Save channels</button></div>
+        <p class="sub" id="inbox-channels-msg"></p>
+
+        <div class="section-title" style="margin-top:18px">Trusted devices</div>
+        <p class="sub">${deviceStatus?.device ? 'This device is remembered. Its login rotates automatically and can be revoked below.' : 'This device is using the normal 30-day browser session. Sign out and sign in with “Remember this device” to enable Web Push and 365-day revocable login.'}</p>
+        <div id="inbox-devices-list">${(devices.devices || []).length ? (devices.devices || []).map((d) => `<div class="shared-row"><span>${inboxEsc(d.label || d.id)} <small class="sub">· last used ${inboxEsc(inboxRel(d.last_used))}${d.revoked_at ? ' · revoked' : ''}</small></span>${d.revoked_at ? '' : `<button class="btn btn-danger btn-sm" type="button" data-device-revoke="${inboxEsc(d.id)}">Revoke</button>`}</div>`).join('') : '<p class="sub">No trusted devices yet.</p>'}</div>
+
+        <div class="section-title" style="margin-top:18px">Server sources</div>
+        <p class="sub">Enable Agent Inbox on each server. Re-pairing an old server requires the updated panel.</p>
+        <div class="btn-group" style="margin:6px 0"><button class="btn btn-primary btn-sm" type="button" id="inbox-pair-all">Enable on all eligible servers</button></div>
+        <div id="inbox-sources-list">${(servers.servers || []).map((s) => {
+          const src = sourceMap.get(s.id);
+          return `<div class="shared-row"><span><strong>${inboxEsc(s.name)}</strong> <small class="sub">${src ? `paired · seq ${src.lastSeq || 0} · ${src.paused ? 'paused' : (src.lastError || 'ok')}` : 'not paired'}</small></span><span class="btn-group">
+            ${src ? `<button class="btn btn-ghost btn-sm" type="button" data-source-action="test" data-server="${inboxEsc(s.id)}">Test</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-source-action="pause" data-server="${inboxEsc(s.id)}">${src.paused ? 'Resume' : 'Pause'}</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-source-action="rotate" data-server="${inboxEsc(s.id)}">Rotate key</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-source-action="resync" data-server="${inboxEsc(s.id)}">Resync</button>
+              <button class="btn btn-danger btn-sm" type="button" data-source-action="revoke" data-server="${inboxEsc(s.id)}">Revoke</button>` : `<button class="btn btn-primary btn-sm" type="button" data-source-action="pair" data-server="${inboxEsc(s.id)}">Pair</button>`}
+          </span></div>`;
+        }).join('') || '<p class="sub">No servers registered.</p>'}</div>`;
+      const modal = settingsModal();
+      modal.querySelector('#pwa-install-settings')?.addEventListener('click', () => promptPwaInstall());
+      modal.querySelector('#pwa-test-push')?.addEventListener('click', enableInboxPush);
+      modal.querySelector('#pwa-test-notify')?.addEventListener('click', testInboxPush);
+      modal.querySelector('#inbox-save-prefs')?.addEventListener('click', saveInboxPrefs);
+      modal.querySelector('#inbox-save-channels')?.addEventListener('click', saveInboxChannels);
+      modal.querySelector('#inbox-tg-test')?.addEventListener('click', () => testInboxChannel('telegram'));
+      modal.querySelector('#inbox-ntfy-test')?.addEventListener('click', () => testInboxChannel('ntfy'));
+      modal.querySelector('#inbox-pair-all')?.addEventListener('click', pairAllInboxSources);
+      modal.querySelectorAll('[data-device-revoke]').forEach((btn) => btn.addEventListener('click', () => revokeTrustedDevice(btn.dataset.deviceRevoke)));
+      modal.querySelectorAll('[data-source-action]').forEach((btn) => btn.addEventListener('click', () => sourceAction(btn.dataset.server, btn.dataset.sourceAction)));
+      modal.querySelectorAll('[data-device-revoke]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (!confirm('Revoke this device? Its login and push notifications will stop immediately.')) return;
+          await api(`/api/fleet/inbox/devices/${encodeURIComponent(btn.dataset.deviceRevoke)}/revoke`, { method: 'POST', body: '{}' });
+          loadInboxSettings();
+        });
+      });
+      const modeSel = modal.querySelector('#inbox-pref-mode');
+      if (modeSel) modeSel.value = pref.mode || 'smart';
+      const privSel = modal.querySelector('#inbox-pref-privacy');
+      if (privSel) privSel.value = pref.privacy || 'status';
+      if (typeof renderPwaSettings === 'function') renderPwaSettings();
+    } catch (e) {
+      body.innerHTML = `<p class="err">${inboxEsc(e.message || 'Could not load settings')}</p>`;
+    }
+  }
+
+  window.renderPwaSettings = function () {
+    const status = document.getElementById('pwa-settings-status');
+    if (status) {
+      const p = window.fleetPwa || {};
+      const perm = p.notificationPermission || 'unsupported';
+      status.textContent = `Installed: ${p.installed ? 'yes' : 'no'} · Notification permission: ${perm}${p.installAvailable ? ' · install prompt available' : ''}. On iPhone/iPad use Share → Add to Home Screen (iOS 16.4+).`;
+    }
+    const push = document.getElementById('pwa-push-status');
+    if (push) {
+      const cfg = inboxState.caps?.push;
+      push.textContent = cfg ? 'Web Push is configured on the server.' : 'Web Push is not configured on the server yet (set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY secrets).';
+    }
+  };
+
+  window.refreshInbox = refreshInbox;
+  window.loadMoreInbox = loadMoreInbox;
+  window.openInboxDetails = openInboxDetails;
+  window.inboxAction = inboxAction;
+  window.saveInboxPrefs = async function () {
+    const rawEl = document.getElementById('inbox-pref-raw');
+    let settings;
+    try {
+      settings = rawEl && rawEl.value.trim() ? JSON.parse(rawEl.value) : {};
+    } catch (_) { showInboxToast('Invalid JSON', 'Raw preferences must be valid JSON.'); return; }
+    settings = {
+      ...settings,
+      mode: document.getElementById('inbox-pref-mode').value,
+      privacy: document.getElementById('inbox-pref-privacy').value,
+      sound: document.getElementById('inbox-pref-sound').checked,
+      delaySeconds: Number(document.getElementById('inbox-pref-delay').value || 0),
+      groupingSeconds: Number(document.getElementById('inbox-pref-group').value || 0),
+      minDurationSec: Number(document.getElementById('inbox-pref-min').value || 0),
+      quietHours: {
+        enabled: document.getElementById('inbox-pref-quiet').checked,
+        start: document.getElementById('inbox-pref-quiet-start').value || '22:00',
+        end: document.getElementById('inbox-pref-quiet-end').value || '07:00',
+        timezone: document.getElementById('inbox-pref-tz').value || 'UTC',
+      },
+      reminders: {
+        enabled: document.getElementById('inbox-pref-reminders').checked,
+        afterMinutes: Number(document.getElementById('inbox-pref-reminder').value || 120),
+      },
+    };
+    const res = await api('/api/fleet/inbox/preferences', {
+      method: 'PUT', body: JSON.stringify({ scope: 'global', scopeId: '', channel: 'global', settings }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showInboxToast('Could not save', data.error || 'Failed'); return; }
+    showInboxToast('Saved', 'Notification rules updated.');
+  };
+
+  window.saveInboxChannels = async function () {
+    const body = {
+      telegram: {
+        enabled: document.getElementById('inbox-tg-enabled').checked,
+        chat_id: document.getElementById('inbox-tg-chat').value.trim(),
+      },
+      ntfy: {
+        enabled: document.getElementById('inbox-ntfy-enabled').checked,
+        url: document.getElementById('inbox-ntfy-url').value.trim() || 'https://ntfy.sh',
+        topic: document.getElementById('inbox-ntfy-topic').value.trim(),
+      },
+    };
+    const token = document.getElementById('inbox-tg-token').value.trim();
+    if (token) body.telegram.bot_token = token;
+    const ntoken = document.getElementById('inbox-ntfy-token').value.trim();
+    if (ntoken) body.ntfy.token = ntoken;
+    const res = await api('/api/fleet/inbox/channels', { method: 'PUT', body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    const msg = document.getElementById('inbox-channels-msg');
+    if (!res.ok) { if (msg) msg.textContent = data.error || 'Could not save channels'; return; }
+    if (msg) msg.textContent = 'Saved.';
+    loadInboxSettings();
+  };
+
+  window.testInboxChannel = async function (channel) {
+    const res = await api('/api/fleet/inbox/channels/test', { method: 'POST', body: JSON.stringify({ channel }) });
+    const data = await res.json().catch(() => ({}));
+    showInboxToast(data.ok ? 'Test sent' : 'Test failed', data.ok ? `${channel} accepted the test.` : (data.result?.code || data.error || 'Channel failed'));
+  };
+
+  window.enableInboxPush = async function () {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      showInboxToast('Push not supported', 'This browser does not support Web Push. Install the PWA or use Telegram/ntfy.');
+      return;
+    }
+    if (!('Notification' in window)) { showInboxToast('Notifications unavailable', 'This browser has no Notification API.'); return; }
+    if (Notification.permission === 'denied') {
+      showInboxToast('Notifications blocked', 'Allow notifications for this site in browser settings, then try again.');
+      return;
+    }
+    if (Notification.permission !== 'granted') {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') { showInboxToast('Permission not granted', 'Push was not enabled.'); return; }
+    }
+    try {
+      const keyRes = await api('/api/fleet/inbox/push/vapid-public-key');
+      const keyData = await keyRes.json();
+      if (!keyRes.ok) { showInboxToast('Push unavailable', keyData.error || 'Server has no VAPID key.'); return; }
+      const registration = await navigator.serviceWorker.ready;
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+        });
+      }
+      const res = await api('/api/fleet/inbox/push/subscribe', {
+        method: 'POST', body: JSON.stringify({ subscription: subscription.toJSON() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data.code === 'device_required') {
+          showInboxToast('Remember this device first', 'Sign out, then sign in again with “Remember this device” checked. This creates a revocable long-lived device login required for Push.');
+        } else showInboxToast('Push failed', data.error || 'Could not register subscription');
+        return;
+      }
+      showInboxToast('Push enabled', 'This device will receive task notifications.');
+    } catch (e) {
+      showInboxToast('Push failed', e.message || 'Could not subscribe');
+    }
+  };
+
+  window.testInboxPush = async function () {
+    const res = await api('/api/fleet/inbox/push/test', { method: 'POST', body: '{}' });
+    const data = await res.json().catch(() => ({}));
+    showInboxToast(data.ok ? 'Test sent' : 'Test failed', data.ok ? 'Check this device notification.' : (data.result?.status || data.error || 'Push failed'));
+  };
+
+  function tmpUuid() { return inboxUuid(); }
+  async function sourceAction(serverId, action) {
+    if (action === 'test') {
+      const res = await api(`/api/fleet/inbox/sources/${encodeURIComponent(serverId)}/test`, { method: 'POST', body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      showInboxToast(data.ok ? 'Source connected' : 'Source test failed', data.ok ? 'Panel is paired and reachable.' : (data.code || data.error || 'Check panel update/log in.'));
+      return;
+    }
+    if (action === 'revoke' && !confirm('Revoke Agent Inbox for this server? Existing history stays; new events and opens stop until paired again.')) return;
+    if (action === 'resync' && !confirm('Resync this source? Its local sequence resets and current state is re-sent; history and read/done state are preserved.')) return;
+    if (action === 'pause') {
+      // Determine target from current list; toggle via pause action.
+      const res = await api(`/api/fleet/inbox/sources/${encodeURIComponent(serverId)}/pause`, { method: 'POST', body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) showInboxToast('Failed', data.error || 'Could not pause source');
+    } else {
+      const res = await api(`/api/fleet/inbox/sources/${encodeURIComponent(serverId)}/${action}`, { method: 'POST', body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) showInboxToast('Pairing failed', data.code === 'upgrade_required' ? 'This panel is older than Agent Inbox. Update it first.' : (data.error || 'Could not complete'));
+      else showInboxToast('Source updated', action === 'pair' ? 'Agent Inbox enabled on this server.' : 'Done.');
+    }
+    loadInboxSettings();
+  }
+  window.sourceAction = sourceAction;
+
+  window.pairAllInboxSources = async function () {
+    const servers = inboxState.servers || [];
+    if (!servers.length) return;
+    showInboxToast('Pairing', `Enabling Agent Inbox on ${servers.length} server(s)…`);
+    for (const s of servers) {
+      try {
+        const res = await api('/api/fleet/inbox/sources', {});
+        if (!res.ok) break;
+        const list = await res.json();
+        if ((list.sources || []).some((x) => x.serverId === s.id && x.enabled)) continue;
+        const pair = await api(`/api/fleet/inbox/sources/${encodeURIComponent(s.id)}/pair`, { method: 'POST', body: '{}' });
+        if (!pair.ok) await pair.json().catch(() => ({}));
+      } catch (_) {}
+    }
+    showInboxToast('Pairing complete', 'Check server source statuses.');
+    loadInboxSettings();
+  };
+
+  function openSessionSettings(id) {
+    // Session-level preferences are stored by server/provider/session scope.
+    const item = inboxState.items.find((i) => i.id === id);
+    if (!item) return;
+    const wrap = document.createElement('div');
+    wrap.id = 'inbox-session-settings';
+    wrap.className = 'modal-overlay';
+    wrap.innerHTML = `<div class="modal" style="max-width:520px">
+      <div class="modal-header"><h2>Session notification settings</h2><button class="modal-close-x" aria-label="Close">×</button></div>
+      <p class="sub">${inboxEsc(item.title || item.sessionId)} · ${inboxEsc(item.serverId)}</p>
+      <label class="inbox-check"><input type="checkbox" id="inbox-session-mute" ${item.muted ? 'checked' : ''}> Mute notifications for this session</label>
+      <label class="inbox-check"><input type="checkbox" id="inbox-session-sound" checked> Play sound on this device</label>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" data-session-cancel>Cancel</button><button class="btn btn-primary btn-sm" type="button" data-session-save>Save</button></div>
+    </div>`;
+    document.body.appendChild(wrap);
+    const close = () => wrap.remove();
+    wrap.querySelector('.modal-close-x').addEventListener('click', close);
+    wrap.querySelector('[data-session-cancel]').addEventListener('click', close);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+    wrap.querySelector('[data-session-save]').addEventListener('click', async () => {
+      const mute = wrap.querySelector('#inbox-session-mute').checked;
+      const sound = wrap.querySelector('#inbox-session-sound').checked;
+      const scopeId = `${item.serverId}:${item.provider}:${item.sessionId}`;
+      await api('/api/fleet/inbox/preferences', {
+        method: 'PUT', body: JSON.stringify({ scope: 'session', scopeId, channel: 'global', settings: { sound, events: {} } }),
+      });
+      close();
+      if (mute !== Boolean(item.muted)) await inboxAction(id, mute ? 'mute' : 'unmute');
+      else await refreshInbox();
+    });
+  }
+  window.openSessionSettings = openSessionSettings;
+
+  window.testInboxStorage = async function () { /* reserved for diagnostics */ };
+})();
+// PWA lifecycle, install prompt, service-worker update, and trusted-device refresh.
+(function () {
+  'use strict';
+  let deferredInstallPrompt = null;
+  let refreshPromise = null;
+  let swRegistration = null;
+  let reloadingForWorker = false;
+  const ORIGINAL_TITLE = document.title;
+
+  window.fleetPwa = {
+    get installed() { return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true; },
+    get installAvailable() { return Boolean(deferredInstallPrompt); },
+    get registration() { return swRegistration; },
+    get notificationPermission() { return 'Notification' in window ? Notification.permission : 'unsupported'; },
+  };
+
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    const btn = document.getElementById('inbox-install-btn');
+    if (btn) { btn.classList.remove('hidden'); btn.textContent = 'Install app'; }
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    if (typeof renderPwaSettings === 'function') renderPwaSettings();
+  });
+
+  window.promptPwaInstall = async function () {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      try { await deferredInstallPrompt.userChoice; } catch (_) {}
+      deferredInstallPrompt = null;
+      return;
+    }
+    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const text = isIOS
+      ? 'On iPhone/iPad: open Share → Add to Home Screen, then open Fleet from the Home Screen icon. iOS 16.4+ is required for Web Push.'
+      : 'Use your browser menu → Install app / Add to Home screen. On Safari desktop use File → Add to Dock.';
+    if (typeof showInboxToast === 'function') showInboxToast('Install AgentControl Fleet', text);
+    else alert(text);
+  };
+
+  window.urlBase64ToUint8Array = function (value) {
+    const padding = '='.repeat((4 - value.length % 4) % 4);
+    const base64 = (value + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = atob(base64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+    return out;
+  };
+
+  window.fleetDeviceStatus = async function () {
+    try {
+      const res = await fetch('/api/auth/device/status', { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) return { device: false };
+      return await res.json();
+    } catch (_) { return { device: false }; }
+  };
+
+  window.refreshFleetSession = async function () {
+    if (refreshPromise) return refreshPromise;
+    const run = async () => {
+      try {
+        const res = await fetch('/api/auth/device/refresh', {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' }, body: '{}',
+        });
+        return res.ok;
+      } catch (_) { return false; }
+    };
+    refreshPromise = (navigator.locks && navigator.locks.request)
+      ? navigator.locks.request('fleet-device-refresh', run)
+      : run();
+    try { return await refreshPromise; } finally { refreshPromise = null; }
+  };
+
+  function showUpdateBanner(registration) {
+    let bar = document.getElementById('sw-update-banner');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'sw-update-banner';
+      bar.className = 'update-banner';
+      bar.setAttribute('role', 'status');
+      bar.style.position = 'fixed';
+      bar.style.bottom = '12px';
+      bar.style.left = '12px';
+      bar.style.right = '12px';
+      bar.style.zIndex = '95';
+      bar.innerHTML = '<span>A new Fleet version is available.</span> ' +
+        '<button class="btn btn-primary btn-sm" type="button" id="sw-update-btn">Reload</button>';
+      document.body.appendChild(bar);
+      document.getElementById('sw-update-btn').addEventListener('click', () => {
+        const waiting = registration && registration.waiting;
+        if (waiting) waiting.postMessage({ type: 'SKIP_WAITING' });
+        else location.reload();
+      });
+    }
+  }
+
+  function activateWaitingWhenSafe(registration) {
+    if (!registration || !registration.waiting) return;
+    const active = document.activeElement;
+    const editing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
+    const modalOpen = Boolean(document.querySelector('.modal-overlay:not(.hidden)'));
+    if (editing || modalOpen) { showUpdateBanner(registration); return; }
+    // Safe point: no form focus or modal; keep a visible banner as a fallback.
+    showUpdateBanner(registration);
+    setTimeout(() => {
+      const nowActive = document.activeElement;
+      const nowEditing = nowActive && (nowActive.tagName === 'INPUT' || nowActive.tagName === 'TEXTAREA' || nowActive.isContentEditable);
+      if (!nowEditing && !document.querySelector('.modal-overlay:not(.hidden)') && registration.waiting) {
+        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+    }, 8000);
+  }
+
+  window.registerFleetServiceWorker = async function () {
+    if (!('serviceWorker' in navigator)) return null;
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    try {
+      const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+      swRegistration = registration;
+      if (registration.waiting) activateWaitingWhenSafe(registration);
+      registration.addEventListener('updatefound', () => {
+        const installing = registration.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+            activateWaitingWhenSafe(registration);
+          }
+        });
+      });
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        // The first install takes control of this page without needing a reload.
+        if (!hadController) return;
+        if (reloadingForWorker) return;
+        reloadingForWorker = true;
+        const url = new URL(location.href);
+        location.replace(url.pathname + url.search + url.hash);
+      });
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        const msg = event.data || {};
+        if (msg.type === 'inbox-open-task' && msg.taskId && typeof openInboxTask === 'function') {
+          openInboxTask(msg.taskId, msg.rev || 0);
+        } else if (msg.type === 'inbox-refresh' && typeof refreshInbox === 'function') {
+          refreshInbox();
+        } else if (msg.type === 'inbox-badge' && typeof setFleetBadge === 'function') {
+          setFleetBadge(msg.count || 0);
+        }
+      });
+      // Periodically check for a new service worker while visible.
+      setInterval(() => { if (!document.hidden) registration.update().catch(() => {}); }, 30 * 60 * 1000);
+      return registration;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  window.initPwa = function () {
+    if (window.__fleetPwaInitialized) {
+      if (swRegistration) swRegistration.update().catch(() => {});
+      return;
+    }
+    window.__fleetPwaInitialized = true;
+    window.fleetOriginalTitle = ORIGINAL_TITLE;
+    window.registerFleetServiceWorker();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        if (swRegistration) swRegistration.update().catch(() => {});
+        if (typeof refreshInbox === 'function') refreshInbox();
+      }
+    });
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted && typeof refreshInbox === 'function') refreshInbox();
+    });
+    // A resumed app may have an expired 12h device session; refresh on resume
+    // without logging the user out on transient network errors.
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && typeof window.fleetDeviceStatus === 'function') {
+        window.fleetDeviceStatus().then((s) => { if (s.device) window.refreshFleetSession(); }).catch(() => {});
+      }
+    });
+  };
+})();
     async function boot() {
       updateFleetTitle();
       loadVersionLabel();
+      if (typeof initPwa === 'function') initPwa();
       try {
         const statusRes = await fetch('/api/setup/status');
         const status = await statusRes.json();

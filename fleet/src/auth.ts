@@ -1,5 +1,6 @@
 import type { Env } from "./index";
 import { json } from "./http";
+import { getDeviceContext, revokeAllDeviceAuth } from "./device";
 
 export const KV_AUTH = "fleet_auth";
 export const KV_PASSWORD = "fleet_password";
@@ -124,8 +125,14 @@ export async function createFleetSession(request: Request, env: Env): Promise<st
 
 export async function fleetSessionValid(request: Request, env: Env): Promise<boolean> {
   const token = requestCookie(request, "fleet_session");
-  if (!token) return false;
-  return Boolean(await env.KV.get(KV_SESSION_PREFIX + (await sha256Hex(token))));
+  if (token && (await env.KV.get(KV_SESSION_PREFIX + (await sha256Hex(token))))) return true;
+  // Trusted-device cookies are short-lived D1 sessions; they never fall back
+  // to the old long-lived KV session cookie.
+  try {
+    return Boolean(await getDeviceContext(request, env));
+  } catch {
+    return false;
+  }
 }
 
 export async function revokeFleetSession(request: Request, env: Env): Promise<void> {
@@ -220,6 +227,11 @@ export async function revokeAllFleetSessions(env: Env): Promise<number> {
     cursor = page.cursor;
   }
   return revoked;
+}
+
+export async function revokeAllSecuritySessions(env: Env): Promise<number> {
+  const [kvRevoked, deviceRevoked] = await Promise.all([revokeAllFleetSessions(env), revokeAllDeviceAuth(env)]);
+  return kvRevoked + deviceRevoked;
 }
 
 export async function requireFleetAuth(request: Request, env: Env): Promise<Response | null> {

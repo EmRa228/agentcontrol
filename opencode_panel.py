@@ -33,9 +33,10 @@ DEFAULT_BIN_CANDIDATES = (
     Path("/usr/local/bin/opencode"),
 )
 
-LAUNCH_TOKEN_TTL = 180
+LAUNCH_TOKEN_TTL = 60
 _LAUNCH_LOCK = threading.Lock()
-_LAUNCH_TOKENS: dict[str, tuple[str, float]] = {}
+# token -> (directory, session_id, expires_at)
+_LAUNCH_TOKENS: dict[str, tuple[str, str, float]] = {}
 _VERSION_CACHE: dict[tuple[str, float], str] = {}
 
 
@@ -86,29 +87,34 @@ def web_build_version() -> str:
         return ""
 
 
-def create_launch_path(directory: str) -> str:
-    """Create a single-use link that signs the browser into the panel and opens a project."""
+def create_launch_path(directory: str, session_id: str | None = None) -> str:
+    """Create a single-use link that signs the browser into the panel and opens a project/session."""
     token = secrets.token_urlsafe(32)
     now = time.time()
     with _LAUNCH_LOCK:
-        for key, (_, expires) in list(_LAUNCH_TOKENS.items()):
+        for key, (_, _session, expires) in list(_LAUNCH_TOKENS.items()):
             if expires < now:
                 _LAUNCH_TOKENS.pop(key, None)
-        _LAUNCH_TOKENS[token] = (directory, now + LAUNCH_TOKEN_TTL)
+        _LAUNCH_TOKENS[token] = (directory, str(session_id or ""), now + LAUNCH_TOKEN_TTL)
     return "/api/fleet/sso?" + urlencode({"token": token})
 
 
-def consume_launch_token(token: str) -> str | None:
+def consume_launch_payload(token: str) -> dict[str, str] | None:
     if not token:
         return None
     with _LAUNCH_LOCK:
         item = _LAUNCH_TOKENS.pop(token, None)
     if not item:
         return None
-    directory, expires = item
+    directory, session_id, expires = item
     if expires < time.time():
         return None
-    return directory
+    return {"directory": directory, "session_id": session_id}
+
+
+def consume_launch_token(token: str) -> str | None:
+    payload = consume_launch_payload(token)
+    return payload["directory"] if payload else None
 
 
 def secrets_file(cfg: dict) -> Path:
@@ -563,8 +569,11 @@ def ensure_serve(cfg: dict, state_dir: Path, panel_password: str | None) -> dict
     return start_serve_process(cfg, state_dir, password)
 
 
-def opencode_public_path(directory: str) -> str:
-    query = urlencode({"directory": directory})
+def opencode_public_path(directory: str, session_id: str | None = None) -> str:
+    params: dict[str, str] = {"directory": directory}
+    if session_id:
+        params["session"] = session_id
+    query = urlencode(params)
     return f"/oc/?{query}"
 
 

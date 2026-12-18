@@ -240,3 +240,31 @@ within the same target on failure. Fleet's “Update all panels” uses this
 protocol and only verifies after the updater exits, the lock is gone and three
 samples pass; a healthy old version or same process is never accepted as
 success. Rollback is only to a verified previous pair/schema.
+
+## Agent Inbox (local watcher → Fleet → devices)
+
+```
+OpenCode serve (loopback)
+  └─ scripts/agent-inbox.py / agentcontrol-inbox.service
+       ├─ SSE /api/event + periodic /api/session reconciliation
+       ├─ panel.db agent_runs / agent_requests / agent_events (dedup)
+       └─ agent_outbox (seq, HMAC-signed batches) ──HTTPS──► Fleet /api/agent-inbox/v1/events
+                                                              └─ INBOX_DB (D1): sources, events, tasks, runs, deliveries, devices, preferences, presence
+                                                                   └─ Durable Object InboxScheduler: alarms + websocket invalidation
+                                                                   └─ Web Push (VAPID/RFC 8291) / Telegram / ntfy
+                                                                        └─ PWA / Fleet UI → one-click panel SSO → /oc/ session route
+```
+
+- The panel route `/oc/` injects a same-origin bridge (`__agentcontrol_bridge.js`)
+  for visibility/focus presence and deep-link navigation. It never shares Fleet
+  cookies or writes OpenCode sessions.
+- `agent_sources` keeps the local pairing generation/sequence; `agent_requests`
+  tracks permission/form prompts; `agent_events` is the dedup ledger. Fleet stores
+  `attention_rev` separately from `revision`; `seen_rev`/`done_rev` are monotonic
+  hi-water marks so stale device actions cannot read/dismiss newer results.
+- Fleet `dispatchDue` claims delivery rows with leases, expands device Push
+  fan-out, applies scope-merged preferences/quiet hours/presence/grouping, and
+  schedules the next alarm from D1 (the 1-minute cron is a fallback).
+- Trusted devices use short D1 sessions plus rotating refresh families; regular
+  browser sessions remain KV-backed for compatibility. Password/TOTP changes
+  revoke both KV sessions and trusted devices/subscriptions.

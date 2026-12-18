@@ -329,3 +329,50 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   verified previous pair, and refuses an incompatible schema; a corrupted or
   schema-changed database requires a protected restore in a separate directory.
   Never delete newer credentials or restore over data without an explicit plan.
+
+## Agent Inbox (Fleet hub + per-panel watcher)
+
+1. In Cloudflare create the independent D1 database (`npx wrangler d1 create
+   agentcontrol-inbox`), put its ID in `fleet/wrangler.jsonc` `INBOX_DB`, then run
+   `npx wrangler d1 migrations apply INBOX_DB --remote`. Deploy the Worker binding
+   `INBOX_SCHEDULER`; set `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`/`VAPID_SUBJECT`
+   with `wrangler secret put` (public key may be a plain var) and keep
+   `FLEET_ENC_KEY`. The Worker retains the existing 5-minute health cron and uses
+   the 1-minute cron as the scheduler alarm fallback.
+2. Update panels normally (never restart `agentcontrol` blindly; check running
+   workers first). `install.sh` and `scripts/panel-update.sh` install
+   `agentcontrol-inbox.service`, which runs `scripts/agent-inbox.py` with a
+   single-instance lock against `state_dir/panel.db`. It only reads OpenCode via
+   loopback; it never starts/stops the shared serve. It waits quietly until the
+   panel is paired.
+3. Open your Fleet URL (custom domain) → Inbox settings → **Enable on all eligible
+   servers** (or pair one server first as canary). Pairing requires panel admin
+   auth and a panel updated with `/api/agent-inbox/pair`; older panels report
+   `upgrade_required`.
+4. On each phone/desktop, sign in with **Remember this device** to get a
+   revocable `__Host-` device login, install the PWA (iOS 16.4+ via Share → Add
+   to Home Screen), then **Enable push on this device**. Use Telegram/ntfy as
+   fallback channels. Test with **Send test notification**.
+5. Verify: complete a task on a canary server, close the browser/computer, confirm
+   the Inbox retains the item and the phone receives Push; click Open and verify
+   the exact session route `/<base>/server/<server-key>/session/<session>` loads.
+   Check `journalctl -u agentcontrol-inbox -n 100`, `GET
+   /api/agent-inbox/capabilities` (outbox/lastSync), and Fleet → Inbox settings
+   source `lastSeq`/`lastError`.
+
+Rollback: disable Push/notifications first; revoke a bad source in Fleet settings
+(panel unpair endpoint is called best-effort) and leave the local watcher running
+to buffer events. Restore the previous Worker/UI pair as usual; D1 migrations are
+additive and do not delete existing tasks. To rotate an ingest key use **Rotate
+key**; to reset a broken sequence use **Resync** (generation increments; local
+outbox unacked rows are cleared and current state is re-sent; Fleet task
+read/done history is preserved). Never delete the local pairing secret while
+trying to debug—revoke and re-pair explicitly.
+
+Known operational constraints: sessions are matched to allowed panel project
+directories (`scan_root`/`list_folders`), Cursor workers report end-of-task as
+unsupported because there is no verified task outcome API, and WebPush delivery
+is at-least-once across provider timeouts (use stable tags and Inbox state).
+OpenCode `2.4.6` is pinned while the local built web assets may report `2.4.1`;
+the watcher negotiates via `/api/info` and the documented V2 event schema and does
+not force an upgrade.

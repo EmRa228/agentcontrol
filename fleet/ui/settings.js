@@ -47,6 +47,11 @@
           totpRow.classList.add('hidden');
           closeAddModal();
           await refreshNow();
+          if (id && window.__pendingInboxOpen) {
+            const pending = window.__pendingInboxOpen;
+            window.__pendingInboxOpen = null;
+            if (typeof openInboxTask === 'function') openInboxTask(pending.id, pending.rev);
+          }
         } catch (e) { document.getElementById('add-err').textContent = e.message; }
       });
     }

@@ -188,8 +188,16 @@ install_app() {
 
   cp "${INSTALL_DIR}/agentcontrol-oc-update.service" "${INSTALL_DIR}/agentcontrol-worker@.service" "${INSTALL_DIR}/agentcontrol-opencode.service" /etc/systemd/system/
   cp "${INSTALL_DIR}/agentcontrol.service" /etc/systemd/system/agentcontrol.service
+  if [[ -f "${INSTALL_DIR}/agentcontrol-inbox.service" ]]; then
+    sed -e "s|@INSTALL_DIR@|${INSTALL_DIR}|g" -e "s|@STATE_DIR@|${STATE_DIR}|g" \
+      "${INSTALL_DIR}/agentcontrol-inbox.service" > /etc/systemd/system/agentcontrol-inbox.service
+    chmod 0644 /etc/systemd/system/agentcontrol-inbox.service
+  fi
   systemctl daemon-reload
   systemctl enable agentcontrol agentcontrol-oc-update.service
+  if [[ -f /etc/systemd/system/agentcontrol-inbox.service ]]; then
+    systemctl enable --now agentcontrol-inbox.service || log "Could not enable/start Agent Inbox watcher"
+  fi
 
   # Move Flask behind the bundled Caddy before it restarts, so every install and
   # update gets HTTPS on the public port with the same layout.

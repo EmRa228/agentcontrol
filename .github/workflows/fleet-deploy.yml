@@ -104,6 +104,36 @@ jobs:
           fi
           echo "id=${KV_ID}" >> "$GITHUB_OUTPUT"
 
+      - name: Resolve and migrate Agent Inbox D1 database
+        working-directory: fleet
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if grep -q '00000000-0000-0000-0000-000000000000' wrangler.jsonc; then
+            D1_ID="$(npx wrangler d1 list --json | jq -r '.[] | select(.name=="agentcontrol-inbox") | .uuid' | head -n1 || true)"
+            if [ -z "$D1_ID" ] || [ "$D1_ID" = "null" ]; then
+              npx wrangler d1 create agentcontrol-inbox
+              D1_ID="$(npx wrangler d1 list --json | jq -r '.[] | select(.name=="agentcontrol-inbox") | .uuid' | head -n1)"
+            fi
+            if [ -z "$D1_ID" ] || [ "$D1_ID" = "null" ]; then
+              echo "Could not create/find agentcontrol-inbox D1 database" >&2
+              exit 1
+            fi
+            sed -i "s/00000000-0000-0000-0000-000000000000/${D1_ID}/" wrangler.jsonc
+            cd ..
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add fleet/wrangler.jsonc
+            if ! git diff --staged --quiet; then
+              git commit -m "chore: set Agent Inbox D1 database ID in wrangler.jsonc [skip ci]"
+              git push
+            fi
+            cd fleet
+          fi
+          npx wrangler d1 migrations apply INBOX_DB --remote --yes
+
       - name: Deploy to Cloudflare Workers
         working-directory: fleet
         env:

@@ -91,7 +91,8 @@ sync_main_branch() {
   install -m 0644 agentcontrol-opencode.service agentcontrol-worker@.service agentcontrol-oc-update.service /etc/systemd/system/
   for unit in agentcontrol-backup.service agentcontrol-backup.timer \
               agentcontrol-backup-maintain.service agentcontrol-backup-maintain.timer \
-              agentcontrol-backup-verify.service agentcontrol-backup-verify.timer; do
+              agentcontrol-backup-verify.service agentcontrol-backup-verify.timer \
+              agentcontrol-inbox.service; do
     if [[ -f "${unit}" ]]; then
       sed -e "s|@INSTALL_DIR@|${INSTALL_DIR}|g" -e "s|@STATE_DIR@|${STATE_DIR}|g" "${unit}" > "/etc/systemd/system/${unit}"
       chmod 0644 "/etc/systemd/system/${unit}"
@@ -99,6 +100,9 @@ sync_main_branch() {
   done
   systemctl daemon-reload
   systemctl enable agentcontrol-oc-update.service
+  if [[ -f /etc/systemd/system/agentcontrol-inbox.service ]]; then
+    systemctl enable agentcontrol-inbox.service >/dev/null 2>&1 || true
+  fi
   chmod +x bootstrap.sh install.sh install-wizard.sh scripts/*.sh scripts/*.py 2>/dev/null || true
 
   if [[ -d "${INSTALL_DIR}/venv" ]]; then
@@ -157,6 +161,13 @@ sync_main_branch() {
       exit 1
     fi
     log "health check passed"
+    if [[ -f /etc/systemd/system/agentcontrol-inbox.service ]]; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      systemctl enable agentcontrol-inbox.service >/dev/null 2>&1 || true
+      if ! systemctl restart agentcontrol-inbox.service >> "${LOG_FILE}" 2>&1; then
+        log "Agent Inbox watcher restart failed — see journalctl -u agentcontrol-inbox"
+      fi
+    fi
   elif [[ -f /.dockerenv ]]; then
     log "ERROR: panel runs in Docker — migrate to host: bash scripts/migrate-from-docker.sh"
     exit 1

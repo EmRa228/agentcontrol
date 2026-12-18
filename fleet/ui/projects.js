@@ -135,7 +135,11 @@
     async function api(path, opts = {}) {
       opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
       opts.credentials = opts.credentials || 'same-origin';
-      const res = await fetch(path, opts);
+      let res = await fetch(path, opts);
+      if (res.status === 401 && !path.startsWith('/api/auth/device/refresh') && typeof window.refreshFleetSession === 'function') {
+        const refreshed = await window.refreshFleetSession();
+        if (refreshed) res = await fetch(path, opts);
+      }
       if (res.status === 401) { showLogin(); throw new Error('unauthorized'); }
       return res;
     }
@@ -145,9 +149,23 @@
       document.getElementById('login').classList.add('hidden');
       document.getElementById('app').classList.add('hidden');
       stopPoll();
+      if (typeof stopInbox === 'function') stopInbox();
     }
-    function showLogin() { document.getElementById('login').classList.remove('hidden'); document.getElementById('setup').classList.add('hidden'); document.getElementById('app').classList.add('hidden'); stopPoll(); }
-    function showApp() { document.getElementById('login').classList.add('hidden'); document.getElementById('setup').classList.add('hidden'); document.getElementById('app').classList.remove('hidden'); startPoll(); }
+    function showLogin() {
+      document.getElementById('login').classList.remove('hidden');
+      document.getElementById('setup').classList.add('hidden');
+      document.getElementById('app').classList.add('hidden');
+      stopPoll();
+      if (typeof stopInbox === 'function') stopInbox();
+    }
+    function showApp() {
+      document.getElementById('login').classList.add('hidden');
+      document.getElementById('setup').classList.add('hidden');
+      document.getElementById('app').classList.remove('hidden');
+      startPoll();
+      if (typeof initPwa === 'function') initPwa();
+      if (typeof initInbox === 'function') initInbox();
+    }
     function stopPoll() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
     function startPoll() {
       stopPoll();
@@ -177,6 +195,10 @@
       await withButtonLoading(btn, async () => {
         try {
           const body = { password: p };
+          const rememberEl = document.getElementById('login-remember');
+          const deviceLabelEl = document.getElementById('login-device-label');
+          body.remember_device = Boolean(rememberEl && rememberEl.checked);
+          body.device_label = deviceLabelEl ? deviceLabelEl.value.trim() : '';
           if (pendingLoginToken) {
             body.login_token = pendingLoginToken;
             body.totp = totpEl.value.trim();
@@ -208,6 +230,7 @@
           totpEl.value = '';
           totpRow.classList.add('hidden');
           document.getElementById('login-pw').value = '';
+          if (data.remembered && typeof showInboxToast === 'function') showInboxToast('Trusted device', 'This device will stay signed in until you sign out or revoke it.');
           showApp();
           await checkFleetUpdate(false);
           await pollFleet();
@@ -218,6 +241,12 @@
 
     async function logout() {
       try { await api('/api/logout', { method: 'POST' }); } catch (_) {}
+      if ('caches' in window) {
+        try { for (const key of await caches.keys()) if (key.startsWith('fleet-')) await caches.delete(key); } catch (_) {}
+      }
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        try { navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_NOTIFICATIONS' }); } catch (_) {}
+      }
       showLogin();
     }
 

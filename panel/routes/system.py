@@ -80,16 +80,18 @@ def api_fleet_sso():
     if not auth_enabled():
         return redirect("/")
     token = request.args.get("token", "")
-    directory = opencode_panel.consume_launch_token(token)
-    if not directory:
+    payload = opencode_panel.consume_launch_payload(token)
+    if not payload:
         return Response(
             "This OpenCode link expired. Open the project from Fleet again.",
             status=401,
             content_type="text/plain",
         )
+    directory = payload["directory"]
+    session_id = payload.get("session_id") or None
     if panel_totp.totp_enabled() and not opencode_sso_with_totp():
         return redirect("/")
-    response = redirect(opencode_panel.opencode_public_path(directory), code=302)
+    response = redirect(opencode_panel.opencode_public_path(directory, session_id), code=302)
     set_session_cookie(response, create_session())
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"

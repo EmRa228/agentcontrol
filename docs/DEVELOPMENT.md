@@ -191,3 +191,20 @@ Release checklist:
 4. Fleet: CI deploys Worker/UI; verify `/api/version` and UI. Panels: update one
    canary, check `/health` and `update.log`, then “Update all panels”.
 5. Keep `README.md` user-facing; internal details belong under `docs/`.
+
+### Agent Inbox tests
+
+```bash
+./venv/bin/python -m unittest tests.test_agent_inbox tests.test_agent_inbox_routes -v
+cd fleet && npm test          # includes test-inbox.mjs + build freshness
+cd fleet && npx tsc --noEmit
+cd fleet && npx wrangler d1 migrations apply INBOX_DB --local --yes
+cd fleet && node --check public/sw.js
+```
+
+`fleet/test-inbox.mjs` boots the Worker bundle with an in-memory D1 schema,
+checks HMAC ingest/replay/gap semantics, device refresh rotation/reuse/revocation,
+Web Push encryption/VAPID headers, smart dispatch, and read-vs-done state.
+The panel tests cover SSE parsing, event mapping/dedup, permission/form/child
+mapping, no-false-success reconciliation, stalled checks, outbox signing/retry/
+gap reconciliation, pairing origin/proof, and session-specific one-click opening.

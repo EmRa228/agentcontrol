@@ -1,5 +1,7 @@
 """Route group: opencode."""
 
+from pathlib import Path
+
 from flask import Blueprint
 
 from . import _live
@@ -171,6 +173,19 @@ def api_opencode_open(name: str):
     return jsonify(payload)
 
 
+@bp.get("/oc/__agentcontrol_bridge.js")
+def opencode_inbox_bridge_js():
+    # Same-origin first-party bridge; /oc/ is intentionally outside panel CSP.
+    path = Path(__file__).resolve().parents[2] / "panel" / "static" / "agent_inbox_bridge.js"
+    try:
+        body = path.read_text(encoding="utf-8")
+    except OSError:
+        return Response("", status=404, content_type="application/javascript")
+    response = Response(body, content_type="application/javascript; charset=utf-8")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp.get("/oc")
 def opencode_proxy_redirect():
     denied = opencode_proxy_access()
@@ -205,7 +220,15 @@ def opencode_proxy(subpath: str):
         if navigation:
             if not (web_root / "index.html").is_file():
                 return Response("OpenCode web build missing. Run scripts/build-opencode-web.sh.", status=503)
-            response = send_from_directory(web_root, "index.html")
+            index_file = Path(web_root) / "index.html"
+            html = index_file.read_text(encoding="utf-8")
+            marker = '<script src="/oc/__agentcontrol_bridge.js" defer></script>'
+            if marker not in html:
+                if "</body>" in html:
+                    html = html.replace("</body>", marker + "</body>", 1)
+                else:
+                    html += marker
+            response = Response(html, content_type="text/html; charset=utf-8")
             response.headers["Cache-Control"] = "no-store"
             return response
     status, headers, payload, close = opencode_panel.proxy_request(

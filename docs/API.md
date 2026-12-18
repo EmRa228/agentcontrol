@@ -232,3 +232,39 @@ Storage is opt-in via `REGISTRY` (`kv` default, `freeze`, `d1`, `rotate`) and a 
   and adds `fleet_opencode_url` / `fleet_panel_url` for OpenCode launches.
 - No versioned API prefix and no OpenAPI schema; treat these paths as the contract
   and update this file with any change.
+
+## Agent Inbox (Fleet + panel)
+
+Ingest is machine-to-machine and is verified **before** browser auth gates:
+
+| Endpoint | Auth | Purpose |
+|---|---|---|
+| `POST /api/agent-inbox/v1/events` | HMAC headers `X-AC-Key-Id`, `X-AC-Timestamp`, `X-AC-Nonce`, `X-AC-Signature` | ordered event batch (max 50, 64 KiB); 200 `{ackThrough, expectedNext}`; 409 `{expectedNext}` on gap |
+| `POST /api/agent-inbox/v1/presence` | same HMAC contract | panel-bridge visibility/focus presence (not an event sequence) |
+| `POST /api/agent-inbox/pair` | panel admin | pin Fleet HTTPS origin + exchange source/key/secret with challenge proof |
+| `POST /api/agent-inbox/unpair` | panel admin | remove local pairing file |
+| `POST /api/agent-inbox/open` | panel ops+ | validate a recorded session/directory and return a one-time `/api/fleet/sso` launch path |
+| `GET /api/agent-inbox/capabilities` | panel read | provider support (OpenCode; Cursor outcome unsupported), pairing/sync/outbox status |
+| `POST /api/agent-inbox/bridge/presence` | panel session | same-origin OpenCode bridge presence heartbeat |
+
+Signature input is `POST\n<path>\n<keyId>\n<timestamp>\n<nonce>\n<sha256-hex(raw body)>`
+signed with HMAC-SHA256 (base64url, no padding). Timestamp window is ±300 s;
+nonces are single-use. A `seq` gap is rejected with `409 expectedNext`; an exact
+replay is idempotent and advances no new task.
+
+Authenticated Fleet Inbox API (all under `/api/fleet/inbox/`, `Cache-Control:
+no-store`, same-origin mutations, browser session or trusted-device session):
+
+- `GET capabilities`, `GET tasks?view=open|unread|running|snoozed|done|all&server=&project=&state=&q=&cursor=&limit=`, `GET changes?after=<seq>`, `GET tasks/:id`
+- `POST tasks/:id/action` (`read|unread|done|reopen|pin|unpin|snooze|unsnooze|mute|unmute`), `POST tasks/:id/open`
+- `POST presence`, `GET/PUT preferences`, `GET devices`, `POST devices/:id/revoke`
+- `GET push/vapid-public-key`, `POST push/subscribe|unsubscribe|test`
+- `GET/PUT channels`, `POST channels/test`
+- `GET sources`, `POST sources/:serverId/pair|test|rotate|resync|revoke|pause`
+
+Device login: `POST /api/login` (or `/api/login/totp`) with
+`remember_device:true` and optional `device_label` sets `__Host-fleet_device_session`
+(short-lived) and `__Host-fleet_device_refresh` (rotating). `POST
+/api/auth/device/refresh` (same-origin) rotates the pair; replay outside the grace
+window revokes the family/device. `POST /api/auth/device/logout` revokes the
+current device; `GET /api/auth/device/status` reports remembered-device state.

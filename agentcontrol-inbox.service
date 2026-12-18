@@ -1,0 +1,25 @@
+[Unit]
+Description=AgentControl Agent Inbox watcher
+Documentation=https://github.com/EmRa228/agentcontrol
+After=network-online.target agentcontrol.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=STATE_DIR=/var/lib/agentcontrol
+Environment=AGENTCONTROL_CONFIG=/etc/agentcontrol/config.yaml
+WorkingDirectory=@INSTALL_DIR@
+ExecStart=@INSTALL_DIR@/venv/bin/python @INSTALL_DIR@/scripts/agent-inbox.py --store @STATE_DIR@/panel.db
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/etc/agentcontrol @STATE_DIR@
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

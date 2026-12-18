@@ -648,6 +648,8 @@ def opencode_sso_with_totp() -> bool:
 def required_role(path: str, method: str) -> str:
     if path.startswith("/api/v1/"):
         path = "/api" + path[len("/api/v1"):]
+    if path in {"/api/agent-inbox/open", "/api/agent-inbox/bridge/presence"} or path.startswith("/api/agent-inbox/bridge/"):
+        return security_mod.ROLE_OPS
     if path.startswith(("/api/tokens", "/api/audit", "/api/notifications", "/api/terminal", "/api/agent")):
         return security_mod.ROLE_ADMIN
     if path.startswith("/api/settings"):
@@ -2361,6 +2363,7 @@ MONITOR = Monitor(
 
 from panel.routes import auth as _routes_auth  # noqa: E402
 from panel.routes import backup as _routes_backup  # noqa: E402
+from panel.routes import inbox as _routes_inbox  # noqa: E402
 from panel.routes import opencode as _routes_opencode  # noqa: E402
 from panel.routes import ops as _routes_ops  # noqa: E402
 from panel.routes import proxy as _routes_proxy  # noqa: E402
@@ -2372,6 +2375,7 @@ for _routes in (
     _routes_auth,
     _routes_backup,
     _routes_workers,
+    _routes_inbox,
     _routes_opencode,
     _routes_proxy,
     _routes_settings,

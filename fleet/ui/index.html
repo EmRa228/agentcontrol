@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#141820">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <title>Fleet AgentControl</title>
   <style>
     :root, [data-theme="midnight"] {
@@ -155,6 +162,34 @@
     .copy-footer{position:sticky;bottom:0}.shared-server-row[hidden]{display:none!important}
     .modal fieldset{min-width:0}.modal{overflow-wrap:anywhere}summary{cursor:pointer}
     @media(max-width:760px){.btn,.modal :is(input,select){min-height:44px}.modal-overlay{padding:6px}.modal{padding:12px;max-width:100%}}
+    #inbox-section{border-color:rgba(91,140,255,.35)}
+    .inbox-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center}
+    .inbox-toolbar .search-input{width:auto;min-width:150px;flex:1 1 160px;margin:0}
+    .inbox-tab{border:1px solid var(--border);background:transparent;color:var(--text);border-radius:999px;padding:5px 10px;font-size:.73rem;cursor:pointer}
+    .inbox-tab.active{background:rgba(91,140,255,.18);border-color:rgba(91,140,255,.5);color:var(--accent);font-weight:700}
+    .inbox-list{display:flex;flex-direction:column;gap:8px}
+    .inbox-card{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:10px 12px;display:grid;gap:6px}
+    .inbox-card.unread{border-left:3px solid var(--accent)}
+    .inbox-card.pinned{box-shadow:inset 0 0 0 1px rgba(232,196,104,.35)}
+    .inbox-card.done{opacity:.68}
+    .inbox-card-top{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+    .inbox-title{font-weight:650;font-size:.88rem;overflow-wrap:anywhere}
+    .inbox-meta{display:flex;gap:8px;flex-wrap:wrap;font-size:.69rem;color:var(--muted)}
+    .inbox-actions{display:flex;gap:5px;flex-wrap:wrap}
+    .inbox-actions .btn{padding:5px 8px;font-size:.69rem}
+    .inbox-state{font-size:.64rem;border-radius:999px;padding:2px 7px;border:1px solid var(--border)}
+    .inbox-state.ready{color:var(--green);border-color:rgba(61,214,140,.4)}
+    .inbox-state.failed,.inbox-state.interrupted,.inbox-state.unknown,.inbox-state.offline{color:var(--red);border-color:rgba(240,113,120,.4)}
+    .inbox-state.permission,.inbox-state.question,.inbox-state.stalled{color:var(--yellow);border-color:rgba(232,196,104,.4)}
+    .inbox-state.running,.inbox-state.retrying{color:var(--accent);border-color:rgba(91,140,255,.4)}
+    .inbox-pager{text-align:center;margin-top:8px}
+    .inbox-toasts{position:fixed;right:12px;bottom:12px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:min(380px,94vw)}
+    .inbox-toast{border:1px solid var(--border);background:var(--card);border-radius:10px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:.78rem}
+    .inbox-toast .btn{margin-top:7px;margin-right:5px}
+    .inbox-empty{color:var(--muted);font-size:.8rem;padding:14px;text-align:center;border:1px dashed var(--border);border-radius:10px}
+    .inbox-check{display:flex;align-items:center;gap:7px;font-size:.78rem;color:var(--text);margin:5px 0}
+    .inbox-check input{width:auto}
+    @media(max-width:640px){#inbox-section{margin-left:-4px;margin-right:-4px}.header-tools{width:100%}.header-tools .btn{flex:1}#inbox-nav-btn{position:fixed;right:12px;bottom:12px;z-index:45;flex:0 0 auto;width:auto;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.35)}}
   </style>
 </head>
 <body>
@@ -181,6 +216,9 @@
         <label>Authenticator code</label>
         <input id="login-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
       </div>
+      <label style="display:flex;align-items:center;gap:8px;color:var(--text);margin-top:10px"><input id="login-remember" type="checkbox" style="width:auto"> Remember this device (trusted device, revocable in Settings)</label>
+      <label>Device name (optional)</label>
+      <input id="login-device-label" placeholder="Phone / Desktop" maxlength="120">
       <button class="btn btn-primary" type="button" id="login-btn" style="width:100%;margin-top:12px" onclick="doLogin()">Sign in</button>
       <p id="login-err" class="err"></p>
     </div>
@@ -193,7 +231,7 @@
         <p class="sub">Multi-server overview · <span id="app-version">v…</span></p>
       </div>
       <div class="header-tools">
-
+        <button class="btn btn-primary btn-sm" type="button" id="inbox-nav-btn" onclick="focusInbox()">Inbox <span id="inbox-nav-count" class="badge run hidden">0</span></button>
         <div class="live" id="live">● connecting…</div>
       </div>
     </header>
@@ -216,6 +254,35 @@
       <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
     </div>
     <div id="panel-update-results" class="update-banner hidden" role="status"></div>
+
+    <section class="section" id="inbox-section" aria-label="Agent Inbox">
+      <div class="section-head">
+        <div>
+          <div class="section-title">Agent Inbox</div>
+          <span class="search-hint" id="inbox-summary">All servers · loading…</span>
+        </div>
+        <div class="btn-group">
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openInboxSettings()">Inbox settings</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="inbox-install-btn" onclick="promptPwaInstall()">Install app</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="refreshInbox(true)">Refresh</button>
+        </div>
+      </div>
+      <div class="inbox-toolbar" id="inbox-filters" role="tablist" aria-label="Inbox filters"></div>
+      <div class="inbox-toolbar">
+        <input id="inbox-search" class="search-input" type="search" placeholder="Search tasks…" oninput="onInboxSearch()" aria-label="Search tasks">
+        <select id="inbox-server-filter" class="search-input" onchange="refreshInbox()" aria-label="Filter by server"></select>
+        <select id="inbox-state-filter" class="search-input" onchange="refreshInbox()" aria-label="Filter by state">
+          <option value="">All states</option><option value="ready">Ready</option><option value="failed">Failed</option>
+          <option value="permission">Permission</option><option value="question">Question</option>
+          <option value="interrupted">Interrupted</option><option value="stalled">Stalled</option>
+          <option value="unknown">Needs review</option><option value="running">Running</option>
+        </select>
+      </div>
+      <div id="inbox-list" class="inbox-list" aria-live="polite"></div>
+      <div class="inbox-pager"><button class="btn btn-ghost btn-sm hidden" id="inbox-more-btn" type="button" onclick="loadMoreInbox()">Load more</button></div>
+      <p id="inbox-msg" class="err"></p>
+      <div id="inbox-toasts" class="inbox-toasts" aria-live="polite"></div>
+    </section>
 
     <section class="section" id="overview-section">
       <div class="section-title" style="margin-bottom:10px">Fleet status</div>
@@ -415,6 +482,6 @@
   </div>
 
   <script>
-<!-- include:core.js --><!-- include:projects.js --><!-- include:dashboard.js --><!-- include:settings.js --><!-- include:copy.js --><!-- include:distribution.js --><!-- include:workers.js --><!-- include:operations.js --><!-- include:boot.js -->  </script>
+<!-- include:core.js --><!-- include:projects.js --><!-- include:dashboard.js --><!-- include:settings.js --><!-- include:copy.js --><!-- include:distribution.js --><!-- include:workers.js --><!-- include:operations.js --><!-- include:inbox.js --><!-- include:pwa.js --><!-- include:boot.js -->  </script>
 </body>
 </html>

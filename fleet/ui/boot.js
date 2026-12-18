@@ -1,6 +1,7 @@
     async function boot() {
       updateFleetTitle();
       loadVersionLabel();
+      if (typeof initPwa === 'function') initPwa();
       try {
         const statusRes = await fetch('/api/setup/status');
         const status = await statusRes.json();

@@ -1,10 +1,10 @@
 {
   "name": "agentcontrol-fleet",
   "private": true,
-  "version": "1.14.1",
+  "version": "1.15.0",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node build.mjs --check && node --test test.mjs",
+    "test": "node build.mjs --check && node --test test.mjs test-inbox.mjs",
     "predev": "npm run build",
     "predeploy": "npm run build && npm test",
     "dev": "wrangler dev",

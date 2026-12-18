@@ -99,9 +99,14 @@ by `id` / function name instead of reading them whole.
   workers run in its cgroup. Check running workers first. Restarting only
   `opencode serve` (`POST /api/opencode/restart` / sync `restart_serve`) does not
   restart panel login, but interrupts active OpenCode sessions.
-- Services: `agentcontrol`, `agentcontrol-caddy`, `agentcontrol-tls-front`;
+- Services: `agentcontrol`, `agentcontrol-caddy`, `agentcontrol-tls-front`,
+  `agentcontrol-inbox` (local Agent Inbox watcher; waits quietly until paired);
   timers: `agentcontrol-maintenance.timer`, `agentcontrol-backup.timer`,
   `agentcontrol-backup-maintain.timer`.
+- Fleet Agent Inbox uses independent D1 `INBOX_DB`, Durable Object
+  `INBOX_SCHEDULER`, VAPID secrets, and panel watcher modules under
+  `panel/agents/`; see `docs/OPERATIONS.md` § Agent Inbox and
+  `fleet/README.md` § Agent Inbox.
 
 ## Hard invariants
 

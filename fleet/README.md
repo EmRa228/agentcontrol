@@ -286,3 +286,35 @@ Browser → fleet.yourdomain.com (Worker) + KV
 No Cloudflare Tunnel. No config changes on individual servers.
 
 **Platform constraints:** Workers cannot fetch raw IPs; KV has daily read/write caps on the free tier. See **[CLOUDFLARE.md](CLOUDFLARE.md)** for how Fleet is designed around these limits.
+
+## Agent Inbox (PWA + push + task center)
+
+The Inbox is part of the same Fleet Worker and UI. It uses a separate D1 binding
+`INBOX_DB` and a Durable Object `INBOX_SCHEDULER`; do not point `INBOX_DB` at the
+optional registry database. Create the database and apply only the additive inbox
+migrations before deploying:
+
+```bash
+cd fleet
+npx wrangler d1 create agentcontrol-inbox
+# paste its database_id into wrangler.jsonc (INBOX_DB)
+npx wrangler d1 migrations apply INBOX_DB --remote
+npx wrangler secret put VAPID_PRIVATE_KEY   # base64url 32-byte P-256 scalar
+npx wrangler secret put VAPID_SUBJECT       # mailto:you@example.com
+# Set VAPID_PUBLIC_KEY (uncompressed base64url public key) as a Worker var/secret
+npx wrangler deploy
+```
+
+Open your Fleet custom domain → **Inbox settings**. Pair each updated panel there
+(or use **Enable on all eligible servers**). Old panels without
+`/api/agent-inbox/pair` show `upgrade_required` until the panel is rolled out.
+On a phone/desktop use **Remember this device** at login, install the PWA
+(Chrome/Edge menu → Install; iPhone/iPad Safari Share → Add to Home Screen, iOS
+16.4+), then **Enable push on this device**. Push is real RFC 8291/8292 Web Push;
+Telegram/ntfy can be configured as fallback channels. A dismissed notification
+never marks a task done; use Inbox actions. Revoking a device stops its login and
+push subscriptions immediately.
+
+For a new server/panel upgrade no manual re-pair is needed unless the source was
+revoked; use **Rotate key** for key rotation and **Resync** to reset the local
+sequence/generation while preserving read/done history.
