@@ -5,6 +5,26 @@
   if (window.__agentcontrolInboxBridge) return;
   window.__agentcontrolInboxBridge = true;
 
+  function b64url(value) {
+    return btoa(value).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  // Capture and act on the session deep link before the OpenCode module boots
+  // and replaces the URL with /new-session.
+  var initialSession = '';
+  var initialBase = '';
+  try {
+    var initialParams = new URLSearchParams(location.search);
+    initialSession = initialParams.get('session') || '';
+    initialBase = location.pathname.indexOf('/oc') === 0 ? '/oc' : '';
+    if (initialSession && !/\/session\//.test(location.pathname)) {
+      var initialTarget = initialBase + '/server/' + b64url(location.origin + initialBase) +
+        '/session/' + encodeURIComponent(initialSession);
+      location.replace(initialTarget);
+      return;
+    }
+  } catch (_) {}
+
   var clientKey = 'agentcontrol.inbox.client';
   var clientId = '';
   try {
@@ -72,32 +92,17 @@
 
   // A session query parameter is a deep-link hint. The embedded app stores its
   // route under the same origin; navigate there only after it has booted.
-  function b64url(value) {
-    return btoa(value).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
+  // Fallback for a late-loaded bridge on a page that still has the query.
   function openRequestedSession() {
-    var params;
-    try { params = new URLSearchParams(location.search); } catch (_) { return; }
-    var sessionId = params.get('session');
-    if (!sessionId || /\/session\//.test(location.pathname)) return;
-    var directory = params.get('directory') || '';
-    // OpenCode V2 encodes the current server URL (origin + base path without
-    // trailing slash) as its /server/:serverKey route parameter.
-    var base = location.origin + (location.pathname.indexOf('/oc') === 0 ? '/oc' : '');
-    var key = b64url(base);
-    if (key) {
-      var target = (location.pathname.indexOf('/oc') === 0 ? '/oc' : '') +
-        '/server/' + key + '/session/' + encodeURIComponent(sessionId);
-      if (location.pathname + location.search !== target) {
-        window.location.replace(target);
-        return;
-      }
-    }
-    if (directory) {
-      var clean = new URL(location.href);
-      clean.searchParams.delete('session');
-      try { history.replaceState(history.state, '', clean.pathname + clean.search); } catch (_) {}
-    }
+    if (!initialSession || /\/session\//.test(location.pathname)) return;
+    try {
+      location.replace(initialBase + '/server/' + b64url(location.origin + initialBase) +
+        '/session/' + encodeURIComponent(initialSession));
+    } catch (_) {}
   }
-  setTimeout(openRequestedSession, 600);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', openRequestedSession, { once: true });
+  } else {
+    openRequestedSession();
+  }
 })();

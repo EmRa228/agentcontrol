@@ -283,6 +283,9 @@ test('smart dispatch delivers Web Push and never repeats after read/done', async
   const tasks = await (await ac.worker.fetch(new Request('https://fleet.example.com/api/fleet/inbox/tasks', { headers: { 'X-Fleet-Password': 'fixture-password' } }), env)).json();
   assert.equal(tasks.items.length, 1);
   const id = tasks.items[0].id;
+  const rows = (await env.INBOX_DB.prepare('SELECT channel,purpose,due_at FROM deliveries WHERE task_id=?').bind(id).all()).results;
+  assert(rows.some(r => r.channel === 'push' && r.purpose === 'notify'));
+  assert(rows.some(r => r.channel === 'ntfy' && r.purpose === 'fallback' && r.due_at > Date.now()));
   // Reading the task cancels queued/delayed notifications and marks seen only.
   const read = await ac.worker.fetch(new Request(`https://fleet.example.com/api/fleet/inbox/tasks/${id}/action`, {
     method: 'POST', headers: { 'X-Fleet-Password': 'fixture-password', Origin: 'https://fleet.example.com', 'Content-Type': 'application/json' },
@@ -293,6 +296,8 @@ test('smart dispatch delivers Web Push and never repeats after read/done', async
   assert.equal(afterRead.task.unread, false);
   assert.equal(afterRead.task.done, false);
   assert.equal(afterRead.counts.open, 1);
+  const ntfy = await env.INBOX_DB.prepare("SELECT state FROM deliveries WHERE task_id=? AND channel='ntfy'").bind(id).first();
+  assert.equal(ntfy.state, 'cancelled');
 });
 
 test('ntfy channel test uses manual redirects and posts to HTTPS topic', async () => {
@@ -308,9 +313,12 @@ test('ntfy channel test uses manual redirects and posts to HTTPS topic', async (
     method: 'POST', headers, body: JSON.stringify({ channel: 'ntfy' }),
   }), env);
   assert.equal(res.status, 200, await res.text());
-  assert.equal(captured.url, 'https://ntfy.sh/private_topic');
+  assert.equal(captured.url, 'https://ntfy.sh/');
   assert.equal(captured.init.redirect, 'manual');
   assert.equal(captured.init.method, 'POST');
+  const payload = JSON.parse(captured.init.body);
+  assert.equal(payload.topic, 'private_topic');
+  assert.equal(payload.title, 'AgentControl Fleet test');
 });
 
 test('web push encryption and VAPID request are valid', async () => {

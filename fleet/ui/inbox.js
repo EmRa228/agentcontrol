@@ -520,7 +520,7 @@
           if (item.unread && (beforeRev.get(item.id) || 0) < (item.attentionRev || 0)) {
             const stateText = stateLabels[item.state] || item.state;
             const reason = item.reason ? ` — ${String(item.reason).slice(0, 120)}` : '';
-            showInboxToast(`Agent update · ${inboxServerName(item.serverId)}`, `${item.title || item.sessionId}\n${stateText}${reason}`, { taskId: item.id, rev: item.attentionRev, urgent: ['permission', 'question', 'failed', 'interrupted'].includes(item.state), playSound: true });
+            showInboxToast(`Agent update · ${item.title || item.sessionId}`, `${inboxServerName(item.serverId)}\n${stateText}${reason}`, { taskId: item.id, rev: item.attentionRev, urgent: ['permission', 'question', 'failed', 'interrupted'].includes(item.state), playSound: true });
           }
         }
       }

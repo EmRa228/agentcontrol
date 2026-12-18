@@ -176,7 +176,8 @@ def api_opencode_open(name: str):
 @bp.get("/oc/__agentcontrol_bridge.js")
 def opencode_inbox_bridge_js():
     # Same-origin first-party bridge; /oc/ is intentionally outside panel CSP.
-    path = Path(__file__).resolve().parents[2] / "panel" / "static" / "agent_inbox_bridge.js"
+    # _live replaces __file__ with app.py's path, so resolve against INSTALL_DIR.
+    path = Path(INSTALL_DIR) / "panel" / "static" / "agent_inbox_bridge.js"
     try:
         body = path.read_text(encoding="utf-8")
     except OSError:
@@ -222,9 +223,15 @@ def opencode_proxy(subpath: str):
                 return Response("OpenCode web build missing. Run scripts/build-opencode-web.sh.", status=503)
             index_file = Path(web_root) / "index.html"
             html = index_file.read_text(encoding="utf-8")
-            marker = '<script src="/oc/__agentcontrol_bridge.js" defer></script>'
+            marker = '<script src="/oc/__agentcontrol_bridge.js"></script>'
             if marker not in html:
-                if "</body>" in html:
+                # Run the bridge before the OpenCode module so a ?session= deep
+                # link is redirected before the app rewrites the URL to /new-session.
+                if '<script type="module"' in html:
+                    html = html.replace('<script type="module"', marker + '<script type="module"', 1)
+                elif "</head>" in html:
+                    html = html.replace("</head>", marker + "</head>", 1)
+                elif "</body>" in html:
                     html = html.replace("</body>", marker + "</body>", 1)
                 else:
                     html += marker

@@ -781,7 +781,7 @@ export async function taskAction(env: Env, id: string, request: Request): Promis
     const target = expectedAttention !== null ? Math.min(expectedAttention, attentionRev) : attentionRev;
     set.seen_rev = Math.max(seenRev, target);
     extraStatements.push(
-      db.prepare("UPDATE deliveries SET state='cancelled', updated_at=? WHERE task_id=? AND state='queued' AND purpose='notify' AND attention_rev<=?")
+      db.prepare("UPDATE deliveries SET state='cancelled', updated_at=? WHERE task_id=? AND state='queued' AND purpose IN ('notify','fallback') AND attention_rev<=?")
         .bind(now, id, target),
     );
   } else if (action === "unread") {
@@ -907,7 +907,7 @@ export async function taskOpen(
   if (targetSeen > Number(row.seen_rev || 0)) {
     const now = nowMs();
     await db.prepare("UPDATE tasks SET seen_rev=?, updated_at=? WHERE id=?").bind(targetSeen, now, id).run();
-    await db.prepare("UPDATE deliveries SET state='cancelled', updated_at=? WHERE task_id=? AND state='queued' AND purpose='notify' AND attention_rev<=?")
+    await db.prepare("UPDATE deliveries SET state='cancelled', updated_at=? WHERE task_id=? AND state='queued' AND purpose IN ('notify','fallback') AND attention_rev<=?")
       .bind(now, id, targetSeen).run();
     await db.prepare("INSERT INTO task_changes(task_id,server_id,kind,revision,attention_rev,at) VALUES(?,?,?,?,?,?)")
       .bind(id, row.server_id, "seen:open", row.revision, row.attention_rev, now).run();
@@ -1417,8 +1417,8 @@ function privacyText(task: TaskLike, prefs: Record<string, any>, serverName?: st
   const shortId = task.session_id ? `#${task.session_id.slice(-6)}` : "";
   const statusLine = `${base}${reason ? ` — ${reason}` : ""}${duration ? ` · ${duration}` : ""}`;
   return {
-    title: `AgentControl Fleet · ${server}`,
-    body: [chat, statusLine, shortId].filter(Boolean).join("\n"),
+    title: `${chat} · ${server}`,
+    body: [statusLine, shortId].filter(Boolean).join("\n"),
   };
 }
 
@@ -1443,28 +1443,33 @@ async function buildDeliveryStatements(
   if (task.muted) return [];
   const prefs = await effectivePrefs(env, task);
   const enabledChannels = new Set(Array.isArray(prefs.channels) ? prefs.channels : ["push", "telegram", "ntfy"]);
-  const activePresence = await db
-    .prepare("SELECT 1 AS ok FROM presence WHERE active_until>? AND visible_until>? LIMIT 1")
-    .bind(now, now)
-    .first<any>();
   const urgent = URGENT_KINDS.has(kind);
-  const delay = !urgent && kind === "ready" && activePresence
-    ? Math.max(0, Math.min(3600, Number(prefs.delaySeconds ?? 30))) * 1000
-    : 0;
-  const dueAt = opts.dueAt ?? now + (opts.purpose ? 0 : delay);
-  const purpose = opts.purpose || (kind === "ready" ? "notify" : "notify");
-  const statements: D1PreparedStatement[] = [];
-  // Push targets are per active device; channel targets are global.
+  let pushDevices: Array<{ id: string }> = [];
   if (enabledChannels.has("push")) {
     const { results } = await db
       .prepare("SELECT id FROM devices WHERE revoked_at IS NULL ORDER BY created_at LIMIT 100")
       .all<any>();
-    for (const device of results || []) {
+    pushDevices = results || [];
+  }
+  const pushAvailable = enabledChannels.has("push") && vaultConfigured(env) && pushDevices.length > 0;
+  // Fleet Web Push is immediate. Telegram/ntfy are fallback channels: for a
+  // normal "ready" completion they wait delaySeconds (default 30s) and are
+  // cancelled if the user opens/reads/dismisses via Fleet before then.
+  const fallbackDelay = !opts.purpose && !urgent && kind === "ready" && pushAvailable
+    ? Math.max(0, Math.min(3600, Number(prefs.delaySeconds ?? 30))) * 1000
+    : 0;
+  const pushDueAt = opts.dueAt ?? now;
+  const channelDueAt = opts.dueAt ?? (now + fallbackDelay);
+  const channelPurpose = opts.purpose || (fallbackDelay > 0 ? "fallback" : "notify");
+  const statements: D1PreparedStatement[] = [];
+  // Push targets are per active device; channel targets are global.
+  if (enabledChannels.has("push")) {
+    for (const device of pushDevices) {
       statements.push(
         db.prepare(
           `INSERT OR IGNORE INTO deliveries(task_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
            VALUES(?,?,?,?,?,?,'queued',?,?)`,
-        ).bind(task.id, task.attention_rev, device.id, "push", purpose, dueAt, now, now),
+        ).bind(task.id, task.attention_rev, device.id, "push", opts.purpose || "notify", pushDueAt, now, now),
       );
     }
   }
@@ -1473,7 +1478,7 @@ async function buildDeliveryStatements(
       db.prepare(
         `INSERT OR IGNORE INTO deliveries(task_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
          VALUES(?,?,?,?,?,?,'queued',?,?)`,
-      ).bind(task.id, task.attention_rev, "telegram", "telegram", purpose, dueAt, now, now),
+      ).bind(task.id, task.attention_rev, "telegram", "telegram", channelPurpose, channelDueAt, now, now),
     );
   }
   if (enabledChannels.has("ntfy")) {
@@ -1481,7 +1486,7 @@ async function buildDeliveryStatements(
       db.prepare(
         `INSERT OR IGNORE INTO deliveries(task_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
          VALUES(?,?,?,?,?,?,'queued',?,?)`,
-      ).bind(task.id, task.attention_rev, "ntfy", "ntfy", purpose, dueAt, now, now),
+      ).bind(task.id, task.attention_rev, "ntfy", "ntfy", channelPurpose, channelDueAt, now, now),
     );
   }
   // Reminder intent (at most one per attention, controlled by preferences).
@@ -1599,20 +1604,32 @@ async function sendChannel(
     if (!config.enabled || !config.topic) return { ok: false, retryable: false, code: "not_configured" };
     const base = String(config.url || "https://ntfy.sh").replace(/\/$/, "");
     if (!/^https:\/\//.test(base)) return { ok: false, retryable: false, code: "invalid_url" };
-    const headers: Record<string, string> = {
-      Title: encodeURIComponent(message.title),
-      Priority: options.urgency === "high" ? "5" : "3",
-      Tags: "agentcontrol",
-      "Content-Type": "text/plain; charset=utf-8",
-    };
+    const headers: Record<string, string> = { "Content-Type": "application/json; charset=utf-8" };
     if (config.token) headers.Authorization = `Bearer ${config.token}`;
+    const payload: Record<string, unknown> = {
+      topic: config.topic,
+      title: message.title,
+      message: message.body,
+      priority: options.urgency === "high" ? 5 : 3,
+      tags: ["agentcontrol"],
+    };
     if (options.taskId) {
       const origin = publicBase.replace(/\/$/, "");
-      headers.Click = `${origin}/?inboxTask=${encodeURIComponent(options.taskId)}&rev=${attentionRev}&intent=open`;
+      payload.click = `${origin}/?inboxTask=${encodeURIComponent(options.taskId)}&rev=${attentionRev}&intent=open`;
+      payload.actions = [
+        { action: "view", label: "Open chat", url: payload.click },
+        {
+          action: "view", label: "Open Fleet",
+          url: `${origin}/?inboxTask=${encodeURIComponent(options.taskId)}&rev=${attentionRev}&intent=inbox`,
+        },
+      ];
     }
     let res: Response;
     try {
-      res = await fetch(`${base}/${encodeURIComponent(config.topic)}`, { method: "POST", headers, body: message.body, redirect: "manual", signal: AbortSignal.timeout(8000) });
+      res = await fetch(`${base}/`, {
+        method: "POST", headers, body: JSON.stringify(payload), redirect: "manual",
+        signal: AbortSignal.timeout(8000),
+      });
     } catch (error) {
       return { ok: false, retryable: true, code: "network", detail: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
     }
@@ -1730,7 +1747,7 @@ async function deliverDigest(env: Env, rows: any[], tasks: any[], channels: Reco
   const count = rows.length;
   const lines = await Promise.all(tasks.slice(0, 5).map(async (item: any) => {
     const name = await serverNameFor(env, item.server_id);
-    return `${name} — ${String(item.title || item.session_id || "Task").slice(0, 80)}`;
+    return `${String(item.title || item.session_id || "Task").slice(0, 80)} — ${name}`;
   }));
   const text = [
     `${count} tasks are ready for review`,
@@ -1771,6 +1788,14 @@ async function deliverOne(env: Env, delivery: any, channels: Record<string, any>
   if (task.muted && !isSnooze) return markDelivery(env, delivery.id, "cancelled", "muted");
   if (!isSnooze && !isReminder && Number(delivery.attention_rev) !== attentionRev) {
     return markDelivery(env, delivery.id, "cancelled", "superseded");
+  }
+  if (String(delivery.purpose) === "fallback" && task.state !== "ready") {
+    return markDelivery(env, delivery.id, "cancelled", "state_changed");
+  }
+  if (["notify", "fallback"].includes(String(delivery.purpose)) && task.state === "ready"
+      && Number(task.seen_rev || 0) >= attentionRev && attentionRev > 0) {
+    // The user already opened/read the Fleet notification; no fallback channel needed.
+    return markDelivery(env, delivery.id, "cancelled", "seen");
   }
   if ((isReminder || isSnooze) && (doneRev >= attentionRev || attentionRev <= 0)) {
     return markDelivery(env, delivery.id, "cancelled", "done");
