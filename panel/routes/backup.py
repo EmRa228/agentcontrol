@@ -23,7 +23,7 @@ _BACKUP_THREAD_LOCK = threading.Lock()
 
 def _run_backup_job(kind: str) -> tuple[dict, int]:
     """Start scripts/backup.py in the background; return immediately."""
-    if not _BACKUP_THREAD_LOCK.acquire(blocking=False):
+    if backup_mod.backup_running(STATE_DIR) or not _BACKUP_THREAD_LOCK.acquire(blocking=False):
         return {"error": "a backup job is already running"}, 409
 
     def _job() -> None:
@@ -57,6 +57,7 @@ def apply_backup_schedule() -> None:
         str(cfg.get("schedule") or ""),
         str(cfg.get("maintain_schedule") or ""),
         str(cfg.get("timezone") or ""),
+        verify_schedule=str(cfg.get("verify_schedule") or ""),
     )
 
 
@@ -79,9 +80,11 @@ def _save_backup_settings(payload: dict) -> tuple[dict, int]:
     if problems:
         return {"error": "; ".join(problems)}, 400
     save_config_patch({"backup": current})
+    schedule_error = None
     try:
         apply_backup_schedule()
     except Exception as exc:  # noqa: BLE001
+        schedule_error = str(exc)
         audit_log.record(STORE, "backup.settings", target="backup", detail=f"schedule update failed: {exc}")
     try:
         backup_mod.set_timers_enabled(bool(current.get("enabled", True)))
@@ -89,8 +92,12 @@ def _save_backup_settings(payload: dict) -> tuple[dict, int]:
         audit_log.record(STORE, "backup.settings", target="backup", detail=f"timer update failed: {exc}")
     audit_log.record(
         STORE, "backup.settings", target="backup",
-        detail={"schedule": current.get("schedule"), "maintain": current.get("maintain_schedule")},
+        detail={"schedule": current.get("schedule"), "maintain": current.get("maintain_schedule"),
+                "verify": current.get("verify_schedule")},
     )
+    if schedule_error:
+        return {"ok": False, "error": f"Backup saved, but schedule update failed: {schedule_error}",
+                "backup": backup_mod.backup_public_view(current)}, 500
     return {"ok": True, "backup": backup_mod.backup_public_view(current)}, 200
 
 

@@ -76,14 +76,35 @@ class BackupConfigTests(unittest.TestCase):
     def test_apply_schedule_dropins(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "timers"
+            legacy = base / "agentcontrol-backup.timer.d"
+            legacy.mkdir(parents=True)
+            (legacy / "maintain.conf").write_text("[Timer]\nUnit=agentcontrol-backup-maintain.timer\n")
             written = backup_config.apply_schedule(
                 "*-*-* 03:00:00", "Sun *-*-* 05:00:00", "Asia/Tehran",
+                verify_schedule="Sun *-*-* 06:00:00",
                 systemd_dir=base, daemon_reload=False,
             )
-            content = (base / "schedule.conf").read_text(encoding="utf-8")
-            self.assertIn("OnCalendar=*-*-* 03:00:00 Asia/Tehran", content)
-            self.assertIn("Unit=agentcontrol-backup.timer", content)
-            self.assertIn("OnCalendar=Sun *-*-* 05:00:00 Asia/Tehran", written["maintain.conf"])
+            content = (legacy / "schedule.conf").read_text(encoding="utf-8")
+            self.assertIn("OnCalendar=\nOnCalendar=*-*-* 03:00:00 Asia/Tehran", content)
+            self.assertNotIn("Unit=", content)
+            self.assertFalse((legacy / "maintain.conf").exists())
+            maintain = base / "agentcontrol-backup-maintain.timer.d" / "schedule.conf"
+            verify = base / "agentcontrol-backup-verify.timer.d" / "schedule.conf"
+            self.assertIn("OnCalendar=Sun *-*-* 05:00:00 Asia/Tehran", maintain.read_text(encoding="utf-8"))
+            self.assertIn("OnCalendar=Sun *-*-* 06:00:00 Asia/Tehran", verify.read_text(encoding="utf-8"))
+            self.assertIn("agentcontrol-backup-maintain.timer.d/schedule.conf", written)
+
+    def test_backup_running_uses_flock(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            path = state / "backup.lock.flock"
+            with path.open("a") as handle:
+                self.assertFalse(backup_config.backup_running(state))
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertTrue(backup_config.backup_running(state))
+                fcntl.flock(handle, fcntl.LOCK_UN)
+                self.assertFalse(backup_config.backup_running(state))
 
     def test_discover_uses_explicit_list(self):
         cfg = backup_config.normalize_backup(

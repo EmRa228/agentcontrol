@@ -722,6 +722,8 @@ def proxy_terminal(
 
 def try_refresh_remote_url(cfg: dict, state_dir: Path, panel_password: str | None) -> dict[str, Any]:
     """Best-effort: read experimental console switch URL when OpenCode Go is configured."""
+    if str(cfg.get("opencode_enabled", True)).lower() in ("false", "0", "off", "no"):
+        return {"ok": False, "error": "OpenCode integration is disabled"}
     ensure = ensure_serve(cfg, state_dir, panel_password)
     if not ensure.get("ok"):
         return ensure
@@ -891,7 +893,7 @@ def apply_credentials(
     created = 0
     skipped = 0
     activated = 0
-    pairs: list[tuple[dict[str, Any], str]] = []
+    pairs: list[dict[str, Any]] = []
 
     for entry in normalized:
         try:
@@ -909,12 +911,19 @@ def apply_credentials(
                     existing_same_value = candidate
                     break
 
+            stale_id = None
             if existing_same_id is not None and _credential_fingerprint(existing_same_id["value"]) == fingerprint:
                 target_id = existing_same_id["id"]
                 skipped += 1
             elif existing_same_value is not None:
                 target_id = existing_same_value["id"]
                 skipped += 1
+                existing_type = existing_same_id["value"].get("type") if existing_same_id and isinstance(existing_same_id["value"], dict) else None
+                incoming_type = entry["value"].get("type")
+                if (existing_same_id is not None and existing_same_id["id"] != target_id
+                        and existing_type == "key" and incoming_type == "key"):
+                    # A previous replacement created the new key but did not finish removing the old one.
+                    stale_id = existing_same_id["id"]
             else:
                 payload: dict[str, Any] = {
                     "integrationID": entry["integrationID"],
@@ -922,32 +931,33 @@ def apply_credentials(
                     "value": entry["value"],
                     "activate": False,
                 }
-                reuse_id = None if id_belongs_elsewhere else entry["id"]
+                reuse_id = None if id_belongs_elsewhere or existing_same_id is not None else entry["id"]
                 if existing_same_id is not None:
                     existing_type = existing_same_id["value"].get("type") if isinstance(existing_same_id["value"], dict) else None
                     incoming_type = entry["value"].get("type")
                     if incoming_type == "key" and existing_type == "key":
-                        status, _, _ = _serve_json_request(
-                            cfg,
-                            panel_password,
-                            "DELETE",
-                            f"/api/credential/{quote(existing_same_id['id'], safe='')}",
-                        )
-                        if status not in (200, 204, 404):
-                            raise RuntimeError(f"could not replace existing key credential (HTTP {status})")
-                        by_id.pop(existing_same_id["id"], None)
-                        reuse_id = existing_same_id["id"]
+                        # Keep the old key in place until the replacement is created and activated.
+                        stale_id = existing_same_id["id"]
                     else:
                         # Never remove an OAuth connection to replace it: removal can revoke the token remotely.
                         reuse_id = None
                 if reuse_id:
                     payload["id"] = reuse_id
                 created_entry, conflict = _create_credential(cfg, panel_password, payload)
-                if conflict:
+                if conflict and reuse_id:
                     payload.pop("id", None)
                     created_entry, conflict = _create_credential(cfg, panel_password, payload)
                 if conflict or created_entry is None:
                     raise RuntimeError("credential create reported a conflict")
+                if not isinstance(created_entry.get("id"), str) or not created_entry["id"]:
+                    raise RuntimeError("credential create response did not include an id")
+                if isinstance(created_entry.get("value"), dict):
+                    if _credential_fingerprint(created_entry["value"]) != fingerprint:
+                        raise RuntimeError("credential create verification failed")
+                else:
+                    confirmed = next((item for item in list_credentials(cfg, panel_password) if item.get("id") == created_entry["id"]), None)
+                    if confirmed is None or _credential_fingerprint(confirmed["value"]) != fingerprint:
+                        raise RuntimeError("credential create verification failed")
                 target_id = created_entry["id"]
                 by_id[target_id] = {
                     "id": target_id,
@@ -957,12 +967,16 @@ def apply_credentials(
                     "value": entry["value"],
                 }
                 created += 1
-            pairs.append((entry, target_id))
+            pairs.append({"entry": entry, "target_id": target_id, "stale_id": stale_id, "activation_ok": False})
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{entry['integrationID']}: {exc}")
 
-    for entry, target_id in pairs:
+    target_ids = {pair["target_id"] for pair in pairs}
+    for pair in pairs:
+        entry = pair["entry"]
+        target_id = pair["target_id"]
         if not entry["active"]:
+            pair["activation_ok"] = True
             continue
         try:
             status, body, _ = _serve_json_request(
@@ -975,8 +989,28 @@ def apply_credentials(
                 detail = _serve_error_detail(body)
                 raise RuntimeError(f"credential activate returned HTTP {status}" + (f": {detail}" if detail else ""))
             activated += 1
+            pair["activation_ok"] = True
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{entry['integrationID']}: {exc}")
+
+    for pair in pairs:
+        stale_id = pair.get("stale_id")
+        if not stale_id or stale_id == pair["target_id"] or stale_id in target_ids or not pair["activation_ok"]:
+            continue
+        try:
+            status, body, _ = _serve_json_request(
+                cfg,
+                panel_password,
+                "DELETE",
+                f"/api/credential/{quote(stale_id, safe='')}",
+            )
+            if status not in (200, 204, 404):
+                detail = _serve_error_detail(body)
+                raise RuntimeError(f"HTTP {status}" + (f": {detail}" if detail else ""))
+            by_id.pop(stale_id, None)
+        except Exception as exc:  # noqa: BLE001
+            # The replacement is active; report cleanup so the next run can retry without creating a duplicate.
+            errors.append(f"{pair['entry']['integrationID']}: could not remove replaced key credential ({exc})")
 
     return {
         "processed": len(pairs),

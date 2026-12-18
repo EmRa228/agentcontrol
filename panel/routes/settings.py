@@ -1,12 +1,17 @@
 """Route group: settings."""
 
+import hashlib
+import json
 import re
+import threading
 
 from flask import Blueprint
 
 from . import _live
 
 bp = Blueprint("settings", __name__)
+
+_SETTINGS_SYNC_LOCK = threading.Lock()
 
 
 def install(panel_app):
@@ -100,6 +105,8 @@ def api_settings_opencode_get():
 @bp.post("/api/settings/opencode")
 def api_settings_opencode_save():
     data = request.get_json(silent=True) or {}
+    if data.get("restart_serve") and not integration_flags()["opencode_enabled"]:
+        return jsonify(error="Integration disabled in Settings", code="integration_disabled"), 409
     secrets = opencode_panel.save_secrets(CFG, data)
     if data.get("restart_serve"):
         try:
@@ -163,61 +170,112 @@ def api_settings_sync_export():
 
 @bp.post("/api/settings/sync")
 def api_settings_sync_apply():
-    """Apply a shared settings blob from Fleet (admin)."""
-    import json
+    """Apply a shared settings blob from Fleet (admin), idempotent per request_id."""
     from pathlib import Path
 
     data = request.get_json(silent=True) or {}
-    applied: list[str] = []
-    errors: list[str] = []
-    secrets = data.get("opencode_secrets")
-    if isinstance(secrets, dict) and secrets:
-        try:
-            opencode_panel.save_secrets(CFG, secrets)
-            applied.append("opencode_secrets")
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"opencode_secrets: {exc}")
-    opencode_json = data.get("opencode_json")
-    if isinstance(opencode_json, dict) and opencode_json:
-        path = opencode_panel.global_config_file(CFG)
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(opencode_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            path.chmod(0o600)
-            applied.append("opencode_json")
-        except OSError as exc:
-            errors.append(f"opencode_json: {exc}")
-    model_store = data.get("model_store")
-    if isinstance(model_store, dict) and model_store:
-        store_path = _model_store_path()
-        try:
-            store_path.parent.mkdir(parents=True, exist_ok=True)
-            store_path.write_text(json.dumps(model_store, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            store_path.chmod(0o600)
-            applied.append("model_store")
-        except OSError as exc:
-            errors.append(f"model_store: {exc}")
-    credentials = data.get("opencode_credentials")
-    if isinstance(credentials, list) and credentials:
-        try:
-            result = opencode_panel.apply_credentials(CFG, read_panel_password(), credentials)
-            if result.get("created") or result.get("activated") or result.get("skipped"):
-                applied.append("opencode_credentials")
-            for detail in result.get("errors") or []:
-                errors.append(f"opencode_credentials: {detail}")
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"opencode_credentials: {exc}")
+    if not isinstance(data, dict):
+        return jsonify(error="Invalid request"), 400
+    if data.get("restart_serve") and not integration_flags()["opencode_enabled"]:
+        return jsonify(error="Integration disabled in Settings", code="integration_disabled"), 409
+    request_id = data.get("request_id")
+    if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
+        return jsonify(error="Invalid request ID"), 400
+    requested = [
+        component for component, value in (
+            ("opencode_secrets", data.get("opencode_secrets")),
+            ("opencode_json", data.get("opencode_json")),
+            ("model_store", data.get("model_store")),
+            ("opencode_credentials", data.get("opencode_credentials")),
+        ) if value
+    ]
     if data.get("restart_serve"):
-        try:
-            with releases.exclusive(STATE_DIR):
-                result=opencode_panel.start_serve_process(CFG, STATE_DIR, serve_password_for_panel(), force=True)
-                if not result.get('ok'):raise ValueError('Restart failed')
-            applied.append("restart_serve")
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"restart_serve: {exc}")
-    audit_log.record(STORE, "settings.sync", target="opencode", detail={"applied": applied, "error_count": len(errors)})
-    code = 200 if applied and not errors else (207 if applied else 400)
-    return jsonify({"ok": bool(applied) and not errors, "applied": applied, "errors": errors}), code
+        requested.append("restart_serve")
+    with _SETTINGS_SYNC_LOCK:
+        errors: list[str] = []
+        meta_key = f"sync_applied:{request_id}" if request_id else None
+        hash_key = f"sync_payload:{request_id}" if request_id else None
+        payload_hash = hashlib.sha256(
+            json.dumps({k: v for k, v in data.items() if k != "request_id"}, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest() if request_id else ""
+        applied: list[str] = []
+        if meta_key:
+            try:
+                previous_hash = STORE.meta_get(hash_key, "")
+                if previous_hash and previous_hash != payload_hash:
+                    return jsonify(error="Request ID already used for different settings"), 409
+                if not previous_hash:
+                    STORE.meta_set(hash_key, payload_hash)
+                previous = json.loads(STORE.meta_get(meta_key, "[]"))
+                if isinstance(previous, list):
+                    applied = [str(item) for item in previous if isinstance(item, str)]
+            except (TypeError, ValueError):
+                applied = []
+
+        def mark_applied(component: str) -> None:
+            if component not in applied:
+                applied.append(component)
+            if meta_key:
+                try:
+                    STORE.meta_set(meta_key, json.dumps(applied))
+                except Exception:  # noqa: BLE001
+                    pass
+
+        def already(component: str) -> bool:
+            return component in applied
+
+        secrets = data.get("opencode_secrets")
+        if isinstance(secrets, dict) and secrets and not already("opencode_secrets"):
+            try:
+                opencode_panel.save_secrets(CFG, secrets)
+                mark_applied("opencode_secrets")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"opencode_secrets: {exc}")
+        opencode_json = data.get("opencode_json")
+        if isinstance(opencode_json, dict) and opencode_json and not already("opencode_json"):
+            path = opencode_panel.global_config_file(CFG)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(opencode_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                path.chmod(0o600)
+                mark_applied("opencode_json")
+            except OSError as exc:
+                errors.append(f"opencode_json: {exc}")
+        model_store = data.get("model_store")
+        if isinstance(model_store, dict) and model_store and not already("model_store"):
+            store_path = _model_store_path()
+            try:
+                store_path.parent.mkdir(parents=True, exist_ok=True)
+                store_path.write_text(json.dumps(model_store, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                store_path.chmod(0o600)
+                mark_applied("model_store")
+            except OSError as exc:
+                errors.append(f"model_store: {exc}")
+        credentials = data.get("opencode_credentials")
+        if isinstance(credentials, list) and credentials and not already("opencode_credentials"):
+            try:
+                result = opencode_panel.apply_credentials(CFG, read_panel_password(), credentials)
+                credential_errors = result.get("errors") or []
+                if (result.get("created") or result.get("activated") or result.get("skipped")) and not credential_errors:
+                    mark_applied("opencode_credentials")
+                for detail in credential_errors:
+                    errors.append(f"opencode_credentials: {detail}")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"opencode_credentials: {exc}")
+        if data.get("restart_serve") and not already("restart_serve") and not errors:
+            try:
+                with releases.exclusive(STATE_DIR):
+                    result = opencode_panel.start_serve_process(CFG, STATE_DIR, serve_password_for_panel(), force=True)
+                    if not result.get("ok"):
+                        raise ValueError("Restart failed")
+                mark_applied("restart_serve")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"restart_serve: {exc}")
+        reported = [component for component in applied if component in requested]
+        audit_log.record(STORE, "settings.sync", target="opencode",
+                         detail={"applied": reported, "error_count": len(errors), "request_id": request_id})
+        code = 200 if reported and not errors else (207 if reported else 400)
+        return jsonify({"ok": bool(reported) and not errors, "applied": reported, "errors": errors}), code
 
 
 @bp.get("/api/opencode/model-store")
@@ -244,6 +302,8 @@ def api_model_store_put():
 
 @bp.post("/api/settings/opencode/remote/refresh")
 def api_settings_opencode_remote_refresh():
+    if not integration_flags()["opencode_enabled"]:
+        return jsonify(error="Integration disabled in Settings", code="integration_disabled"), 409
     result = opencode_panel.try_refresh_remote_url(CFG, STATE_DIR, read_panel_password())
     code = 200 if result.get("ok") else 502
     return jsonify(result), code
@@ -261,6 +321,8 @@ def api_settings_opencode_network_save():
     import opencode_network
 
     data = request.get_json(silent=True) or {}
+    if data.get("restart_serve") and not integration_flags()["opencode_enabled"]:
+        return jsonify(error="Integration disabled in Settings", code="integration_disabled"), 409
     try:
         mode = opencode_network.normalize_mode(data.get("mode"))
     except ValueError as exc:

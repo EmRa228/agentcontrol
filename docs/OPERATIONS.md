@@ -31,11 +31,17 @@ Three equivalent paths (all run `scripts/panel-update.sh`):
 
 `panel-update.sh` resolves a fetched `origin/main` commit and checks it equals
 the immutable `AC_TARGET` passed by Fleet/the panel before `git reset --hard`.
-It installs/refreshes units, upgrades pip deps, runs `enable-caddy.sh`, restarts
-the unit, then verifies the **running process SHA**, matching durable job ID and
-`/health` version (not the checkout on disk). Only after that does it refresh
-Caddy/logrotate/fail2ban. A failure resets to the previous SHA and marks the job
-`rolled_back` or `failed`; it never deploys a different latest commit.
+It installs/refreshes units (including backup verify timer), upgrades pip deps,
+refreshes backup timer drop-ins, runs `enable-caddy.sh`, restarts the unit, then
+verifies the **running process SHA**, matching durable job ID, updater lock PID
+and `/health` version (not the checkout on disk). For targeted rollouts the panel
+writes a random 0600 `state_dir/update-runtime-token`; the new process exposes
+the check only to a loopback GET carrying that token, matching job and live
+updater PID, and removes it on exit. Normal authenticated `/api/update/status`
+never exposes the lock PID. Fleet still requires the job to be finished with the
+lock released and three healthy samples. Only after verification does the script
+refresh Caddy/logrotate/fail2ban. A failure resets to the previous SHA and marks
+the job `rolled_back` or `failed`; it never deploys a different latest commit.
 
 The panel starts the updater outside its cgroup via `systemd-run`. A targeted
 rollout requires `AGENTCONTROL_UNITS=1` and refuses to restart while legacy
@@ -194,11 +200,14 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 ## Backup operations
 
 - Nightly: `agentcontrol-backup.timer` → `scripts/backup.py run` (dumps +
-  state snapshot + restic + restore check). Weekly:
-  `agentcontrol-backup-maintain.timer` → `run --maintain` (forget + prune).
-  Manual: panel → Backups → Run now / Verify / Retention. Daily, verify, and
-  maintain keep separate results; a successful verify never makes a failed daily
-  backup appear healthy.
+  state snapshot + restic snapshot verification). Weekly:
+  `agentcontrol-backup-maintain.timer` → `run --maintain` (forget + prune), and
+  `agentcontrol-backup-verify.timer` → `run --verify-only` (isolated restore of a
+  rotating dump sample with manifest SHA-256 check). Manual: panel → Backups →
+  Run now / Verify / Retention. Daily, verify, and maintain keep separate
+  results; a successful verify never makes a failed daily backup appear healthy.
+  `partial` dump runs are recorded separately from `failed` and `busy` lock
+  collisions; only a fully successful daily run advances `daily.last_success`.
 - Status: panel Backup modal, `/api/backup`, `state_dir/backup-status.json`,
   `journalctl -u agentcontrol-backup.service`, `state_dir/backup.log`.
 - Discovered DB containers: `scripts/backup.py discover`. Engines: postgres /
@@ -218,6 +227,17 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   `/opt/dockerbackup/.env` (repository, AWS keys, retention) into
   `config.yaml backup:` + `/etc/agentcontrol/backup.env` and disables the
   legacy `vps-backup-*` timers automatically.
+- Timer drop-in layout is one directory per timer:
+  `/etc/systemd/system/agentcontrol-backup.timer.d/schedule.conf`,
+  `agentcontrol-backup-maintain.timer.d/schedule.conf`, and
+  `agentcontrol-backup-verify.timer.d/schedule.conf`. Each resets `OnCalendar=`
+  and inherits its service target from the unit (no `Unit=` in drop-ins).
+  `scripts/backup.py apply-schedule` (run by install/update) migrates legacy
+  broken daily drop-ins and reloads/restarts active timers.
+- Restic snapshots use the stable tag `agentcontrol:backup`; retention runs
+  `forget --tag agentcontrol:backup --group-by host,tags`, so a run path that
+  varies per day is not treated as a new retention group. Old snapshots created
+  before this tag are left intact for manual review.
 - The runner needs no Docker image and no build step — dumps use `docker exec`
   and restic runs from the host (`/usr/bin/restic`). If restic is missing,
   install the static binary before enabling backups.
@@ -275,7 +295,12 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   audited.
 - Rotate `FLEET_ENC_KEY` only with an operator D1 rotation run and previous-key
   retention (`REGISTRY=rotate`, `REGISTRY_OPERATION=verify` then `apply`,
-  `KEY_VERSION`, `PREVIOUS_ENC_KEY`); verify reads before removing the old key.
+  `REGISTRY_OPERATION_ID` unique for each apply, `KEY_VERSION`,
+  `PREVIOUS_ENC_KEY`); verify reads before removing the old key. D1→KV rollback
+  uses `REGISTRY=freeze` with `REGISTRY_OPERATION=export-verify` then
+  `export-apply` and a distinct operation ID; repeat cron ticks with the same ID
+  are no-ops. Export writes a protected backup copy, compares count/IDs/metadata/
+  activity/credentials, and restores the previous KV value on verification error.
   Server passwords/session credentials are AES-GCM encrypted at rest and
   decryption failure is reported as `credential_error`, never as an empty list.
 

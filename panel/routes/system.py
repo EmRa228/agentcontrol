@@ -1,6 +1,6 @@
 """Route group: system."""
 
-from flask import Blueprint
+from flask import Blueprint, g
 
 from . import _live
 
@@ -117,7 +117,7 @@ def api_ready(name: str):
     running = bool(info.get("pid") and is_running(info["pid"]))
     log_tail = worker_log_session(worker_log_tail(info))[-2000:]
     log_errors = detect_worker_log_errors(log_tail)
-    ready = worker_ready(name) if running else False
+    ready = worker_ready(name, info) if running else False
     probe = probe_worker_readyz(info["mgmt_port"]) if running and info.get("mgmt_port") else None
     return jsonify(
         {
@@ -160,7 +160,10 @@ def api_update_check():
 def api_update_status():
     runtime=updates.status(STATE_DIR)
     if request.args.get('runtime')=='1':
-        return jsonify(**runtime,in_progress=update_in_progress(),isolated=processes.enabled())
+        payload={**runtime,'in_progress':update_in_progress(),'isolated':processes.enabled()}
+        if getattr(g,'update_internal_authorized',False):
+            payload['lock_pid']=update_lock_pid()
+        return jsonify(**payload)
     local = load_version()
     remote = None
     try:

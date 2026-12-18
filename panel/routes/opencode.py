@@ -18,6 +18,8 @@ def api_opencode_status():
 
 @bp.post("/api/opencode/ensure")
 def api_opencode_ensure():
+    if not integration_flags()["opencode_enabled"]:
+        return jsonify(error="Integration disabled in Settings", code="integration_disabled"), 409
     result = opencode_panel.ensure_serve(CFG, STATE_DIR, read_panel_password())
     code = 200 if result.get("ok") else 503
     return jsonify(result), code
@@ -117,6 +119,8 @@ def api_opencode_update():
 
 @bp.post("/api/opencode/restart")
 def api_opencode_restart():
+    if not integration_flags()["opencode_enabled"]:
+        return jsonify(error="Integration disabled in Settings", code="integration_disabled"), 409
     try:
         with releases.exclusive(STATE_DIR):
             result=opencode_panel.start_serve_process(CFG,STATE_DIR,serve_password_for_panel(),force=True)
@@ -129,6 +133,8 @@ def api_opencode_restart():
 
 @bp.post("/api/opencode/open/<name>")
 def api_opencode_open(name: str):
+    if not integration_flags()["opencode_enabled"]:
+        return jsonify(error="Integration disabled in Settings", code="integration_disabled"), 409
     path = folder_path(name)
     if not path:
         return jsonify({"error": "folder not found"}), 404

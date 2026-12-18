@@ -25,11 +25,55 @@ class Files(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,r'password=\[redacted\]'):
             stream([sys.executable,'-c',"import sys;print('password=secret-token',file=sys.stderr);sys.exit(1)"],self.root/'bad',5)
     def test_independent_status(self):
-        for kind,result in [('daily','ok'),('daily','failed'),('verify','ok'),('maintain','ok')]:
-            backup.save_status(self.root,dict(kind=kind,status=result,last_run_ts=10))
+        backup.save_status(self.root,dict(kind='daily',status='ok',last_run_ts=100))
+        backup.save_status(self.root,dict(kind='daily',status='partial',last_run_ts=200,message='one dump failed'))
         data=load_backup_status(self.root)
-        self.assertEqual(data['daily']['last_success'],10)
-        self.assertEqual(backup_check(data,enabled=True)['status'],'critical')
+        self.assertEqual(data['daily']['last_success'],100)
+        self.assertEqual(backup_check(data,enabled=True,now=700)['status'],'warning')
+        backup.save_status(self.root,dict(kind='verify',status='ok',last_run_ts=300))
+        data=load_backup_status(self.root)
+        self.assertEqual(data['verify']['status'],'ok')
+        self.assertEqual(backup_check(data,enabled=True,now=700)['status'],'warning')
+        backup.save_status(self.root,dict(kind='daily',status='failed',last_run_ts=400,message='dump failed'))
+        backup.save_status(self.root,dict(kind='verify',status='ok',last_run_ts=500))
+        data=load_backup_status(self.root)
+        self.assertEqual(data['daily']['last_success'],100)
+        self.assertEqual(backup_check(data,enabled=True,now=700)['status'],'critical')
+        backup.save_status(self.root,dict(kind='daily',status='ok',last_run_ts=600))
+        data=load_backup_status(self.root)
+        self.assertEqual(data['daily']['last_success'],600)
+        self.assertEqual(backup_check(data,enabled=True,now=700)['status'],'ok')
+
+    def test_verify_sample_rotation_prefers_dump_files(self):
+        files=[
+            {'path':'manifest.json','sha256':'a'*64},
+            {'path':'state.tar.gz','sha256':'b'*64},
+            {'path':'postgres/000000.dump','sha256':'c'*64},
+            {'path':'mongo/all.archive.gz','sha256':'d'*64},
+        ]
+        first=backup.pick_verify_sample(files,now=86400*10)
+        second=backup.pick_verify_sample(files,now=86400*11)
+        self.assertNotEqual(first['path'],second['path'])
+        self.assertTrue(all(backup.pick_verify_sample(files,now=86400*i)['path'].startswith(('postgres/','mongo/')) for i in range(4)))
+        state_only=[{'path':'manifest.json','sha256':'a'*64},{'path':'state.tar.gz','sha256':'b'*64}]
+        self.assertEqual(backup.pick_verify_sample(state_only)['path'],'state.tar.gz')
+
+    def test_partial_and_busy_run_history(self):
+        from panel.db import Store
+        store=Store(self.root/'panel.db');store.initialize()
+        backup.record_run(store,'daily','partial',2.0,'one dump failed',{})
+        backup.record_run(store,'daily','busy',0.0,'backup already running',{})
+        backup.record_run(store,'daily','ok',3.0,'done',{})
+        runs=store.backup_runs_list()
+        self.assertEqual([r['status'] for r in runs],['ok','busy','partial'])
+        self.assertEqual(store.backup_runs_last_success('daily'),runs[0]['ts'])
+        from unittest.mock import patch
+        with patch.object(backup,'take_lock',return_value=False), patch.dict(os.environ,{'STATE_DIR':str(self.root)}):
+            old_argv=sys.argv;sys.argv=['backup.py','run']
+            try:self.assertEqual(backup.main(),75)
+            finally:sys.argv=old_argv
+        runs=Store(self.root/'panel.db').backup_runs_list()
+        self.assertEqual(runs[0]['status'],'busy')
     def test_wal(self):
         config=self.root/'config';config.mkdir()
         con=sqlite3.connect(self.root/'panel.db');self.addCleanup(con.close)
@@ -55,3 +99,21 @@ class Files(unittest.TestCase):
         self.assertTrue(ok,msg)
         subprocess.run(['restic','restore',msg.split()[-1],'--target',str(self.root/'restore')],env=env,check=True,stdout=subprocess.DEVNULL)
         self.assertEqual((self.root/'restore'/run.relative_to('/')/'file').read_bytes(),b'data')
+
+    @unittest.skipUnless(shutil.which('restic'),'restic unavailable')
+    def test_restic_retention_groups_variable_dump_paths(self):
+        env={**os.environ,'RESTIC_PASSWORD':'disposable','RESTIC_REPOSITORY':str(self.root/'retention-repo'),'RESTIC_CACHE_DIR':str(self.root/'retention-cache')}
+        subprocess.run(['restic','init'],env=env,check=True,stdout=subprocess.DEVNULL)
+        files=self.root/'files';files.mkdir();(files/'keep').write_text('data')
+        for i in range(3):
+            run=self.root/f'runs/run{i}';run.mkdir(parents=True);(run/'state.tar.gz').write_text('state');manifest(run,[])
+            cfg={'_run':run,'restic':{'paths':[str(files)]}}
+            self.assertTrue(backup.restic_backup(cfg,env)[0])
+        subprocess.run(['restic','backup','--tag','unrelated',str(files)],env=env,check=True,stdout=subprocess.DEVNULL)
+        cfg={'restic':{'paths':[],'keep_last':1,'keep_daily':1,'keep_within_weekly':'0d','keep_within_monthly':'0d','maintain_check_mode':'none'}}
+        ok,msg=backup.restic_maintain(cfg,env)
+        self.assertTrue(ok,msg)
+        snaps=json.loads(subprocess.check_output(['restic','snapshots','--json'],env=env,text=True))
+        self.assertEqual(len(snaps),2)
+        self.assertEqual(sum(1 for s in snaps if 'agentcontrol:backup' in (s.get('tags') or [])),1)
+        self.assertEqual(sum(1 for s in snaps if 'unrelated' in (s.get('tags') or [])),1)

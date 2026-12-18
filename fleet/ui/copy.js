@@ -68,7 +68,14 @@
     }
 
     const field = id => document.getElementById(id);
-    let previewRequest, copying=false;
+    let previewRequest, copying=false, lastTransfer=null;
+    function copyRequestId(){
+      if(globalThis.crypto?.randomUUID)return crypto.randomUUID().replaceAll('-','');
+      const bytes=new Uint8Array(16);
+      if(globalThis.crypto?.getRandomValues)crypto.getRandomValues(bytes);
+      else for(let i=0;i<bytes.length;i++)bytes[i]=Math.floor(Math.random()*256);
+      return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+    }
     function renderSharedTargets(containerId,sourceId) {
       field(containerId).innerHTML=(lastSnapshot?.servers||[]).filter(s=>s.id!==sourceId).map(s=>{
         const reason=s.paused?'Paused':containerId==='shared-target-servers'&&s.features?.opencode_enabled===false?'Enable OpenCode':s.auth_required?'Sign in required':!s.online?'Offline':'';
@@ -98,6 +105,7 @@
     function closeSharedModal(){if(!copying){previewRequest?.abort();field('shared-modal').classList.add('hidden');}}
     async function sharedLoadSource(){
       previewRequest?.abort();const {signal}=previewRequest=new AbortController();
+      lastTransfer=null;
       const source=field('shared-source-server').value;
       sharedErr('');field('copy-search').value='';field('copy-results').textContent='';
       field('shared-source-items').textContent=source?'Loading…':'Choose a source first';
@@ -115,16 +123,28 @@
       const items=collectSharedSelection('shared-source-items','copy');
       if(!server||!servers.length||!items?.components.length)return;
       copying=field('copy-form').disabled=true;reviewCopy();sharedErr('');field('copy-results').textContent='Copying…';
+      const restart=field('shared-copy-restart').checked;
+      const signature=JSON.stringify({server,items,restart});
+      const reuse=lastTransfer&&lastTransfer.signature===signature&&servers.every(id=>lastTransfer.attempted.has(id));
+      const requestId=reuse?lastTransfer.id:copyRequestId();
       try{
-        const res=await api('/api/fleet/settings/transfer',{method:'POST',body:JSON.stringify({server,servers,items,...(servers.length>3?{request_id:crypto.randomUUID().replaceAll('-','')}:{}),restart_serve:field('shared-copy-restart').checked})});
+        const res=await api('/api/fleet/settings/transfer',{method:'POST',body:JSON.stringify({server,servers,items,request_id:requestId,restart_serve:restart})});
         const data=await res.json();
-        if(res.status===202&&data.id){localStorage.rollout=data.id;selectTargets(false);field('shared-modal').classList.add('hidden');watchRollout(data.id);return;}
+        if(res.status===202&&data.id){lastTransfer=null;localStorage.rollout=data.id;selectTargets(false);field('shared-modal').classList.add('hidden');watchRollout(data.id);return;}
         if(!res.ok||!data.results)throw Error(data.error||'Check destination');
         field('copy-results').replaceChildren(...data.results.map(r=>{
-          const row=document.createElement('p');row.textContent=r.server+' · '+(r.ok?'Applied':r.error);return row;
+          const row=document.createElement('p');row.textContent=r.server+' · '+(r.ok?'Applied':r.error)+(Array.isArray(r.applied)&&r.applied.length&&!r.ok?` (${r.applied.join(', ')} applied)`:'');return row;
         }));
         targets().forEach(t=>t.checked=data.results.some(r=>r.id===t.value&&!r.ok&&!r.error?.startsWith('Unknown')));
+        if(data.ok){lastTransfer=null;}else{
+          const attempted=new Set(reuse?lastTransfer.attempted:[]);servers.forEach(id=>attempted.add(id));
+          lastTransfer={id:requestId,signature,attempted};
+        }
         if(!data.ok)sharedErr('Review failures. Only failed destinations remain selected for retry.');
-      }catch(e){field('copy-results').textContent='';sharedErr(e.message);selectTargets(false);}
+      }catch(e){
+        const attempted=new Set(reuse?lastTransfer.attempted:servers);servers.forEach(id=>attempted.add(id));
+        lastTransfer={id:requestId,signature,attempted};
+        field('copy-results').textContent='';sharedErr(e.message);selectTargets(false);
+      }
       finally{copying=field('copy-form').disabled=false;reviewCopy();}
     }

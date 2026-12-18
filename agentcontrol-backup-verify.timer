@@ -1,0 +1,10 @@
+[Unit]
+Description=Run AgentControl backup verification weekly (schedule in Settings → Backup)
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00
+Persistent=true
+Unit=agentcontrol-backup-verify.service
+
+[Install]
+WantedBy=timers.target

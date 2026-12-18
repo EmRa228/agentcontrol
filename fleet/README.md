@@ -98,6 +98,8 @@ Docs: [https://developers.cloudflare.com/workers/configuration/routing/custom-do
    - **Panel password**: a scoped API token (`ac_…`, recommended) or the panel password
 4. Expand a server card → **Start** / **Stop** projects
 5. **Alerts** configures down/recovery notifications (webhook + Telegram) with a
+   per-channel retry/backoff state (`Retry-After` aware, permanent errors stop,
+   recovery only to channels that delivered the incident) and a
    failure threshold and severity; a cron checks every 5 minutes.
 
 ### Shared settings (OpenCode-only sync)

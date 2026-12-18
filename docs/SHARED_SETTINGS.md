@@ -195,7 +195,7 @@ interrupts active OpenCode sessions/terminals on that target.
 | Preview shows no credentials and a warning | Source OpenCode serve is down/unhealthy or its credential API is unavailable; check the warning text, `systemctl status agentcontrol`, `state_dir/opencode-serve.log`, and port 4096. |
 | Credentials copied but still inactive | Source credential was `active:false`, or activation failed; inspect `results[].body.applied` / `errors` in the Fleet response. |
 | OAuth duplicate connections on target | Expected after replacing a changed OAuth credential: old connection is kept inactive to avoid revoking shared tokens; use OpenCode UI/`opencode auth` if you intentionally want to remove the old account. |
-| Partial push returns 207 | Panel applied some items but reported errors; Fleet marks the target failed. Fix the underlying item (e.g. OpenCode serve unavailable) and retry only the failed items. |
+| Partial push returns 207 | Panel applied some items but reported errors; Fleet marks the target failed and shows the applied component names. Fix the underlying item and retry only failed destinations: the same `request_id` makes the panel skip already-applied components and an already-applied `restart_serve`, then apply only the remainder. |
 | Login/TOTP changed after sync | Should never happen; check that no code path writes `auth-password`, `totp.json`, sessions, tokens, or panel `config.yaml`. |
 
 ## Tests and verification

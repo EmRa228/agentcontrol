@@ -102,15 +102,15 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | GET | `/api/settings/totp` | session/header | TOTP status |
 | POST | `/api/settings/totp/{begin,enable,rotate,disable}` | session/header | TOTP lifecycle |
 | GET | `/api/settings/sync` | admin | full OpenCode settings + credentials blob; `?capabilities=1` returns `{version,enabled}` without secrets |
-| POST | `/api/settings/sync` | admin | apply selected OpenCode settings/credentials (`applied`/`errors`) |
+| POST | `/api/settings/sync` | admin | apply selected OpenCode settings/credentials (`applied`/`errors`); optional `request_id` (32 hex) makes retries idempotent and skips already-applied components/restart; same ID with different payload returns 409 |
 | GET/POST | `/api/opencode/model-store` | session/header | model favorites/recent store (browser merge) |
 | GET | `/api/backup` | session/header | backup config (secrets masked), status, timer, found DBs |
 | GET | `/api/backup/history` | session/header | last backup runs from panel.db |
-| POST | `/api/backup/run` | ops | `{kind: daily\|maintain\|verify}` — background run |
+| POST | `/api/backup/run` | ops | `{kind: daily\|maintain\|verify}` — background run; returns 409 when the backup flock is held |
 | POST | `/api/backup/settings` | admin | save backup config, rewrite timer drop-ins |
 | POST | `/api/backup/test-alert` | admin | force a `backup` event through channels |
 | GET | `/api/update/check` | session/header | compare with GitHub version |
-| GET | `/api/update/status` | session/header | local/remote/log; `?runtime=1` returns process SHA, instance ID, version and durable job |
+| GET | `/api/update/status` | session/header | local/remote/log; `?runtime=1` returns process SHA, instance ID, version and durable job (internal updater check additionally requires the 0600 token header, loopback, `internal=1`, matching `job_id` and live `updater_pid`) |
 | POST | `/api/update/apply` | admin | legacy simple update or `{target, request_id}` immutable isolated rollout |
 | GET | `/api/fleet/bundle` | session/header | trimmed Fleet payload including per-server `features` |
 | GET | `/api/fleet/sso?token=` | **open** (single-use) | consume launch token |
@@ -213,7 +213,7 @@ passwords or credential secret values.
 | GET/POST | `/api/fleet/settings` | deprecated legacy saved entries (kept for compatibility; not used by UI) |
 | DELETE | `/api/fleet/settings/:key` | delete a shared entry |
 | GET | `/api/fleet/settings/preview?server=:id` | metadata of transferable OpenCode items/credentials (no secrets) |
-| POST | `/api/fleet/settings/transfer` | direct copy to explicit targets; max 3 inline, larger selection requires encrypted D1 job and returns 202 |
+| POST | `/api/fleet/settings/transfer` | direct copy to explicit targets; optional `request_id` (32 hex) is forwarded to targets for idempotent retry; max 3 inline, larger selection requires encrypted D1 job and returns 202 |
 | POST | `/api/fleet/settings/pull` | deprecated legacy encrypted KV entry (never auto-deleted) |
 | POST | `/api/fleet/settings/push` | deprecated legacy saved-entry push |
 

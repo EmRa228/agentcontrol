@@ -82,6 +82,13 @@ class BackupRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_backup_run_while_locked_rejected(self):
+        from unittest.mock import patch
+        from panel import backup_config
+        with patch.object(backup_config,'backup_running',return_value=True):
+            response = self.client.post('/api/backup/run', headers={**self.headers, 'Content-Type': 'application/json'}, json={'kind': 'daily'})
+        self.assertEqual(response.status_code, 409)
+
     def test_backup_run_invalid_kind(self):
         response = self.client.post(
             "/api/backup/run",

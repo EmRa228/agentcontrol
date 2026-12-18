@@ -26,6 +26,7 @@ def authenticate():
     if request.headers.get('Authorization')!=app.opencode_panel._basic_auth_header('internal') or request.headers.get('Cookie'):return '',401
 @peer.get('/api/info')
 def info():return {'version':'2.1.0'}
+@peer.get('/api/event')
 @peer.get('/global/event')
 def events():return Response('data: connected\n\n',mimetype='text/event-stream')
 @peer.route('/api/pty/pty_test/connect',websocket=True)

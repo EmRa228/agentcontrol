@@ -74,8 +74,8 @@ try{
   await click('[onclick="openSharedModal()"]');await page.selectOption('#shared-source-server','a');
   await page.waitForSelector('[data-credential-id=two]');assert.equal(await page.locator('#copy-form input:checked').count(),0);
   await click('[data-credential-id=two]');await click('[onclick="selectTargets(true)"]');await capture('fleet-copy');await click('#copy-go');
-  await page.waitForSelector('#copy-results p');assert.deepEqual(copies[0],{server:'a',servers:['b','c'],items:{components:['opencode_credentials'],credential_ids:['two']},restart_serve:false});
+  await page.waitForSelector('#copy-results p');assert.deepEqual({...copies[0],request_id:undefined},{server:'a',servers:['b','c'],items:{components:['opencode_credentials'],credential_ids:['two']},restart_serve:false,request_id:undefined});assert(/^[a-f0-9]{32}$/.test(copies[0].request_id));
   await click('#copy-go');await page.waitForFunction(()=>document.querySelector('#copy-results').textContent.includes('c · Applied'));
-  assert.deepEqual(copies[1].servers,['c']);assert(!calls.includes('/api/fleet/settings'));assert.deepEqual(errors,[]);
+  assert.deepEqual(copies[1].servers,['c']);assert.equal(copies[1].request_id,copies[0].request_id);assert(!calls.includes('/api/fleet/settings'));assert.deepEqual(errors,[]);
   console.log('PASS panel flags, reload, keyboard, error recovery, settings navigation, themes and Fleet transfer/retry');
 } catch(e){console.error(errors,await page.locator('#msg').allTextContents(),await page.evaluate(()=>[...document.querySelectorAll('*')].filter(e=>e.getBoundingClientRect().right>innerWidth).slice(0,5).map(e=>e.className)));throw e;}finally{await b.close();}

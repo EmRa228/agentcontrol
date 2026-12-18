@@ -84,7 +84,10 @@ Constants in `fleet/public/index.html`: `POLL_MS = 60000`, `REGISTRY_POLL_EVERY 
 
 `*/5 * * * *` fetches `/api/health` per server (one KV read per server and per
 visible-tab sample). State writes happen only on transitions, while failures
-accumulate, or while an undelivered channel needs retry; history is appended at
+accumulate, or while an undelivered channel needs retry (transient failures carry
+per-channel attempt/next-attempt timestamps and respect `Retry-After`; permanent
+errors stop retrying, and recovery is only sent to channels that delivered the
+incident alert). History is appended at
 most once per hour per server. Successful channel deliveries are not repeated
 when retrying a failed second channel. Do not lower the interval without
 re-estimating writes.
@@ -114,8 +117,11 @@ Operator D1 rollout (run only with writes frozen):
 cd fleet
 npx wrangler d1 execute agentcontrol-fleet --file migrations/0001_registry.sql --remote
 # set REGISTRY=freeze and REGISTRY_OPERATION=verify, trigger cron, inspect count/IDs/decryptability
-# set REGISTRY_OPERATION=apply, trigger cron; verify, then set REGISTRY=d1
-# rollback after new writes: freeze, REGISTRY_OPERATION=export-verify then export-apply, set REGISTRY=kv
+# set REGISTRY_OPERATION=apply and REGISTRY_OPERATION_ID=<unique-id>, trigger cron; verify, then set REGISTRY=d1
+# rollback after new writes: freeze, REGISTRY_OPERATION=export-verify then
+# REGISTRY_OPERATION=export-apply (use a unique REGISTRY_OPERATION_ID), then set REGISTRY=kv
+# apply/export-apply require a unique operation ID; repeat cron ticks with the same
+# ID are skipped, and unknown operation values fail closed without changing storage.
 ```
 
 Never point `REGISTRY=d1` at a missing/empty database or replace the key without

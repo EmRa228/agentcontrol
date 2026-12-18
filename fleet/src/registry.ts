@@ -113,6 +113,19 @@ export async function rotateRegistry(env:Env,dryRun=true){
  return {count:servers.length,dryRun};
 }
 
+async function verifyExportedRegistry(env:Env,expected:StoredServer[]){
+  const actual=await readServers(env.KV,env);
+  if(actual.length!==expected.length)throw new RegistryError('verification_failed');
+  const original=new Map(expected.map(s=>[s.id,s]));
+  if(actual.some(s=>!original.has(s.id)))throw new RegistryError('verification_failed');
+  for(const row of actual){
+    const source=original.get(row.id)!;
+    if(metadata(source)!==metadata(row)||(source.lastAccessedAt||0)!==(row.lastAccessedAt||0))throw new RegistryError('verification_failed');
+    const a=await unlock(source,env),b=await unlock(row,env);
+    if(a.password!==b.password||a.credential!==b.credential)throw new RegistryError('verification_failed');
+  }
+}
+
 // Explicit operator rollback: copy current D1 records, including writes made
 // after migration, back to KV while all writes are frozen.
 export async function exportRegistryToKv(env:Env,dryRun=true){
@@ -121,16 +134,45 @@ export async function exportRegistryToKv(env:Env,dryRun=true){
  for(const row of servers)await unlock(row,env);
  const before=await env.KV.get('servers');
  if(before&&!env.FLEET_ENC_KEY)throw new RegistryError('encryption_key_required');
- if(!dryRun){
-   if(before)await env.KV.put(`registry_backup:${Date.now()}`,await protectSecret(before,env),{expirationTtl:30*86400});
-   await env.KV.put('servers',JSON.stringify({servers}));
-   const keys=new Map(servers.map(s=>[s.id,s]));
-   for(const row of await readServers(env.KV,env)){
-     const original=keys.get(row.id);
-     if(!original||metadata(original)!==metadata(row))throw new RegistryError('verification_failed');
-     const a=await unlock(original,env),b=await unlock(row,env);
-     if(a.password!==b.password||a.credential!==b.credential)throw new RegistryError('verification_failed');
-   }
+ if(dryRun)return {count:servers.length,dryRun:true};
+ let backupKey='';
+ if(before){
+   const protectedBackup=await protectSecret(before,env);
+   if(await revealSecret(protectedBackup,env)!==before)throw new RegistryError('backup_verification_failed');
+   backupKey=`registry_backup:${Date.now()}`;
+   await env.KV.put(backupKey,protectedBackup,{expirationTtl:30*86400});
  }
- return {count:servers.length,dryRun};
+ try{
+   await env.KV.put('servers',JSON.stringify({servers}));
+   await verifyExportedRegistry(env,servers);
+ }catch(error){
+   try{
+     if(before===null)await env.KV.delete('servers');
+     else await env.KV.put('servers',before);
+   }catch{throw new RegistryError('export_restore_failed');}
+   throw error;
+ }
+ return {count:servers.length,dryRun:false,backup:backupKey};
+}
+
+export type RegistryOperationName='verify'|'apply'|'export-verify'|'export-apply';
+
+export async function executeRegistryOperation(env:Env){
+  const name=env.REGISTRY_OPERATION;
+  let run:(dryRun:boolean)=>Promise<Record<string,unknown>>;
+  if(env.REGISTRY==='freeze'&&(name==='verify'||name==='apply'))run=dry=>migrateRegistry(env,dry);
+  else if(env.REGISTRY==='freeze'&&(name==='export-verify'||name==='export-apply'))run=dry=>exportRegistryToKv(env,dry);
+  else if(env.REGISTRY==='rotate'&&(name==='verify'||name==='apply'))run=dry=>rotateRegistry(env,dry);
+  else throw new RegistryError('invalid_operation');
+  const dryRun=!name.endsWith('apply');
+  const operationId=(env.REGISTRY_OPERATION_ID||'').trim();
+  if(!dryRun&&!/^[A-Za-z0-9._:-]{1,128}$/.test(operationId))throw new RegistryError('operation_id_required');
+  const marker=operationId?`registry_op:${name}:${operationId}`:'';
+  if(marker){
+    const previous=await env.KV.get(marker);
+    if(previous)return {operation:name,skipped:true,previous:JSON.parse(previous)};
+  }
+  const result=await run(dryRun);
+  if(marker)await env.KV.put(marker,JSON.stringify({at:Date.now(),result}),{expirationTtl:30*86400});
+  return {operation:name,...result};
 }

@@ -13,6 +13,7 @@ os.environ.setdefault("AGENTCONTROL_TIMER_DIR", tempfile.mkdtemp(prefix="agentco
 os.environ.setdefault("PANEL_DISABLE_BACKGROUND", "1")
 
 import app  # noqa: E402
+import opencode_panel  # noqa: E402
 from panel import security  # noqa: E402
 
 
@@ -346,6 +347,28 @@ class SyncRouteTests(unittest.TestCase):
         self.assertEqual(again.status_code, 200)
         self.assertEqual(len(self.fake_state.deleted), deleted_before)
         self.assertEqual(len([item for item in self.fake_state.credentials if item["integrationID"] == "openai"]), 2)
+
+    def test_sync_retry_idempotent_restart_and_payload_conflict(self):
+        import contextlib
+        from unittest.mock import patch
+        root=Path(self.tmp.name)
+        request_id='d'*32
+        payload={'opencode_secrets':{'anthropic_api_key':'fixture-key'},'restart_serve':True,'request_id':request_id}
+        with patch.object(app,'STATE_DIR',root), patch.object(app,'integration_flags',return_value={'cursor_enabled':True,'opencode_enabled':True}), patch.object(opencode_panel,'save_secrets',return_value={}) as save, patch.object(opencode_panel,'start_serve_process',side_effect=[{'ok':False},{'ok':True}]) as start, patch.object(app.releases,'exclusive',return_value=contextlib.nullcontext()):
+            first=self.client.post('/api/settings/sync',headers={**self.headers,'Content-Type':'application/json'},json=payload)
+            self.assertEqual(first.status_code,207)
+            self.assertEqual(first.json['applied'],['opencode_secrets'])
+            self.assertTrue(any('restart_serve' in item for item in first.json['errors']))
+            self.assertEqual(save.call_count,1);self.assertEqual(start.call_count,1)
+            retry=self.client.post('/api/settings/sync',headers={**self.headers,'Content-Type':'application/json'},json=payload)
+            self.assertEqual(retry.status_code,200)
+            self.assertEqual(retry.json['applied'],['opencode_secrets','restart_serve'])
+            self.assertEqual(save.call_count,1);self.assertEqual(start.call_count,2)
+            again=self.client.post('/api/settings/sync',headers={**self.headers,'Content-Type':'application/json'},json=payload)
+            self.assertEqual(again.status_code,200)
+            self.assertEqual(save.call_count,1);self.assertEqual(start.call_count,2)
+            conflict=self.client.post('/api/settings/sync',headers={**self.headers,'Content-Type':'application/json'},json={**payload,'restart_serve':False})
+            self.assertEqual(conflict.status_code,409)
 
     def test_sync_requires_admin_token(self):
         ops_token = security.create_token(app.STORE, "sync-ops", "ops")

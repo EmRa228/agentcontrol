@@ -2106,7 +2106,7 @@ import {settingsNavigation} from './settings-nav.js';
     }
 
     function backupStatusPill(status) {
-      const map = { ok: ['ok', 'OK'], partial:['warn','Incomplete'], ok_with_errors: ['warn', 'with errors'], failed: ['err', 'failed'], running: ['ok', 'running…'] };
+      const map = { ok: ['ok', 'OK'], partial:['warn','Incomplete'], ok_with_errors: ['warn', 'with errors'], failed: ['err', 'failed'], running: ['ok', 'running…'], busy: ['warn', 'busy — already running'], skipped: ['warn', 'skipped'] };
       const [cls, label] = map[status] || ['muted', status || 'never'];
       return `<span class="pill pill-${cls}">${esc(label)}</span>`;
     }
@@ -2132,7 +2132,7 @@ import {settingsNavigation} from './settings-nav.js';
             <div>Verification ${backupStatusPill(s.verify?.status)} · Maintenance ${backupStatusPill(s.maintain?.status)}</div>
             ${s.running?`<div>Running: ${esc(s.running.kind)}</div>`:''}
             ${s.message ? `<div class="muted">${esc(String(s.message).slice(0, 300))}</div>` : ''}
-            <div class="muted">Next scheduled run: ${esc(nextRun)} · next maintenance: ${timer.next_maintain ? new Date(timer.next_maintain * 1000).toLocaleString() : '—'}</div>
+            <div class="muted">Next scheduled run: ${esc(nextRun)} · next maintenance: ${timer.next_maintain ? new Date(timer.next_maintain * 1000).toLocaleString() : '—'} · next verify: ${timer.next_verify ? new Date(timer.next_verify * 1000).toLocaleString() : '—'}</div>
           </div>
           ${(data.databases || []).length ? `<div class="muted">Found databases: ${(data.databases || []).map((d) => `${esc(d.container)} (${esc(d.engine)})`).join(', ')}</div>` : '<div class="muted">No database containers found (still backing up host paths).</div>'}
           ${(s.containers || []).length ? `<div class="muted">Last dumps: ${(s.containers || []).map((d) => `${esc(d.container)}: ${d.ok ? 'OK' : 'FAILED'} ${fmtBytes(d.size)}`).join(' · ')}</div>` : ''}

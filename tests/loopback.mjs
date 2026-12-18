@@ -15,6 +15,6 @@ try{
  const res=await page.request.post(base+'/api/auth/login',{data:{password:'fixture-passphrase'}});assert.equal(res.status(),200);
  const project=await page.request.post(base+'/api/opencode/open/example');assert.equal(project.status(),200);
  await page.goto(base+'/oc/server/example/session/test');await page.reload();await page.waitForFunction(()=>window.loaded);
- const messages=await page.evaluate(()=>Promise.all([new Promise((resolve,reject)=>{const e=new EventSource('/oc/global/event');e.onmessage=m=>{e.close();resolve(m.data)};e.onerror=()=>reject(Error('SSE'));}),new Promise((resolve,reject)=>{const ws=new WebSocket(location.origin.replace('http:','ws:')+'/oc/api/pty/pty_test/connect');ws.onopen=()=>ws.send('echo');ws.onmessage=m=>resolve(m.data);ws.onerror=()=>reject(Error('WebSocket'));})]));
+ const messages=await page.evaluate(()=>Promise.all([new Promise((resolve,reject)=>{const e=new EventSource('/oc/api/event');e.onmessage=m=>{e.close();resolve(m.data)};e.onerror=()=>reject(Error('SSE'));}),new Promise((resolve,reject)=>{const ws=new WebSocket(location.origin.replace('http:','ws:')+'/oc/api/pty/pty_test/connect');ws.onopen=()=>ws.send('echo');ws.onmessage=m=>resolve(m.data);ws.onerror=()=>reject(Error('WebSocket'));})]));
  assert.deepEqual(messages,['connected','echo']);assert.deepEqual(errors,[]);console.log('PASS authenticated project without Cursor key, session reload, assets, SSE, WebSocket');
 }finally{server.stdin.end();await b.close();}

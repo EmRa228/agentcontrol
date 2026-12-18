@@ -1,4 +1,4 @@
-import {rotateRegistry,migrateRegistry,exportRegistryToKv,readServers, saveServer, unlock, RegistryError} from './registry';
+import {executeRegistryOperation,readServers, saveServer, unlock, RegistryError} from './registry';
 import {batch} from './batch';
 import {directSelection} from './settings';
 import {advance,enqueue,jobStatus,enqueueCopy,fingerprint,history,type CopyRef} from './jobs';
@@ -54,7 +54,8 @@ import { generateTotpSecret, provisioningUri, verifyTotpCode } from "./totp";
 export interface Env {
   DB?: D1Database;
   REGISTRY?: 'd1'|'freeze'|'kv'|'rotate';
-  REGISTRY_OPERATION?:'verify'|'apply';
+  REGISTRY_OPERATION?:'verify'|'apply'|'export-verify'|'export-apply';
+  REGISTRY_OPERATION_ID?:string;
   KEY_VERSION?:string;
   PREVIOUS_ENC_KEY?:string;
   KV: KVNamespace;
@@ -894,17 +895,19 @@ async function pushTargets(env: Env, ids: string[], path:string, body:object) {
         if(!cap.ok||info?.version!==2||info.enabled===false)return {...base,error:cap.status===401?'Sign in required':'Check permissions and integration'};
       }
       const response=await proxyAgent(s,path,'POST',body,env);
-      const data=await readJsonSafe(response) as {ok?:boolean;applied?:string[]}|null;
+      const data=await readJsonSafe(response) as {ok?:boolean;applied?:string[];errors?:string[]}|null;
       const sync=path==='/api/settings/sync';
+      const expected=Object.keys(body).filter(k=>k!=='version'&&k!=='request_id'&&(k!=='restart_serve'||(body as {restart_serve?:boolean}).restart_serve===true));
       const ok=response.status===200 && !!data && typeof data==='object' && (sync?
-        data.ok===true && Array.isArray(data.applied) && Object.keys(body).filter(k=>k!=='version'&&k!=='restart_serve').every(k=>data.applied!.includes(k)):
+        data.ok===true && Array.isArray(data.applied) && expected.every(k=>data.applied!.includes(k)):
         data.ok===true);
-      return {...base,ok,status:response.status,error:ok?undefined:response.status===401?'Sign in required':response.status===207?'Partially applied':'Check destination'};
+      const applied=sync&&Array.isArray(data?.applied)?data.applied.filter(item=>typeof item==='string'):undefined;
+      return {...base,ok,status:response.status,...(applied?{applied}:{}),error:ok?undefined:response.status===401?'Sign in required':response.status===207?'Partially applied':'Check destination'};
     }catch{return {...base,error:'Unknown outcome — verify destination'};}
   });
 }
-function pushSharedToServers(kv:KVNamespace,payload:SyncPayload,ids:string[],restart:boolean,env:Env){
-  return pushTargets(env,ids,'/api/settings/sync',{...payload,restart_serve:restart});
+function pushSharedToServers(kv:KVNamespace,payload:SyncPayload,ids:string[],restart:boolean,env:Env,requestId?:string){
+  return pushTargets(env,ids,'/api/settings/sync',{...payload,restart_serve:restart,request_id:requestId||crypto.randomUUID().replaceAll('-','')});
 }
 
 async function pullSharedFromServer(kv: KVNamespace, serverId: string, env: Env) {
@@ -1405,6 +1408,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (path === "/api/fleet/settings/transfer" && request.method === "POST") {
     const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     if(!data||typeof data.server!=='string'||!Array.isArray(data.servers)||data.servers.some(id=>typeof id!=='string'))return json({error:'Invalid selection'},400);
+    const suppliedRequestId=data.request_id;
+    if(suppliedRequestId!==undefined&&(typeof suppliedRequestId!=='string'||!/^[a-f0-9]{32}$/.test(suppliedRequestId)))return json({error:'Invalid request ID'},400);
+    const transferId=typeof suppliedRequestId==='string'?suppliedRequestId:'';
     const serverId = data.server;
     const serverIds = data.servers as string[];
     const ids = [...new Set(serverIds)];
@@ -1418,10 +1424,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       const servers=await readServers(env.KV,env);
       if(ids.some(id=>!servers.find(s=>s.id===id&&!s.paused)))return json({error:'Invalid destinations'},400);
       const summary=summarizePayload(payload);
-      const ref={server:serverId,components:summary.components,credential_ids:summary.credentials.map(c=>c.id),restart:data.restart_serve===true,fingerprint:await fingerprint(env,payload)};
+      const ref={server:serverId,components:summary.components,credential_ids:summary.credentials.map(c=>c.id),restart:data.restart_serve===true,request_id:transferId,fingerprint:await fingerprint(env,payload)};
       return enqueueCopy(env,ids,ref,data.request_id);
     }
-    const results=await pushSharedToServers(env.KV,payload,ids,data.restart_serve===true,env);
+    const results=await pushSharedToServers(env.KV,payload,ids,data.restart_serve===true,env,transferId||undefined);
     return json({
       ok: results.length > 0 && results.every((r) => r.ok),
       source: result.source,
@@ -1599,7 +1605,7 @@ async function prepareCopy(env:Env,ref:CopyRef){
   const payload=directSelection(ref,fresh.payload);
   if(!payload||(payload.opencode_credentials&&fresh.warning)||await fingerprint(env,payload)!==ref.fingerprint)return null;
   return async(id:string)=>{
-    const [r]=await pushSharedToServers(env.KV,payload,[id],ref.restart,env);
+    const [r]=await pushSharedToServers(env.KV,payload,[id],ref.restart,env,ref.request_id);
     return r.ok?'applied':r.error?.startsWith('Unknown')?'unknown':r.error==='Partially applied'?'partial':'failed';
   };
 }
@@ -1658,9 +1664,7 @@ export default {
     if(_event.cron==='* * * * *'){
       if(env.REGISTRY==='d1')ctx.waitUntil(advance(env,proxyAgent,ref=>prepareCopy(env,ref)));
       if(env.REGISTRY_OPERATION && (env.REGISTRY==='freeze'||env.REGISTRY==='rotate')){
-        const dry=env.REGISTRY_OPERATION!=='apply';
-        const run=env.REGISTRY==='rotate'?rotateRegistry:env.REGISTRY_OPERATION.startsWith('export')?exportRegistryToKv:migrateRegistry;
-        ctx.waitUntil(run(env,dry).then(result=>console.log('registry verification',result)));
+        ctx.waitUntil(executeRegistryOperation(env).then(result=>console.log('registry operation',result)).catch(error=>console.log('registry operation failed',error instanceof Error?error.message:'unknown')));
       }
     }
     else ctx.waitUntil(scheduledHealthCheck(env));

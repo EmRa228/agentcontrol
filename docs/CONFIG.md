@@ -74,6 +74,7 @@ Settings → Backup via timer drop-ins).
 | `enabled` | `true` | master switch; timers are disabled when `false` |
 | `schedule` | `*-*-* 02:15:00` | systemd OnCalendar (server TZ; `timezone` overrides) |
 | `maintain_schedule` | `Sun *-*-* 04:30:00` | restic forget+prune cadence |
+| `verify_schedule` | `Sun *-*-* 05:00:00` | isolated restore/checksum verification cadence |
 | `timezone` | `""` | optional, e.g. `Asia/Tehran` |
 | `dump_dir` | `/var/backups/agentcontrol` | logical dumps per container |
 | `keep_dumps_days` | `7` | local dump retention |
@@ -93,10 +94,16 @@ Settings → Backup via timer drop-ins).
 | `restic.maintain_check_mode` | `none` | `metadata` / `subset` restic check |
 | `restic.verify_mode` | `snapshots` | post-run verification level |
 
-State: `state_dir/backup-status.json` (last run), `backup.log`, `backup_runs`
-table in `panel.db` (60 days). Health check `backup` appears in `/api/health`
+State: `state_dir/backup-status.json` (independent `daily`, `verify`, `maintain`
+results and `running`/busy state), `backup.log`, `backup_runs` table in
+`panel.db` (60 days; `ok`, `partial`, `failed`, `busy`). Only a fully successful
+daily run advances `daily.last_success`; verify is scheduled by
+`agentcontrol-backup-verify.timer` and rotates a dump sample (or `state.tar.gz`
+when no dump exists) with SHA-256 verification. Restic snapshots are tagged
+`agentcontrol:backup` and retention groups by `host,tags` so variable run paths
+do not create unbounded groups. Health check `backup` appears in `/api/health`
 and drives monitor alerts. CLI: `scripts/backup.py run [--maintain|--verify-only]`,
-`discover`, `import-legacy /opt/dockerbackup/.env`, `status`.
+`discover`, `apply-schedule`, `import-legacy /opt/dockerbackup/.env`, `status`.
 
 ## Environment variables
 
@@ -116,8 +123,11 @@ isolated updater), `AC_REVISION`/`AC_BINARY_HASH` (candidate staging checks).
 
 Fleet Worker variables (operator-only, not exposed through API): `REGISTRY`
 (`kv` default, `freeze`, `d1`, `rotate`), `KEY_VERSION`, `PREVIOUS_ENC_KEY`,
-`REGISTRY_OPERATION` (`verify` or `apply`, or `export-verify`/`export-apply` for
-D1→KV rollback sync), and `FLEET_ENC_KEY` (base64 32 bytes). D1 binding `DB` must
+`REGISTRY_OPERATION` (`verify`/`apply`, or `export-verify`/`export-apply` for
+D1→KV rollback sync; under `rotate` only `verify`/`apply` are valid),
+`REGISTRY_OPERATION_ID` (required for `apply` and `export-apply`; one run per ID
+is recorded in KV, repeat cron ticks are skipped), and `FLEET_ENC_KEY` (base64
+32 bytes). Unknown operation values fail closed and log an error. D1 binding `DB` must
 exist before selecting `d1`; missing binding/key fails closed rather than showing
 an empty server list.
 
@@ -181,6 +191,7 @@ covers selective credential copies; see `docs/SHARED_SETTINGS.md`.
 | `oc-releases/current`, `oc-releases/previous`, `oc-releases/<job>`, `oc-releases/snapshot-<job>` | verified staged/active/previous OpenCode pairs and quiescent data snapshots |
 | `opencode-job.json` | durable OpenCode prepare/apply/verify/rollback journal |
 | `update-job.json`, `update.log`, `update.lock`, `rollout.flock` | panel rollout state and log |
+| `update-runtime-token` | one-shot 0600 token for the isolated updater's local process verification; removed on exit |
 | `opencode-install.log`, `opencode-install.lock` | async installer |
 | `bin/caddy`, `caddy/` | bundled Caddy binary + data |
 | `proxy-pool-status.json`, `xray-status.json` | proxy status caches |

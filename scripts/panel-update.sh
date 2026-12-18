@@ -40,10 +40,14 @@ if data['id']==job:
 PYJOB
 }
 OUTCOME=failed
-trap 'finish_job "$OUTCOME"; rm -f "$LOCK_FILE"' EXIT
+trap 'finish_job "$OUTCOME" || true; [[ -z "${AC_TARGET:-}" ]] || rm -f "${STATE_DIR}/update-runtime-token"; rm -f "$LOCK_FILE"' EXIT
 finish_job running
-
 log() { echo "$*" | tee -a "${LOG_FILE}"; }
+if [[ -n "${AC_TARGET:-}" ]]; then
+  [[ -n "${AC_JOB_ID:-}" ]] || { log "missing update job ID"; exit 1; }
+  [[ -r "${STATE_DIR}/update-runtime-token" ]] || { log "missing updater credential"; exit 1; }
+fi
+
 
 GIT_FETCH_TIMEOUT="${GIT_FETCH_TIMEOUT:-180}"
 
@@ -85,12 +89,30 @@ sync_main_branch() {
   log "previous commit: ${PREV_SHA:-unknown}"
   sync_main_branch
   install -m 0644 agentcontrol-opencode.service agentcontrol-worker@.service agentcontrol-oc-update.service /etc/systemd/system/
+  for unit in agentcontrol-backup.service agentcontrol-backup.timer \
+              agentcontrol-backup-maintain.service agentcontrol-backup-maintain.timer \
+              agentcontrol-backup-verify.service agentcontrol-backup-verify.timer; do
+    if [[ -f "${unit}" ]]; then
+      sed -e "s|@INSTALL_DIR@|${INSTALL_DIR}|g" -e "s|@STATE_DIR@|${STATE_DIR}|g" "${unit}" > "/etc/systemd/system/${unit}"
+      chmod 0644 "/etc/systemd/system/${unit}"
+    fi
+  done
   systemctl daemon-reload
   systemctl enable agentcontrol-oc-update.service
   chmod +x bootstrap.sh install.sh install-wizard.sh scripts/*.sh scripts/*.py 2>/dev/null || true
 
   if [[ -d "${INSTALL_DIR}/venv" ]]; then
     "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt" -q
+  fi
+  if systemctl is-enabled agentcontrol-backup.timer &>/dev/null; then
+    systemctl enable --now agentcontrol-backup-verify.timer >/dev/null 2>&1 || true
+  fi
+  if [[ -f "${INSTALL_DIR}/scripts/backup.py" ]]; then
+    backup_py="${INSTALL_DIR}/venv/bin/python"
+    [[ -x "${backup_py}" ]] || backup_py="$(command -v python3)"
+    CONFIG_FILE="${CONFIG_DIR:-/etc/agentcontrol}/config.yaml" STATE_DIR="${STATE_DIR}" \
+      "${backup_py}" "${INSTALL_DIR}/scripts/backup.py" apply-schedule >> "${LOG_FILE}" 2>&1 \
+      || log "Backup schedule refresh failed"
   fi
 
   if [[ -x "${INSTALL_DIR}/scripts/enable-caddy.sh" ]]; then
@@ -109,17 +131,8 @@ sync_main_branch() {
     curl -fsS --max-time 2 "http://127.0.0.1:${INTERNAL_PORT}/health" >/dev/null 2>&1
   }
   release_verified() {
-    python3 - "$INTERNAL_PORT" "$AC_TARGET" "$AC_JOB_ID" <<'PYCHECK'
-import json,sys,urllib.request
-port,target,job=sys.argv[1:]
-try:
-    with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/update/status?runtime=1',timeout=2) as response:
-        data=json.load(response)
-    ok=data.get('isolated') is True and data.get('runtime_sha')==target and not data.get('in_progress')
-    ok=ok and data.get('job',{}).get('id')==job and data.get('job',{}).get('target')==target
-    if not ok:raise SystemExit(1)
-except Exception:raise SystemExit(1)
-PYCHECK
+    python3 "${INSTALL_DIR}/scripts/verify_panel_update.py" \
+      "$INTERNAL_PORT" "$AC_TARGET" "$AC_JOB_ID" "$$" "${STATE_DIR}/update-runtime-token"
   }
 
   finish_job verifying

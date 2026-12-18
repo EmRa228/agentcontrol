@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ DEFAULT_BACKUP: dict[str, Any] = {
     "enabled": True,
     "schedule": "*-*-* 02:15:00",
     "maintain_schedule": "Sun *-*-* 04:30:00",
+    "verify_schedule": "Sun *-*-* 05:00:00",
     "timezone": "",  # systemd timer timezone, e.g. Asia/Tehran (empty = server TZ)
     "dump_dir": "/var/backups/agentcontrol",
     "keep_dumps_days": 7,
@@ -93,7 +95,7 @@ def backup_public_view(backup_cfg: dict[str, Any]) -> dict[str, Any]:
 
 def validate_backup(backup_cfg: dict[str, Any]) -> list[str]:
     problems: list[str] = []
-    for name in ("schedule", "maintain_schedule"):
+    for name in ("schedule", "maintain_schedule", "verify_schedule"):
         value = str(backup_cfg.get(name) or "")
         if value and not _CALENDAR_RE.match(value):
             problems.append(f"backup.{name}: invalid systemd calendar spec")
@@ -144,32 +146,61 @@ def load_backup_status(state_dir: str | Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def backup_running(state_dir: str | Path) -> bool:
+    """Check the cross-process backup flock without altering the running job."""
+    import fcntl
+    path = Path(state_dir) / "backup.lock.flock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    return False
+
+
 def backup_check(status: dict[str, Any], *, enabled: bool, now: float | None = None) -> dict[str, Any]:
-    """Turn the status file into a health check dict (key=backup)."""
+    """Health decision table for daily backup, independent of verify/maintain."""
     now = time_now(now)
     if not enabled:
         return {"key": "backup", "status": "info", "message": "backup disabled", "value": None}
     if not status:
         return {"key": "backup", "status": "warning", "message": "no backup has run yet", "value": None}
-    running=status.get('running') or {}
-    if running and now-running.get('last_run_ts',0)>10800:
-        return dict(key='backup',status='critical',message='Backup job stalled',value=None)
-    if status.get('kind') in {'verify','maintain'} or status.get('status')=='unknown':
-        return dict(key='backup',status='warning',message='No confirmed daily backup',value=None)
-    if status.get('status') in {'partial','ok_with_errors'}:
-        return dict(key='backup',status='warning',message='Incomplete daily backup',value=None)
-    last_ts = (status.get('daily') or {}).get('last_success') or status.get('last_run_ts') or 0
-    last_status = str(status.get("status") or "unknown")
-    age = now - float(last_ts or 0)
-    if last_status in {"running"}:
+    running = status.get("running") if isinstance(status.get("running"), dict) else None
+    if running and now - float(running.get("last_run_ts") or 0) > 10800:
+        return {"key": "backup", "status": "critical", "message": "Backup job stalled", "value": None}
+    if "daily" in status:
+        daily = status.get("daily") if isinstance(status.get("daily"), dict) else {}
+        result = daily.get("last_result") if isinstance(daily.get("last_result"), dict) else None
+        last_success = daily.get("last_success")
+        if not last_success and result and result.get("status") == "ok":
+            last_success = result.get("last_run_ts")
+    else:
+        daily = {}
+        result = status if status.get("kind", "daily") == "daily" else None
+        last_success = status.get("last_run_ts") if result and result.get("status") == "ok" else None
+    if running and running.get("kind", "daily") == "daily":
         return {"key": "backup", "status": "info", "message": "backup running", "value": None}
-    if last_status not in {"ok", "ok_with_errors"}:
-        detail = str(status.get("message") or "last backup failed")
+    if result is None:
+        return {"key": "backup", "status": "warning", "message": "No confirmed daily backup", "value": None}
+    result_status = str(result.get("status") or "unknown")
+    if result_status in {"partial", "ok_with_errors"}:
+        return {"key": "backup", "status": "warning", "message": "Incomplete daily backup", "value": None}
+    if result_status == "running":
+        return {"key": "backup", "status": "info", "message": "backup running", "value": None}
+    if result_status == "failed":
+        detail = str(result.get("message") or "last backup failed")
         return {"key": "backup", "status": "critical", "message": f"last backup failed: {detail}", "value": None}
+    if result_status != "ok":
+        return {"key": "backup", "status": "warning", "message": "No confirmed daily backup", "value": None}
+    if not last_success:
+        return {"key": "backup", "status": "warning", "message": "No confirmed daily backup", "value": None}
+    age = now - float(last_success)
     if age > STATUS_MAX_AGE:
         days = round(age / 86400, 1)
         return {"key": "backup", "status": "warning", "message": f"last backup was {days} days ago", "value": days}
-    dbs = len(status.get("containers") or [])
+    dbs = len(result.get("containers") or status.get("containers") or [])
     return {"key": "backup", "status": "ok", "message": f"last backup OK ({dbs} containers)", "value": None}
 
 
@@ -181,7 +212,33 @@ def time_now(now: float | None = None) -> float:
 
 # -- systemd timer wiring -------------------------------------------------------
 
-SYSTEMD_DIR = Path(os.environ.get("AGENTCONTROL_TIMER_DIR") or "/etc/systemd/system/agentcontrol-backup.timer.d")
+SYSTEMD_DIR = Path(os.environ.get("AGENTCONTROL_TIMER_DIR") or "/etc/systemd/system")
+
+
+def _write_timer_dropin(directory: Path, calendar: str, timezone: str) -> str:
+    directory.mkdir(parents=True, exist_ok=True, mode=0o755)
+    content = (
+        "# Written by agentcontrol — do not edit (panel Settings → Backup)\n"
+        "[Timer]\n"
+        "OnCalendar=\n"
+        f"OnCalendar={calendar}{(' ' + timezone) if timezone else ''}\n"
+        "Persistent=true\n"
+    )
+    with tempfile.NamedTemporaryFile('w', dir=directory, prefix='.schedule-', delete=False, encoding='utf-8') as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+            os.chmod(temp, 0o644)
+        except Exception:
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temp, directory / "schedule.conf")
+    finally:
+        temp.unlink(missing_ok=True)
+    return content
 
 
 def apply_schedule(
@@ -189,37 +246,45 @@ def apply_schedule(
     maintain_schedule: str,
     timezone: str = "",
     *,
+    verify_schedule: str | None = None,
     systemd_dir: Path | None = None,
     daemon_reload: bool = True,
 ) -> dict[str, str]:
-    """Write timer drop-ins so the panel can change backup times at runtime."""
+    """Write per-timer drop-ins without Unit= (which systemd ignores)."""
     base = systemd_dir or SYSTEMD_DIR
     base.mkdir(parents=True, exist_ok=True)
     units = {
-        "schedule.conf": (schedule, "agentcontrol-backup.timer"),
-        "maintain.conf": (maintain_schedule, "agentcontrol-backup-maintain.timer"),
+        "agentcontrol-backup.timer": (schedule, "schedule.conf"),
+        "agentcontrol-backup-maintain.timer": (maintain_schedule, "schedule.conf"),
+        "agentcontrol-backup-verify.timer": (verify_schedule or DEFAULT_BACKUP["verify_schedule"], "schedule.conf"),
     }
-    tz = f" {timezone}" if timezone else ""
+    # Old releases wrote maintain.conf inside the daily timer directory, where
+    # systemd saw two Unit= targets and ignored the whole drop-in.
+    (base / "agentcontrol-backup.timer.d" / "maintain.conf").unlink(missing_ok=True)
     written: dict[str, str] = {}
-    for fname, (calendar, unit) in units.items():
-        content = (
-            "# Written by agentcontrol — do not edit (panel Settings → Backup)\n"
-            "[Timer]\n"
-            f"OnCalendar={calendar}{tz}\n"
-            "Persistent=true\n"
-            f"Unit={unit}\n"
-        )
-        (base / fname).write_text(content, encoding="utf-8")
-        written[fname] = content
-    if daemon_reload and shutil.which("systemctl"):
+    for unit, (calendar, filename) in units.items():
+        directory = base / f"{unit}.d"
+        content = _write_timer_dropin(directory, calendar, timezone)
+        written[f"{unit}.d/{filename}"] = content
+    if daemon_reload and os.environ.get("PANEL_DISABLE_BACKGROUND") != "1" and shutil.which("systemctl"):
         subprocess.run(["systemctl", "daemon-reload"], check=False, capture_output=True)
+        subprocess.run(
+            ["systemctl", "try-restart", *units.keys()],
+            check=False, capture_output=True,
+        )
     return written
 
 
 def remove_schedule_dropins(*, systemd_dir: Path | None = None) -> None:
     base = systemd_dir or SYSTEMD_DIR
-    if base.is_dir():
-        shutil.rmtree(base, ignore_errors=True)
+    for name in (
+        "agentcontrol-backup.timer.d",
+        "agentcontrol-backup-maintain.timer.d",
+        "agentcontrol-backup-verify.timer.d",
+    ):
+        target = base / name
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
 
 
 def set_timers_enabled(enabled: bool) -> None:
@@ -231,18 +296,23 @@ def set_timers_enabled(enabled: bool) -> None:
         return
     action = ["enable", "--now"] if enabled else ["disable", "--now"]
     subprocess.run(
-        [systemctl, *action, "agentcontrol-backup.timer", "agentcontrol-backup-maintain.timer"],
+        [systemctl, *action, "agentcontrol-backup.timer", "agentcontrol-backup-maintain.timer",
+         "agentcontrol-backup-verify.timer"],
         check=False, capture_output=True,
     )
 
 
 def timer_state() -> dict[str, Any]:
     """Best-effort readout of the installed backup timers for the UI."""
-    state: dict[str, Any] = {"next_run": None, "next_maintain": None, "installed": False}
+    state: dict[str, Any] = {"next_run": None, "next_maintain": None, "next_verify": None, "installed": False}
     systemctl = shutil.which("systemctl")
     if not systemctl:
         return state
-    for name, key in (("agentcontrol-backup.timer", "next_run"), ("agentcontrol-backup-maintain.timer", "next_maintain")):
+    for name, key in (
+        ("agentcontrol-backup.timer", "next_run"),
+        ("agentcontrol-backup-maintain.timer", "next_maintain"),
+        ("agentcontrol-backup-verify.timer", "next_verify"),
+    ):
         result = subprocess.run(
             ["systemctl", "show", name, "--property=NextElapseUSecRealtime,LoadState", "--no-pager"],
             capture_output=True, text=True, timeout=5,

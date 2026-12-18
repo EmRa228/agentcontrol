@@ -2,7 +2,7 @@
 import copy
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from concurrent.futures import ThreadPoolExecutor, TimeoutError, wait
 
 
 class Samples:
@@ -41,6 +41,45 @@ class Samples:
             if timestamp:return copy.deepcopy(value)
         try:return copy.deepcopy(future.result(timeout))
         except Exception:return default
+
+    def get_many(self,specs,timeout=1.5,default=None):
+        now=time.time()
+        results={}
+        futures={}
+        with self.lock:
+            for key,(ttl,fn) in specs.items():
+                timestamp,value=self.cache.get(key,(0,default))
+                if now-max(timestamp,self.failed.get(key,0))<ttl:
+                    results[key]=copy.deepcopy(value)
+                    continue
+                future=self.pending.get(key)
+                if future is None:
+                    future=self.pool.submit(fn)
+                    self.pending[key]=future
+                    future.add_done_callback(lambda f,k=key:self._finish(k,f))
+                futures[key]=future
+                if timestamp:
+                    results[key]=copy.deepcopy(value)
+        if futures:
+            wait(set(futures.values()),timeout=timeout)
+            with self.lock:
+                for key,future in futures.items():
+                    if key in results:
+                        continue
+                    if not future.done():
+                        results[key]=copy.deepcopy(default)
+                        continue
+                    try:
+                        results[key]=copy.deepcopy(future.result())
+                    except Exception:
+                        results[key]=copy.deepcopy(default)
+        return results
+
+    def invalidate_prefix(self,prefix):
+        with self.lock:
+            for mapping in (self.cache,self.pending,self.failed):
+                for key in [k for k in mapping if k.startswith(prefix)]:
+                    mapping.pop(key,None)
 
     def metadata(self):
         with self.lock:

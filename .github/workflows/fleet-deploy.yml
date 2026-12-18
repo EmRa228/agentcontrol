@@ -133,25 +133,97 @@ jobs:
     # hits the old Worker; panel-only changes skip the fleet job.
     if: needs.changes.outputs.panel == 'true' && (needs.fleet.result == 'success' || needs.fleet.result == 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Update all AgentControl panels via Fleet
         env:
           FLEET_PASSWORD: ${{ secrets.FLEET_PASSWORD }}
           FLEET_URL: ${{ vars.FLEET_URL }}
         run: |
+          set -euo pipefail
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
           if [ -z "${FLEET_URL:-}" ]; then
-            echo "FLEET_URL repository variable not set — skipping panel rollout."
-            echo "Set Settings → Variables → Actions → FLEET_URL to enable automatic panel updates."
+            echo "::warning title=Panel rollout skipped::FLEET_URL repository variable not set"
+            printf '### Panel rollout\n- Status: **skipped** — `FLEET_URL` is not configured\n' >> "$summary"
             exit 0
           fi
           if [ -z "${FLEET_PASSWORD:-}" ]; then
-            echo "FLEET_PASSWORD secret not set — skipping panel rollout."
-            echo "Set the same password you chose in Fleet setup as a GitHub secret."
+            echo "::warning title=Panel rollout skipped::FLEET_PASSWORD secret not set"
+            printf '### Panel rollout\n- Status: **skipped** — `FLEET_PASSWORD` is not configured\n' >> "$summary"
             exit 0
           fi
+          response="$(mktemp)"
+          trap 'rm -f "$response"' EXIT
           body="$(jq -nc --arg target "${GITHUB_SHA}" --arg request_id "$(openssl rand -hex 16)" '{target:$target,request_id:$request_id}')"
-          curl -sfS -X POST "${FLEET_URL%/}/api/fleet/update-all" \
-            -H "X-Fleet-Password: ${FLEET_PASSWORD}" \
-            -H "Content-Type: application/json" --data "${body}"
-          echo "Panel update triggered on all Fleet servers."
+          status="$(curl -sS -o "$response" -w '%{http_code}' -X POST "${FLEET_URL%/}/api/fleet/update-all" \
+            -H "X-Fleet-Password: ${FLEET_PASSWORD}" -H "Content-Type: application/json" --data "${body}")"
+          if [ "$status" != "202" ]; then
+            detail="$(head -c 400 "$response" | tr '\n' ' ')"
+            echo "::error title=Panel rollout rejected::Fleet returned HTTP ${status}: ${detail}"
+            printf '### Panel rollout\n- Status: **failed** — Fleet returned HTTP %s\n' "$status" >> "$summary"
+            exit 1
+          fi
+          job_id="$(jq -r '.id // empty' "$response")"
+          if ! [[ "$job_id" =~ ^[a-f0-9]{32}$ ]]; then
+            echo "::error title=Panel rollout rejected::Fleet response did not include a valid job ID"
+            printf '### Panel rollout\n- Status: **failed** — invalid Fleet job response\n' >> "$summary"
+            exit 1
+          fi
+          echo "Panel rollout queued (job ${job_id}) for ${GITHUB_SHA}."
+          deadline=$((SECONDS + 1200))
+          last_stage=""
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            http="$(curl -sS -o "$response" -w '%{http_code}' "${FLEET_URL%/}/api/fleet/jobs/${job_id}" \
+              -H "X-Fleet-Password: ${FLEET_PASSWORD}")"
+            if [ "$http" = "401" ] || [ "$http" = "403" ]; then
+              echo "::error title=Panel rollout unauthorized::Cannot query Fleet job ${job_id} (HTTP ${http})"
+              printf '### Panel rollout\n- Status: **failed** — job lookup unauthorized (HTTP %s)\n' "$http" >> "$summary"
+              exit 1
+            fi
+            if [ "$http" != "200" ]; then
+              echo "Waiting for Fleet job ${job_id} (HTTP ${http})…"
+              sleep 5
+              continue
+            fi
+            stage="$(jq -r '.stage // empty' "$response")"
+            if [ "$stage" != "$last_stage" ]; then
+              echo "Fleet job ${job_id}: ${stage:-unknown}"
+              last_stage="$stage"
+            fi
+            case "$stage" in
+              succeeded)
+                total="$(jq -r '.results | length' "$response")"
+                bad="$(jq -r '[.results[] | select(.stage != "verified" and .stage != "already_current")] | length' "$response")"
+                verified="$(jq -r '[.results[] | select(.stage == "verified")] | length' "$response")"
+                current="$(jq -r '[.results[] | select(.stage == "already_current")] | length' "$response")"
+                skipped="$(jq -r '[.results[] | select(.stage == "skipped")] | length' "$response")"
+                if [ "$total" = "0" ] || [ "$bad" != "0" ]; then
+                  echo "::error title=Panel rollout not verified::Job ${job_id} succeeded but some targets were not verified"
+                  printf '### Panel rollout\n- Status: **failed** — job `%s` had %s unverified target(s)\n' "$job_id" "$bad" >> "$summary"
+                  jq -r '.results[] | "- `\(.server_id)`: \(.stage)"' "$response" >> "$summary"
+                  exit 1
+                fi
+                if [ "$verified" -gt 0 ]; then
+                  label="verified"
+                else
+                  label="already current (no new server verified)"
+                fi
+                printf '### Panel rollout\n- Status: **%s** (job `%s`)\n- Verified: %s · already current: %s · skipped: %s\n' "$label" "$job_id" "$verified" "$current" "$skipped" >> "$summary"
+                jq -r '.results[] | "- `\(.server_id)`: \(.stage)"' "$response" >> "$summary"
+                echo "Panel rollout verified: ${verified} verified, ${current} already current, ${skipped} skipped."
+                exit 0
+                ;;
+              failed|unknown|partial|cancelled|review_required)
+                echo "::error title=Panel rollout failed::Fleet job ${job_id} ended in stage ${stage}"
+                printf '### Panel rollout\n- Status: **%s** (job `%s`)\n' "$stage" "$job_id" >> "$summary"
+                jq -r '.results[] | "- `\(.server_id)`: \(.stage)"' "$response" >> "$summary"
+                exit 1
+                ;;
+              *)
+                sleep 5
+                ;;
+            esac
+          done
+          echo "::error title=Panel rollout timed out::Fleet job ${job_id} did not reach a verified terminal state"
+          printf '### Panel rollout\n- Status: **queued/timeout — not verified** (job `%s`)\n' "$job_id" >> "$summary"
+          exit 1

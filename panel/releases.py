@@ -15,6 +15,10 @@ def number(v):
     return tuple(map(int,v.split('.'))) if isinstance(v,str) and re.fullmatch(r'\d+\.\d+\.\d+',v) else ()
 
 
+def integration_enabled(cfg):
+    return str(cfg.get('opencode_enabled', True)).lower() not in ('false','0','off','no')
+
+
 def candidate(installed):
     if not number(installed): return None
     try:
@@ -63,9 +67,13 @@ def runtime(cfg,password):
     except (ValueError,AttributeError,OSError):return None
 
 
+def empty_collection(value):
+    return isinstance(value,(list,dict)) and len(value)==0
+
+
 def idle(cfg,password):
-    try:return api(cfg,password,'session/active')==[] and api(cfg,password,'pty')==[]
-    except (ValueError,OSError):return False
+    try:return empty_collection(api(cfg,password,'session/active')) and empty_collection(api(cfg,password,'pty'))
+    except (ValueError,OSError,TypeError,AttributeError):return False
 
 
 def web_hash(web):
@@ -76,11 +84,27 @@ def web_hash(web):
     return digest.hexdigest()
 
 
+def verify_web_files(web,version):
+    asset_dirs=[web/'assets',web/'_assets']
+    if (not (web/'index.html').is_file() or not (web/'index.html').stat().st_size
+        or not any(d.is_dir() and any(d.iterdir()) for d in asset_dirs)
+        or not (web/'OPENCODE_VERSION').is_file()
+        or (web/'OPENCODE_VERSION').read_text().strip()!=version):
+        raise ValueError('invalid_web_artifact')
+    index=(web/'index.html').read_text(encoding='utf-8',errors='ignore')
+    referenced=re.findall(r'/oc/(?:_assets|assets)/([^"\'?#\s]+)',index)
+    if not referenced:raise ValueError('missing_referenced_asset')
+    for name in referenced:
+        if not any((directory/name).is_file() for directory in asset_dirs):
+            raise ValueError('missing_referenced_asset')
+
+
 def validate(path,meta):
     web=path/'web'
-    if (checksum(path/'opencode')!=meta['binary'] or web_hash(web)!=meta['web'] or
-        (web/'OPENCODE_VERSION').read_text().strip()!=meta['version'] or not (web/'index.html').stat().st_size or
-        not any((web/'assets').iterdir())): raise ValueError('invalid_artifact')
+    if (checksum(path/'opencode')!=meta['binary'] or web_hash(web)!=meta['web']
+        or (web/'OPENCODE_VERSION').read_text().strip()!=meta['version']):
+        raise ValueError('invalid_artifact')
+    verify_web_files(web,meta['version'])
 
 
 def schema(db):
@@ -96,6 +120,7 @@ def data_root():
 
 
 def smoke(path,version,source=None):
+    verify_web_files(path/'web',version)
     with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
         sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
         db=Path(home)/'data/opencode/opencode.db'
@@ -113,7 +138,10 @@ def smoke(path,version,source=None):
                     cfg={'opencode_port':port}
                     if runtime(cfg,password)==version:
                         if runtime(cfg,'invalid') is not None:raise ValueError('auth_required')
+                        if not empty_collection(api(cfg,password,'session/active')) or not empty_collection(api(cfg,password,'pty')):
+                            raise ValueError('isolation_check_failed')
                         if source and schema(db)!=before:raise ValueError('migration_not_reversible')
+                        check_sse(cfg,password)
                         return
                     time.sleep(.5)
                 raise ValueError('smoke_failed')
@@ -122,6 +150,20 @@ def smoke(path,version,source=None):
                 try:proc.wait(5)
                 except subprocess.TimeoutExpired:proc.kill()
 
+
+def check_sse(cfg,password):
+    import opencode_panel as oc
+    from urllib.error import HTTPError,URLError
+    for path in ('/api/event','/global/event'):
+        url=oc.serve_base_url(cfg)+path
+        req=Request(url,headers={'Authorization':oc._basic_auth_header(password),'Accept':'text/event-stream'})
+        try:
+            with urlopen(req,timeout=5) as response:
+                if response.status==200 and 'text/event-stream' in (response.headers.get('Content-Type') or '').lower():
+                    return
+        except (HTTPError,URLError,OSError):
+            continue
+    raise ValueError('sse_check_failed')
 
 def point(root,path,name="current"):
     temp=root/f'.link-{uuid.uuid4().hex}'
@@ -160,7 +202,7 @@ def execute(cfg,root,password,job):
             return
         try:
             old=job['from_version'];version=job['version'];meta=candidate(old)
-            if not workers.enabled() or not meta or meta['version']!=version or runtime(cfg,password)!=old or oc.web_build_version()!=old:raise ValueError('preflight')
+            if not workers.enabled() or not integration_enabled(cfg) or not meta or meta['version']!=version or runtime(cfg,password)!=old or oc.web_build_version()!=old:raise ValueError('preflight')
             releases=root/'oc-releases';releases.mkdir(mode=0o700,exist_ok=True)
             dst=releases/job['id']
             if job['stage']=='queued':
@@ -170,6 +212,7 @@ def execute(cfg,root,password,job):
                 subprocess.run(['bash',str(ROOT/'scripts/update-opencode.sh'),'--version',version,'--stage',str(dst)],check=True,timeout=1800,env={**os.environ,'STATE_DIR':str(root),'AC_REVISION':meta['revision'],'AC_BINARY_HASH':meta['binary']})
                 validate(dst,meta);smoke(dst,version);save(root,job,'prepared');return
             validate(dst,meta)
+            if not integration_enabled(cfg):raise ValueError('integration_disabled')
             if not idle(cfg,password):save(root,job,'waiting_for_idle');return
             current=releases/'current'
             if not current.exists():

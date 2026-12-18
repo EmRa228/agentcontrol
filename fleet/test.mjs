@@ -32,15 +32,42 @@ test('health and channel delivery',async()=>{
  for(const [code,state] of [[401,'auth_required'],[403,'permission_denied'],[429,'rate_limited'],[503,'offline'],[200,'unknown']])assert.equal(ac.classify(code,'html'),state);
  assert.equal(ac.classify(200,{checks:[],status:'critical'}),'degraded');
  const config=ac.defaultNotifyConfig();config.channels.webhook={enabled:true,url:'https://example.invalid'};config.channels.telegram={enabled:true,bot_token:'t',chat_id:'id'};
- let count=0;global.fetch=async url=>url===config.channels.webhook.url?new Response('',{status:++count===1?500:200}):Response.json({ok:false});
- const results=await ac.notifyFleet(config,'critical','title','body');assert(results.webhook.ok&&!results.telegram.ok);assert.equal(count,2);
- await ac.notifyFleet(config,'critical','title','body',results);assert.equal(count,2);
- const kv=fixture().KV;for(const state of ['healthy','offline','offline','offline'])await ac.transition(kv,'state','history',config,'test',state,{});
- assert.equal(count,3);assert.equal(JSON.parse(kv.get('state')).status,'offline');
- const recoverCalls=[];global.fetch=async url=>{recoverCalls.push(String(url));return url.includes('webhook')?Response.json({}, {status:500}):Response.json({ok:true});};
- const saved=ac.defaultNotifyConfig();saved.channels.webhook={enabled:true,url:config.channels.webhook.url};saved.channels.telegram={enabled:true,bot_token:'t',chat_id:'id'};
- await ac.transition(kv,'state','history',saved,'test','offline',{});
- assert.equal(recoverCalls.length,1);assert(recoverCalls[0].includes('telegram'));assert.equal(JSON.parse(kv.get('state')).event,undefined);
+ let webhookCalls=0,telegramCalls=0;
+ global.fetch=async url=>{if(String(url)===config.channels.webhook.url){webhookCalls++;return new Response('',{status:webhookCalls===1?500:200});}telegramCalls++;return Response.json({ok:false});};
+ const results=await ac.notifyFleet(config,'critical','title','body');assert(results.webhook.ok&&!results.telegram.ok);assert.equal(webhookCalls,2);assert.equal(telegramCalls,1);assert.equal(results.telegram.retryable,false);
+ await ac.notifyFleet(config,'critical','title','body',results);assert.equal(webhookCalls,2);assert.equal(telegramCalls,1);
+ const realNow=Date.now;let now=1_000_000_000;Date.now=()=>now;
+ try{
+   const calls=[];global.fetch=async url=>{const channel=String(url).includes('telegram')?'telegram':'webhook';calls.push(channel);return channel==='webhook'?Response.json({}, {status:400}):Response.json({ok:true});};
+   const cfg=ac.defaultNotifyConfig();cfg.min_severity='info';cfg.fail_threshold=1;cfg.channels.webhook={enabled:true,url:config.channels.webhook.url};cfg.channels.telegram={enabled:true,bot_token:'t',chat_id:'id'};
+   const kv=fixture().KV;
+   await ac.transition(kv,'state','history',cfg,'x','healthy',{});
+   await ac.transition(kv,'state','history',cfg,'x','offline',{});
+   assert.deepEqual(calls,['webhook','telegram']);
+   let state=JSON.parse(kv.get('state'));assert.equal(state.status,'offline');assert.equal(state.notified,true);assert.equal(state.event,undefined);assert.equal(state.lastDelivery.webhook.retryable,false);
+   await ac.transition(kv,'state','history',cfg,'x','offline',{});now+=600000;await ac.transition(kv,'state','history',cfg,'x','offline',{});
+   assert.deepEqual(calls,['webhook','telegram']);
+   await ac.transition(kv,'state','history',cfg,'x','healthy',{});
+   assert.deepEqual(calls,['webhook','telegram','telegram']);
+   state=JSON.parse(kv.get('state'));assert.equal(state.notified,false);assert.equal(state.event,undefined);
+
+   const retryCalls=[];let attempts=0;global.fetch=async url=>{const channel=String(url).includes('telegram')?'telegram':'webhook';retryCalls.push(channel);if(channel==='telegram')return Response.json({ok:true});attempts++;return attempts===1?new Response('',{status:429,headers:{'Retry-After':'120'}}):new Response('',{status:200});};
+   const retry=ac.defaultNotifyConfig();retry.min_severity='info';retry.fail_threshold=1;retry.channels.webhook={enabled:true,url:'https://example.invalid/hook'};retry.channels.telegram={enabled:true,bot_token:'t',chat_id:'id'};
+   const kvRetry=fixture().KV;now=2_000_000_000;
+   await ac.transition(kvRetry,'state','history',retry,'y','offline',{});
+   assert.deepEqual(retryCalls,['webhook','telegram']);
+   let retryState=JSON.parse(kvRetry.get('state'));assert.equal(retryState.lastDelivery.webhook.retryable,true);assert(retryState.lastDelivery.webhook.nextAttemptAt>=now+120000);
+   now+=30000;await ac.transition(kvRetry,'state','history',retry,'y','offline',{});
+   assert.deepEqual(retryCalls,['webhook','telegram']);
+   now+=200000;await ac.transition(kvRetry,'state','history',retry,'y','offline',{});
+   assert.deepEqual(retryCalls,['webhook','telegram','webhook']);
+   retryState=JSON.parse(kvRetry.get('state'));assert.equal(retryState.lastDelivery.webhook.ok,true);assert.equal(retryState.event,undefined);assert.equal(retryState.notified,true);
+
+   const legacyKv=fixture().KV;legacyKv.set('state',JSON.stringify({status:'offline',observed:'offline',count:1,notified:true,delivery:{webhook:{ok:true,at:1,reason:'delivered'}},event:{severity:'critical',title:'legacy',message:'legacy',pending:{webhook:{ok:false,at:1,reason:'HTTP 503'}}}}));
+   global.fetch=async()=>new Response('',{status:200});
+   await ac.transition(legacyKv,'state','history',cfg,'legacy','offline',{});
+   const legacyState=JSON.parse(legacyKv.get('state'));assert.equal(legacyState.event,undefined);assert.equal(legacyState.lastDelivery.webhook.ok,true);
+ }finally{Date.now=realNow;}
  const off=ac.defaultNotifyConfig();off.channels.webhook.enabled=false;off.channels.telegram.enabled=false;
  global.fetch=async()=>{throw Error('disabled channel called');};
  const kv2=fixture().KV;for(const state of ['healthy','offline','offline']){await ac.transition(kv2,'state','history',off,'x',state,{});}
@@ -83,6 +110,47 @@ test('rotation preserves readable data; bad key cannot erase registry',async()=>
  await ac.exportRegistryToKv(env,false);env.REGISTRY='kv';
  const [back]=await ac.readServers(env.KV,env);assert.equal((await ac.unlock(back,env)).credential,'private-test');
 });
+test('explicit registry operation mapping and per-ID rollback export',async()=>{
+ const env=fixture();env.KV.set('servers',JSON.stringify({servers:[server('a')]}));
+ const runCron=async()=>{let pending;ac.worker.scheduled({cron:'* * * * *'},env,{waitUntil(promise){pending=promise;}});if(pending)await pending;};
+ await assert.rejects(ac.executeRegistryOperation({...env,REGISTRY_OPERATION:'export-apply',REGISTRY_OPERATION_ID:undefined}),/operation_id_required/);
+ await assert.rejects(ac.executeRegistryOperation({...env,REGISTRY_OPERATION:'bogus',REGISTRY_OPERATION_ID:'x'}),/invalid_operation/);
+ env.REGISTRY='freeze';env.REGISTRY_OPERATION='apply';env.REGISTRY_OPERATION_ID='migration-1';
+ await runCron();env.REGISTRY='d1';
+ const rows=await ac.readServers(env.KV,env);assert.equal(rows.length,1);
+ const next=[...rows,server('b')];await ac.saveServer(env,next,'b','create');
+ let changed=await ac.readServers(env.KV,env);changed.find(s=>s.id==='b').paused=true;changed.find(s=>s.id==='b').credential='reauth-secret';await ac.saveServer(env,changed,'b','auth');
+ changed=await ac.readServers(env.KV,env);await ac.saveServer(env,changed,'a','delete');
+ env.REGISTRY='freeze';env.REGISTRY_OPERATION='export-verify';env.REGISTRY_OPERATION_ID='rollback-1';
+ await runCron();
+ const beforeExport=JSON.parse(env.KV.get('servers')).servers;assert.equal(beforeExport.length,1);assert.equal(beforeExport[0].id,'a');
+ env.REGISTRY_OPERATION='export-apply';await runCron();
+ const exported=JSON.parse(env.KV.get('servers')).servers;assert.equal(exported.length,1);assert.equal(exported[0].id,'b');assert.equal(exported[0].paused,true);
+ assert.equal((await ac.unlock(exported[0],env)).credential,'reauth-secret');
+ assert([...env.KV.keys()].some(key=>String(key).startsWith('registry_backup:')));
+ env.REGISTRY='d1';const updated=await ac.readServers(env.KV,env);updated[0].paused=false;await ac.saveServer(env,updated,'b','metadata');
+ env.REGISTRY='freeze';env.REGISTRY_OPERATION='export-apply';await runCron();
+ assert.equal(JSON.parse(env.KV.get('servers')).servers[0].paused,true);
+ assert.equal((await ac.executeRegistryOperation(env)).skipped,true);
+ env.REGISTRY='kv';const restored=(await ac.readServers(env.KV,env))[0];assert.equal((await ac.unlock(restored,env)).credential,'reauth-secret');
+});
+test('successful copy requires applied restart_serve and exposes partial results',async()=>{
+ const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
+ env.KV.set('servers',JSON.stringify({servers:[server('a'),server('b')]}));
+ const headers={'X-Fleet-Password':'fixture','Content-Type':'application/json'};
+ const posts=[];let destinationReply={status:207,body:{ok:false,applied:['opencode_json'],errors:['restart_serve: failed']}};
+ global.fetch=async(url,init)=>{
+   if(init.method==='GET')return Response.json({version:2,opencode_json:{fixture:true}});
+   posts.push(JSON.parse(init.body));return Response.json(destinationReply.body,{status:destinationReply.status});
+ };
+ const requestId='c'.repeat(32);
+ const send=restart=>ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/settings/transfer',{method:'POST',body:JSON.stringify({server:'a',servers:['b'],items:{components:['opencode_json']},restart_serve:restart,request_id:requestId}),headers}),env);
+ const first=await (await send(true)).json();assert.equal(first.ok,false);assert.equal(first.results[0].error,'Partially applied');assert.deepEqual(first.results[0].applied,['opencode_json']);assert.equal(posts[0].request_id,requestId);assert.equal(posts[0].restart_serve,true);
+ destinationReply={status:200,body:{ok:true,applied:['opencode_json']}};
+ const missingRestart=await (await send(true)).json();assert.equal(missingRestart.ok,false);assert.equal(missingRestart.results[0].ok,false);
+ destinationReply={status:200,body:{ok:true,applied:['opencode_json','restart_serve']}};
+ const retried=await (await send(true)).json();assert.equal(retried.ok,true);assert.equal(posts[2].request_id,requestId);assert.equal(posts[2].restart_serve,true);
+});
 test('Worker transfer enforces origin, exact selection, paused and invalid upstream replies',async()=>{
  const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
  env.KV.set('servers',JSON.stringify({servers:[server('a'),server('b'),{...server('c'),paused:true}]}));
@@ -97,5 +165,5 @@ test('Worker transfer enforces origin, exact selection, paused and invalid upstr
  assert.equal((await req(body,'https://foreign.invalid')).status,403);
  assert.equal((await req({...body,items:{}})).status,409);
  const res=await req(body);assert.equal(res.status,200);const result=await res.json();assert.equal(result.ok,false);assert.equal(result.results.length,2);
- assert.deepEqual(posts,[{version:2,model_store:{fixture:true},restart_serve:false}]);assert(!JSON.stringify(result).includes('never-send'));
+ assert.deepEqual(posts.map(p=>({...p,request_id:undefined})),[{version:2,model_store:{fixture:true},restart_serve:false,request_id:undefined}]);assert(/^[a-f0-9]{32}$/.test(posts[0].request_id));assert(!JSON.stringify(result).includes('never-send'));
 });

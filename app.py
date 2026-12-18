@@ -186,16 +186,41 @@ def fetch_github_json(relative_path: str) -> dict:
             return json.loads(resp.read().decode("utf-8"))
 
 
-def update_in_progress() -> bool:
+def update_lock_pid() -> int | None:
     if not UPDATE_LOCK.is_file():
-        return False
+        return None
     try:
         pid = int(UPDATE_LOCK.read_text(encoding="utf-8").strip())
         os.kill(pid, 0)
-        return True
+        return pid
     except (OSError, ValueError):
         UPDATE_LOCK.unlink(missing_ok=True)
+        return None
+
+
+def update_in_progress() -> bool:
+    return update_lock_pid() is not None
+
+
+def update_internal_status_allowed() -> bool:
+    if request.method != "GET" or request.endpoint != "system.api_update_status":
         return False
+    if request.args.get("runtime") != "1" or request.args.get("internal") != "1":
+        return False
+    if request.remote_addr not in {"127.0.0.1", "::1"}:
+        return False
+    if not updates.token_matches(STATE_DIR, request.headers.get("X-AgentControl-Update-Token", "")):
+        return False
+    job = updates.status(STATE_DIR).get("job") or {}
+    if not job or job.get("id") != request.args.get("job_id", ""):
+        return False
+    if job.get("stage") not in ("running", "verifying"):
+        return False
+    try:
+        updater_pid = int(request.args.get("updater_pid", ""))
+    except ValueError:
+        return False
+    return update_lock_pid() == updater_pid
 
 
 def read_update_log_tail(limit: int = 2000) -> str:
@@ -210,6 +235,8 @@ def read_update_log_tail(limit: int = 2000) -> str:
 def start_panel_update(target="", request_id="") -> tuple[dict, int]:
     if target and (running_inside_docker() or not shutil.which('systemd-run') or not processes.enabled()):
         return {'error':'Isolated systemd services required for rollout'},409
+    if target and (not isinstance(request_id, str) or not request_id):
+        return {'error':'request ID required'},400
     if releases.status(STATE_DIR).get('stage') in releases.SWITCHING|{'queued','running','applying'}:
         return {'error':'OpenCode operation in progress'},409
     if not processes.enabled() and (reconcile_state() or opencode_panel.load_serve_state(STATE_DIR).get('pid')):
@@ -222,6 +249,13 @@ def start_panel_update(target="", request_id="") -> tuple[dict, int]:
         return {"error": f"update script missing: {script_path}"}, 500
 
     ensure_state_dir()
+    runtime_token = ""
+    if target:
+        runtime_token = secrets.token_urlsafe(32)
+        try:
+            updates.write_runtime_token(STATE_DIR, runtime_token)
+        except OSError as exc:
+            return {"error": f"failed to prepare updater credentials: {exc}"}, 500
     env = {
         **os.environ,
         "INSTALL_DIR": str(INSTALL_DIR),
@@ -274,6 +308,8 @@ def start_panel_update(target="", request_id="") -> tuple[dict, int]:
             cwd=str(INSTALL_DIR),
         )
     except OSError as exc:
+        if runtime_token:
+            updates.clear_runtime_token(STATE_DIR, runtime_token)
         if not target and cmd and cmd[0] == "systemd-run":
             try:
                 subprocess.Popen(
@@ -285,6 +321,8 @@ def start_panel_update(target="", request_id="") -> tuple[dict, int]:
                     cwd=str(INSTALL_DIR),
                 )
             except OSError as fallback_exc:
+                if runtime_token:
+                    updates.clear_runtime_token(STATE_DIR, runtime_token)
                 return {"error": f"failed to start update: {fallback_exc}"}, 500
         else:
             return {"error": f"failed to start update: {exc}"}, 500
@@ -712,6 +750,12 @@ def require_panel_auth():
     endpoint = (request.endpoint or "").split(".")[-1]
     if endpoint in open_endpoints:
         return None
+    if update_internal_status_allowed():
+        g.actor_name = "panel-updater"
+        g.actor_role = "internal"
+        g.actor_source = "internal"
+        g.update_internal_authorized = True
+        return None
     if endpoint == "api_setup_api_key" and not api_key_configured():
         return None
     if not request.path.startswith("/api/"):
@@ -751,11 +795,20 @@ def require_panel_auth():
     features = integration_flags()
     if path.startswith(('/api/opencode/','/api/settings/sync','/api/settings/opencode')) and releases.status(STATE_DIR).get('stage') in releases.SWITCHING and path!='/api/opencode/versions':
         return jsonify(error='OpenCode maintenance',code='maintenance'),503
-    if request.method == 'POST' and (
-        (not features['cursor_enabled'] and path.startswith(('/api/start/', '/api/restart/', '/api/agent/update')))
-        or (not features['opencode_enabled'] and path.startswith(('/api/opencode/open/', '/api/opencode/ensure', '/api/opencode/install','/api/opencode/update')))
+    if request.method == 'POST' and not features['cursor_enabled'] and path.startswith(
+        ('/api/start/', '/api/restart/', '/api/agent/update')
     ):
         return jsonify(error='Integration disabled in Settings', code='integration_disabled'), 409
+    if request.method == 'POST' and not features['opencode_enabled']:
+        if path.startswith((
+            '/api/opencode/open/', '/api/opencode/ensure', '/api/opencode/install',
+            '/api/opencode/update', '/api/opencode/restart', '/api/settings/opencode/remote/refresh',
+        )):
+            return jsonify(error='Integration disabled in Settings', code='integration_disabled'), 409
+        if path in ('/api/settings/opencode', '/api/settings/sync', '/api/settings/opencode/network'):
+            body = request.get_json(silent=True) or {}
+            if isinstance(body, dict) and body.get('restart_serve'):
+                return jsonify(error='Integration disabled in Settings', code='integration_disabled'), 409
     return None
 
 
@@ -1638,6 +1691,9 @@ def list_folders() -> list[dict]:
     except OSError:
         return []
     oc_healthy = _opencode_healthy()
+    cursor_enabled = integration_flags()['cursor_enabled']
+    readiness_specs = {}
+    readiness_keys = {}
     for entry in entries:
         try:
             is_dir = entry.is_dir()
@@ -1652,7 +1708,11 @@ def list_folders() -> list[dict]:
         mtime = folder_mtime(entry)
         touched = touches.get(name) or mtime
         git_status = folder_git_status(entry)
-        ready=worker_ready(name) if running else False
+        ready = False
+        if running and cursor_enabled:
+            key = worker_ready_key(name, info)
+            readiness_keys[name] = key
+            readiness_specs[key] = (2, lambda n=name, i=info: _worker_ready(n, i))
         folders.append(
             {
                 "name": name,
@@ -1676,6 +1736,13 @@ def list_folders() -> list[dict]:
             }
         )
 
+    readiness = samples.get_many(readiness_specs, timeout=1.5, default=False) if readiness_specs else {}
+    for folder in folders:
+        key = readiness_keys.get(folder["name"])
+        if key:
+            folder["ready"] = bool(readiness.get(key, False))
+        if folder["running"]:
+            folder["worker_state"] = "running" if folder["ready"] else "starting"
     folders.sort(key=lambda item: item.get("touched_at") or item["mtime"], reverse=True)
     return folders
 
@@ -1754,18 +1821,39 @@ def probe_worker_readyz(port: int) -> dict | None:
         return None
 
 
-def worker_ready(name: str) -> bool:
+def worker_ready_key(name: str, info: dict) -> str:
+    generation = info.get('identity') or info.get('pid') or info.get('started_at') or ''
+    return f"ready:{name}:{info.get('worker_id', '')}:{generation}"
+
+
+def invalidate_worker_ready(name: str) -> None:
+    samples.invalidate("ready:" + name)
+    samples.invalidate_prefix("ready:" + name + ":")
+
+
+def worker_ready(name: str, info: dict | None = None) -> bool:
     if not integration_flags()['cursor_enabled']:return False
-    return samples.get('ready:'+name,2,lambda:_worker_ready(name),timeout=1,default=False)
-
-
-def _worker_ready(name: str) -> bool:
-    state = reconcile_state()
-    info = state.get(name)
+    if info is None:
+        info = reconcile_state().get(name)
     if not info:
         return False
     pid = info.get("pid")
     if not pid or not is_running(pid):
+        return False
+    key = worker_ready_key(name, info)
+    return samples.get(key,2,lambda:_worker_ready(name,info),timeout=1,default=False)
+
+
+def _worker_ready(name: str, info: dict | None = None) -> bool:
+    if info is None:
+        state = reconcile_state()
+        info = state.get(name)
+    if not info:
+        return False
+    pid = info.get("pid")
+    if not pid or not is_running(pid):
+        return False
+    if info.get('identity') and processes.identity(pid) != info['identity']:
         return False
 
     if processes.enabled():
@@ -1910,7 +1998,7 @@ def _start_worker(name: str) -> tuple[dict, int]:
                       started_at=datetime.now(timezone.utc).isoformat(),log_file=str(log_file),mgmt_port=port)
             if not info['identity']: return {'error':'Worker exited during startup'},503
             STORE.worker_put(name,info)
-            samples.invalidate("ready:"+name)
+            invalidate_worker_ready(name)
     except OSError as exc:
         return {'error':str(exc)},503
 
@@ -1975,7 +2063,7 @@ def _stop_worker(name: str) -> tuple[dict, int]:
     except OSError:
         return {'error':'Stop not confirmed'},503
     STORE.worker_delete(name,info)
-    samples.invalidate("ready:"+name)
+    invalidate_worker_ready(name)
     if MONITOR is not None:
         MONITOR.note_stopped(name)
     return {"status": "stopped", "name": name, "pid": pid}, 200
@@ -2323,7 +2411,8 @@ if __name__ == "__main__":
     # it back here (with the current network-mode env) instead of waiting for
     # the first /api/opencode/open call. Never block panel startup on it.
     try:
-        opencode_panel.ensure_serve(CFG, STATE_DIR, read_panel_password())
+        if integration_flags()['opencode_enabled']:
+            opencode_panel.ensure_serve(CFG, STATE_DIR, read_panel_password())
     except Exception as exc:
         print(f"startup ensure_serve failed: {exc}", flush=True)
     internal_port = int(CFG.get("internal_port") or 0)

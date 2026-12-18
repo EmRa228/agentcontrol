@@ -116,7 +116,7 @@ export async function enqueueCopy(env:Env,ids:string[],ref:CopyRef,requestId:unk
  await db.batch([db.prepare(`INSERT INTO jobs(id,kind,request_key,created_at,updated_at,stage,target,options) VALUES(?,'copy',?,?,?,'queued',?,?)`).bind(id,requestId,now,now,ref.server,JSON.stringify(ref)),...ids.map((s,i)=>db.prepare(`INSERT INTO job_targets VALUES(?,?,?,'queued','{}')`).bind(id,s,i))]);
  return json({id,stage:'queued'},202);
 }
-export type CopyRef={server:string;components:string[];credential_ids:string[];restart:boolean;fingerprint:string};
+export type CopyRef={server:string;components:string[];credential_ids:string[];restart:boolean;fingerprint:string;request_id?:string};
 type CopyTask=(ref:CopyRef)=>Promise<((id:string)=>Promise<string>)|null>;
 async function advanceCopy(db:D1Database,job:{id:string;options:string},copy:CopyTask){
  const q=(sql:string,...args:any[])=>db.prepare(sql).bind(...args);

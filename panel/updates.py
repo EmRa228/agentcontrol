@@ -1,5 +1,5 @@
 """Identity of the running process, never inferred from a changing checkout."""
-import json, re, subprocess, uuid,time
+import hmac,json, os, re, stat, subprocess, uuid,time
 from pathlib import Path
 from .backup_files import atomic_json
 from .workers import lock
@@ -11,6 +11,48 @@ try:
     SHA=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,timeout=3,text=True,stderr=subprocess.DEVNULL).strip()
 except (OSError,subprocess.SubprocessError):SHA=''
 
+
+
+def token_path(root):
+    return Path(root) / 'update-runtime-token'
+
+
+def write_runtime_token(root, token):
+    path = token_path(root)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        handle.write(token)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(path, 0o600)
+
+
+def read_runtime_token(root):
+    path = token_path(root)
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.geteuid():
+            return ''
+        return path.read_text(encoding='utf-8').strip()[:256]
+    except OSError:
+        return ''
+
+
+def clear_runtime_token(root, expected=None):
+    path = token_path(root)
+    try:
+        if expected is not None and read_runtime_token(root) != expected:
+            return
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def token_matches(root, supplied):
+    expected = read_runtime_token(root)
+    return bool(expected and supplied and hmac.compare_digest(expected, str(supplied)))
 
 def status(root):
     try:job=json.loads((root/'update-job.json').read_text())

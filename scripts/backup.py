@@ -263,7 +263,7 @@ def restic_backup(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool
     restic = shutil.which("restic") or "/usr/bin/restic"
     if not Path(restic).is_file():
         return False, "restic binary not found"
-    cmd = [restic, "backup", "--tag", f"host:{(os.uname().nodename or 'host')[:63]}", "--tag", "automated"]
+    cmd = [restic, "backup", "--tag", f"host:{(os.uname().nodename or 'host')[:63]}", "--tag", "automated", "--tag", "agentcontrol:backup"]
     excludes = str((backup_cfg.get("restic") or {}).get("excludes_file") or "")
     if excludes and Path(excludes).is_file():
         cmd += ["--exclude-file", excludes]
@@ -295,6 +295,8 @@ def restic_maintain(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bo
     restic_cfg = backup_cfg.get("restic") or {}
     cmd = [
         restic, "forget",
+        "--tag", "agentcontrol:backup",
+        "--group-by", "host,tags",
         "--keep-last", str(int(restic_cfg.get("keep_last") or 1)),
         "--keep-daily", str(int(restic_cfg.get("keep_daily") or 7)),
         "--keep-within-weekly", str(restic_cfg.get("keep_within_weekly") or "30d"),
@@ -315,6 +317,22 @@ def restic_maintain(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bo
     if code != 0:
         return False, "restic check failed"
     return True, "restic maintain OK"
+
+
+def verify_candidates(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    dumps = [f for f in files if f.get("path") not in {"manifest.json", "state.tar.gz"} and isinstance(f.get("sha256"), str)]
+    if dumps:
+        return dumps
+    state = next((f for f in files if f.get("path") == "state.tar.gz"), None)
+    return [state] if state else []
+
+
+def pick_verify_sample(files: list[dict[str, Any]], now: float | None = None) -> dict[str, Any] | None:
+    candidates = verify_candidates(files)
+    if not candidates:
+        return None
+    day = int((time.time() if now is None else now) // 86400)
+    return candidates[day % len(candidates)]
 
 
 def restic_verify(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool, str]:
@@ -338,7 +356,8 @@ def restic_verify(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool
         if meta.get('run')!=root.name or meta.get('format')!='agentcontrol-1':return False,'Invalid manifest'
         files=meta['files']
         if not files:return False,'Empty manifest'
-        sample=next((f for f in files if f['path']=='state.tar.gz'),files[0])
+        sample=pick_verify_sample(files)
+        if not sample or not sample.get('path'):return False,'No dump sample available'
         if checksum(restore(sample['path']))!=sample['sha256']:return False,'Restore checksum mismatch'
     if mode == "subset":
         code, out = run([restic, "check", f"--read-data-subset={restic_cfg.get('verify_subset') or '0.2%'}"],
@@ -366,19 +385,33 @@ def ping(url: str, kind: str) -> None:
 
 def save_status(state_dir: Path, status: dict[str, Any]) -> None:
     path = status_path(state_dir)
-    previous=load_backup_status(state_dir)
-    kind=status.get('kind','daily')
-    daily=previous.get('daily',{})
-    if not daily and previous.get('kind','daily')=='daily' and previous.get('status')=='ok':
-        daily={'last_success':previous.get('last_run_ts'),'last_result':previous}
-    summary={k:previous[k] for k in ('verify','maintain') if k in previous}
-    if status['status']=='running':
-        summary['running']=status
-    elif kind=='daily':
-        daily.update(last_result=status,last_attempt=status['last_run_ts'])
-        if status['status']=='ok':daily['last_success']=status['last_run_ts']
-    else:summary[kind]=status
-    atomic_json(path,{**daily.get('last_result',{'status':'unknown'}),**summary,'daily':daily})
+    previous = load_backup_status(state_dir)
+    kind = status.get('kind', 'daily')
+    daily = previous.get('daily') if isinstance(previous.get('daily'), dict) else {}
+    if not daily and 'daily' not in previous and previous.get('kind', 'daily') == 'daily':
+        old_status = previous.get('status')
+        if old_status in {'ok', 'partial', 'failed', 'running'}:
+            daily = {
+                'last_attempt': previous.get('last_run_ts'),
+                'last_result': {k: v for k, v in previous.items() if k not in {'daily', 'verify', 'maintain', 'running'}},
+            }
+            if old_status == 'ok':
+                daily['last_success'] = previous.get('last_run_ts')
+    summary = {k: previous[k] for k in ('verify', 'maintain') if isinstance(previous.get(k), dict)}
+    summary.pop('running', None)
+    if status.get('status') == 'running':
+        summary['running'] = status
+    elif kind == 'daily':
+        daily['last_result'] = status
+        daily['last_attempt'] = status.get('last_run_ts')
+        if status.get('status') == 'ok':
+            daily['last_success'] = status.get('last_run_ts')
+    else:
+        summary[kind] = status
+    top = dict(daily.get('last_result') or {'status': 'unknown'})
+    top.update(summary)
+    top['daily'] = daily
+    atomic_json(path, top)
 
 
 def json_dumps(data: dict[str, Any]) -> str:
@@ -387,9 +420,9 @@ def json_dumps(data: dict[str, Any]) -> str:
     return json.dumps(data, ensure_ascii=False, sort_keys=True)
 
 
-def record_run(store: Store, kind: str, ok: bool, duration: float, message: str, detail: dict[str, Any]) -> None:
+def record_run(store: Store, kind: str, status: str, duration: float, message: str, detail: dict[str, Any]) -> None:
     try:
-        store.backup_run_add(kind=kind, status="ok" if ok else "failed", duration_s=round(duration, 1),
+        store.backup_run_add(kind=kind, status=status, duration_s=round(duration, 1),
                              message=message[:500], detail=detail)
     except Exception as exc:  # noqa: BLE001
         log(f"run record failed: {exc}")
@@ -455,7 +488,8 @@ def import_legacy(env_path: Path, config_path: Path) -> int:
     raw["backup"] = backup_cfg
     config_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     os.chmod(config_path, 0o600)
-    apply_schedule(backup_cfg.get("schedule"), backup_cfg.get("maintain_schedule"), backup_cfg.get("timezone") or "")
+    apply_schedule(backup_cfg.get("schedule"), backup_cfg.get("maintain_schedule"), backup_cfg.get("timezone") or "",
+                   verify_schedule=backup_cfg.get("verify_schedule"))
     log(f"legacy backup config imported from {env_path} -> {config_path}")
     return 0
 
@@ -477,16 +511,27 @@ def main() -> int:
         state_dir = Path(os.environ.get("STATE_DIR", "/var/lib/agentcontrol"))
         print(json_dumps(load_backup_status(state_dir)))
         return 0
+    if args and args[0] == "apply-schedule":
+        cfg, _ = load_backup_cfg()
+        apply_schedule(cfg.get("schedule"), cfg.get("maintain_schedule"), cfg.get("timezone") or "",
+                       verify_schedule=cfg.get("verify_schedule"))
+        return 0
 
     os.umask(0o077)
     maintain = "--maintain" in args
     verify_only = "--verify-only" in args
     status_kind="maintain" if maintain else "verify" if verify_only else "daily"
+    state_dir = Path(os.environ.get("STATE_DIR", "/var/lib/agentcontrol"))
     if not take_lock():
         log("backup already running")
-        return 0
+        try:
+            store = Store(state_dir / "panel.db")
+            store.initialize()
+            record_run(store, status_kind, "busy", 0.0, "backup already running", {})
+        except Exception as exc:  # noqa: BLE001
+            log(f"busy run record failed: {exc}")
+        return 75
     started = time.time()
-    state_dir = Path(os.environ.get("STATE_DIR", "/var/lib/agentcontrol"))
     try:
         cfg, _ = load_backup_cfg()
         store = Store(state_dir / "panel.db")
@@ -521,8 +566,9 @@ def main() -> int:
         if not dumps_ok:
             message='Database dump failure; '+message
             ok=False
+        final_status = "partial" if partial else "ok" if ok else "failed"
         status = {
-            "status": ("partial" if partial else "ok" if ok else "failed"),
+            "status": final_status,
             "kind": status_kind,
             "last_run_ts": started,
             "duration_s": round(duration, 1),
@@ -531,7 +577,7 @@ def main() -> int:
             'snapshot':cfg.get('_snapshot'),'run_path':str(cfg.get('_run','')),
         }
         save_status(state_dir, status)
-        record_run(store, status_kind, ok, duration, message, {"containers": results})
+        record_run(store, status_kind, final_status, duration, message, {"containers": results})
         if cfg.get("alert_on_failure", True):
             if status_kind!='daily':
                 if ok:notifier.resolve('backup:'+status_kind,status_kind+' OK',message)
@@ -562,7 +608,7 @@ def main() -> int:
             pass
         try:
             reason=type(exc).__name__
-            record_run(store,status_kind,False,time.time()-started,reason,{})
+            record_run(store,status_kind,"failed",time.time()-started,reason,{})
             if cfg.get('alert_on_failure',True):
                 notifier.notify('backup','critical','Backup failed',reason,key='backup:'+status_kind)
         except Exception:

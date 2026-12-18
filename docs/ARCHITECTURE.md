@@ -231,7 +231,12 @@ failure reset to the previous commit → `install-caddy.sh` + logrotate/fail2ban
 Progress/lock in `update.log` / `update.lock`; durable job state in
 `update-job.json`. The UI polls `/api/update/status`; new protocol exposes
 startup process SHA/version/instance and requires an immutable target +
-request_id. The updater validates the running process SHA after restart and
-rolls back within the same target on failure. Fleet's “Update all panels” uses
-this protocol; a healthy old version or same process is never accepted as
+request_id. A targeted updater reads a one-shot 0600 `update-runtime-token` and
+queries the loopback status endpoint with matching job ID and updater lock PID;
+the new process checks that local credential, job and lock owner before the
+updater accepts it. Normal API auth remains required for every other request.
+The updater validates the running process SHA after restart and rolls back
+within the same target on failure. Fleet's “Update all panels” uses this
+protocol and only verifies after the updater exits, the lock is gone and three
+samples pass; a healthy old version or same process is never accepted as
 success. Rollback is only to a verified previous pair/schema.

@@ -82,7 +82,7 @@ def api_project_details(name: str):
             "name": name,
             "path": str(path),
             "running": running,
-            "ready": worker_ready(name) if running else False,
+            "ready": worker_ready(name, info) if running else False,
             "pid": info.get("pid") if running else None,
             "worker_id": worker_id_for(name),
             "agent_url": agent_url(name),

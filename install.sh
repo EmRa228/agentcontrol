@@ -229,7 +229,8 @@ install_backup() {
   [[ -x "${py}" ]] || py="$(command -v python3)"
 
   for unit in agentcontrol-backup.service agentcontrol-backup.timer \
-              agentcontrol-backup-maintain.service agentcontrol-backup-maintain.timer; do
+              agentcontrol-backup-maintain.service agentcontrol-backup-maintain.timer \
+              agentcontrol-backup-verify.service agentcontrol-backup-verify.timer; do
     sed -e "s|@INSTALL_DIR@|${INSTALL_DIR}|g" \
         -e "s|@STATE_DIR@|${STATE_DIR}|g" \
         "${INSTALL_DIR}/${unit}" > "/etc/systemd/system/${unit}"
@@ -245,14 +246,16 @@ install_backup() {
   fi
 
   systemctl daemon-reload
+  CONFIG_FILE="${cfg}" STATE_DIR="${STATE_DIR}" "${py}" "${INSTALL_DIR}/scripts/backup.py" apply-schedule >/dev/null 2>&1 || log "Backup schedule refresh failed"
 
   # Backup is enabled by default once a repository is configured.
   if grep -qE '^backup:' "${cfg}" && grep -A2 '^backup:' "${cfg}" | grep -q 'enabled: false'; then
     log "Backup disabled in config — timers not started"
-    systemctl disable --now agentcontrol-backup.timer agentcontrol-backup-maintain.timer 2>/dev/null || true
+    systemctl disable --now agentcontrol-backup.timer agentcontrol-backup-maintain.timer agentcontrol-backup-verify.timer 2>/dev/null || true
   else
     systemctl enable --now agentcontrol-backup.timer >/dev/null 2>&1 || log "Could not enable the backup timer"
     systemctl enable --now agentcontrol-backup-maintain.timer >/dev/null 2>&1 || true
+    systemctl enable --now agentcontrol-backup-verify.timer >/dev/null 2>&1 || true
   fi
 
   # Retire the legacy vps-backup timers once agentcontrol took over.
