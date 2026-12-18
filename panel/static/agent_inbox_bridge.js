@@ -39,14 +39,32 @@
   var lastSent = 0;
   var timer = null;
 
-  // Chrome Custom Tabs / mobile browsers can make 100dvh taller than the
-  // visible viewport while the top toolbar is shown, clipping OpenCode's
-  // bottom composer action row (+ / Send). Pin the shell to the small viewport.
+  // Chrome Custom Tabs / mobile browsers can make 100dvh/100svh taller than
+  // the visible viewport while the top toolbar or keyboard is shown, clipping
+  // the docked composer touch bar (+ / Send). Pin the shell to visualViewport.
+  function syncViewportHeight() {
+    var heights = [];
+    if (window.visualViewport && window.visualViewport.height) heights.push(window.visualViewport.height);
+    if (window.innerHeight) heights.push(window.innerHeight);
+    var height = heights.length ? Math.min.apply(null, heights) : 0;
+    if (height > 120) {
+      document.documentElement.style.setProperty('--ac-viewport-height', Math.round(height) + 'px');
+    }
+  }
   try {
     var viewportStyle = document.createElement('style');
-    viewportStyle.textContent = '.h-dvh{height:100svh!important;min-height:0!important;max-height:100svh!important;}';
+    viewportStyle.textContent =
+      '.h-dvh{height:var(--ac-viewport-height,100svh)!important;min-height:0!important;max-height:var(--ac-viewport-height,100svh)!important;}' +
+      '[data-slot="composer-touch-bar-mount"]{display:flex!important;visibility:visible!important;flex-shrink:0!important;}' +
+      '[data-slot="composer-touch-bar"]{position:relative;z-index:2;flex-shrink:0!important;}';
     (document.head || document.documentElement).appendChild(viewportStyle);
   } catch (_) {}
+  syncViewportHeight();
+  window.addEventListener('resize', syncViewportHeight, { passive: true });
+  window.addEventListener('orientationchange', function () { setTimeout(syncViewportHeight, 80); setTimeout(syncViewportHeight, 300); }, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncViewportHeight, { passive: true });
+  }
 
   function currentSession() {
     try {

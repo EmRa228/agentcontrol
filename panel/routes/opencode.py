@@ -176,6 +176,37 @@ def api_opencode_open(name: str):
     return jsonify(payload)
 
 
+# OpenCode's generated service worker precaches index.html and intercepts every
+# navigation in /oc/, serving a cached shell that bypasses the panel bridge.
+# Keep /oc/ network-first by replacing it with an inert worker that clears old
+# caches and reloads already-controlled clients once after an update.
+OPENCODE_SERVICE_WORKER = r"""/* AgentControl: network-first OpenCode shell; no precache. */
+const acHadActive = Boolean(self.registration && self.registration.active);
+self.addEventListener('install', () => { self.skipWaiting(); });
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((key) => caches.delete(key).catch(() => false)));
+    } catch (_) {}
+    try { await self.clients.claim(); } catch (_) {}
+    if (!acHadActive) return;
+    try {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of clients) {
+        try {
+          const url = new URL(client.url);
+          if (url.origin === self.location.origin && url.pathname.startsWith('/oc')) {
+            await client.navigate(client.url);
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  })());
+});
+"""
+
+
 @bp.get("/oc/__agentcontrol_bridge.js")
 def opencode_inbox_bridge_js():
     # Same-origin first-party bridge; /oc/ is intentionally outside panel CSP.
@@ -216,15 +247,21 @@ def opencode_proxy(subpath: str):
             return redirect(f"/oc/server/{key}/session/{quote(session_id, safe='')}", code=302)
     web_root = opencode_panel.opencode_web_root()
     if request.method in {"GET", "HEAD"}:
+        if subpath == "sw.js":
+            response = Response(OPENCODE_SERVICE_WORKER, content_type="application/javascript; charset=utf-8")
+            response.headers["Cache-Control"] = "no-store, max-age=0, must-revalidate"
+            response.headers["Service-Worker-Allowed"] = "/oc/"
+            return response
         asset = safe_join(str(web_root), subpath)
         session_route = re.fullmatch(r"server/[^/]+/session/[^/]+", subpath)
         navigation = (
             not subpath
+            or subpath == "index.html"
             or session_route is not None
             or request.headers.get("Sec-Fetch-Mode") == "navigate"
             or request.accept_mimetypes.best == "text/html"
         )
-        if subpath and asset and Path(asset).is_file():
+        if subpath and asset and Path(asset).is_file() and not (subpath == "index.html" and navigation):
             response = send_from_directory(web_root, subpath)
             response.headers["Cache-Control"] = "private, no-cache"
             return response

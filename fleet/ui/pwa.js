@@ -1,10 +1,16 @@
-// PWA lifecycle, install prompt, service-worker update, and trusted-device refresh.
+// PWA lifecycle, install prompt, service-worker update, version watchdog, and trusted-device refresh.
 (function () {
   'use strict';
   let deferredInstallPrompt = null;
   let refreshPromise = null;
   let swRegistration = null;
-  let reloadingForWorker = false;
+  let reloadInProgress = false;
+  let loadedVersion = '';
+  let pendingVersion = '';
+  let pendingSince = 0;
+  let versionTimer = null;
+  let versionPollDelay = 30000;
+  const VERSION_POLL_MS = 30000;
   const ORIGINAL_TITLE = document.title;
 
   window.fleetPwa = {
@@ -74,61 +80,131 @@
     try { return await refreshPromise; } finally { refreshPromise = null; }
   };
 
+  function versionTuple(value) {
+    const parts = String(value || '').split('.').map((part) => parseInt(part, 10) || 0);
+    while (parts.length < 3) parts.push(0);
+    return [parts[0], parts[1], parts[2]];
+  }
+
+  function versionIsNewer(remote, local) {
+    const r = versionTuple(remote);
+    const l = versionTuple(local);
+    for (let i = 0; i < 3; i += 1) {
+      if (r[i] > l[i]) return true;
+      if (r[i] < l[i]) return false;
+    }
+    return false;
+  }
+
+  function metaVersion() {
+    const meta = document.querySelector('meta[name="fleet-version"]');
+    return meta ? String(meta.getAttribute('content') || '').trim() : '';
+  }
+
+  function isEditingOrModal() {
+    if (document.hidden) return false;
+    const active = document.activeElement;
+    const editing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable);
+    return Boolean(editing || document.querySelector('.modal-overlay:not(.hidden)'));
+  }
+
   function reloadForUpdate() {
-    if (reloadingForWorker) return;
-    reloadingForWorker = true;
-    // A plain reload is intentional: the old worker may still be waiting to
-    // activate, while the network-first document handler already serves the
-    // new Fleet UI.
+    if (reloadInProgress) return;
+    reloadInProgress = true;
     window.location.reload();
   }
 
-  function requestUpdate(registration) {
-    window.__fleetUpdateRequested = true;
-    const waiting = registration && registration.waiting;
+  function reloadForNewVersion(target) {
+    if (reloadInProgress) return;
+    const now = Date.now();
+    let guard = null;
+    try { guard = JSON.parse(sessionStorage.getItem('fleet-auto-reload') || 'null'); } catch (_) {}
+    if (guard && guard.version === target && now - Number(guard.at || 0) < 60000) {
+      // Never trap the browser in a reload loop if a proxy or cache serves an
+      // older document than /api/version reports.
+      versionPollDelay = 60000;
+      pendingVersion = '';
+      pendingSince = 0;
+      return;
+    }
+    if (isEditingOrModal() && pendingSince && now - pendingSince < 15000) {
+      versionPollDelay = 2000;
+      return;
+    }
+    reloadInProgress = true;
+    try { sessionStorage.setItem('fleet-auto-reload', JSON.stringify({ version: target, at: now })); } catch (_) {}
+    const waiting = swRegistration && swRegistration.waiting;
     try { if (waiting) waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (_) {}
-    // Never let a stuck waiting worker make the Reload button appear dead.
-    setTimeout(reloadForUpdate, waiting ? 500 : 0);
+    // Independent of the service worker: the document handler is network-first,
+    // so a plain reload is enough once the Worker/KV has the new UI.
+    setTimeout(() => window.location.reload(), waiting ? 250 : 20);
   }
 
-  function showUpdateBanner(registration) {
-    let bar = document.getElementById('sw-update-banner');
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.id = 'sw-update-banner';
-      bar.className = 'update-banner';
-      bar.setAttribute('role', 'status');
-      bar.style.position = 'fixed';
-      bar.style.bottom = '12px';
-      bar.style.left = '12px';
-      bar.style.right = '12px';
-      bar.style.zIndex = '95';
-      bar.innerHTML = '<span>A new Fleet version is available.</span> ' +
-        '<button class="btn btn-primary btn-sm" type="button" id="sw-update-btn">Reload</button>';
-      document.body.appendChild(bar);
-      document.getElementById('sw-update-btn').addEventListener('click', (event) => {
-        event.preventDefault();
-        requestUpdate(registration);
-      });
-    }
+  async function checkFleetVersion() {
+    if (reloadInProgress) return;
+    if (!loadedVersion) loadedVersion = metaVersion();
+    versionPollDelay = VERSION_POLL_MS;
+    try {
+      const res = await fetch('/api/version', { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const remote = String((data && data.version) || '').trim();
+      if (!remote) return;
+      if (!loadedVersion) {
+        loadedVersion = remote;
+        return;
+      }
+      if (versionIsNewer(remote, loadedVersion)) {
+        if (pendingVersion !== remote) {
+          pendingVersion = remote;
+          pendingSince = Date.now();
+        }
+        reloadForNewVersion(remote);
+        return;
+      }
+      pendingVersion = '';
+      pendingSince = 0;
+      try {
+        const raw = sessionStorage.getItem('fleet-auto-reload');
+        if (raw) {
+          const guard = JSON.parse(raw);
+          if (!versionIsNewer(remote, guard.version)) sessionStorage.removeItem('fleet-auto-reload');
+        }
+      } catch (_) { try { sessionStorage.removeItem('fleet-auto-reload'); } catch (__) {} }
+    } catch (_) { /* offline or transient error */ }
   }
+
+  function scheduleVersionCheck(delay) {
+    clearTimeout(versionTimer);
+    versionTimer = setTimeout(async () => {
+      await checkFleetVersion();
+      if (!reloadInProgress) scheduleVersionCheck(versionPollDelay);
+    }, delay);
+  }
+
+  function checkVersionSoon() {
+    if (reloadInProgress) return;
+    clearTimeout(versionTimer);
+    versionTimer = setTimeout(async () => {
+      await checkFleetVersion();
+      if (!reloadInProgress) scheduleVersionCheck(versionPollDelay);
+    }, 0);
+  }
+
+  window.fleetCheckForUpdate = checkVersionSoon;
 
   function activateWaitingWhenSafe(registration) {
     if (!registration || !registration.waiting) return;
-    const active = document.activeElement;
-    const editing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
-    const modalOpen = Boolean(document.querySelector('.modal-overlay:not(.hidden)'));
-    if (editing || modalOpen) { showUpdateBanner(registration); return; }
-    // Safe point: no form focus or modal; keep a visible banner as a fallback.
-    showUpdateBanner(registration);
-    setTimeout(() => {
-      const nowActive = document.activeElement;
-      const nowEditing = nowActive && (nowActive.tagName === 'INPUT' || nowActive.tagName === 'TEXTAREA' || nowActive.isContentEditable);
-      if (!nowEditing && !document.querySelector('.modal-overlay:not(.hidden)') && registration.waiting) {
-        window.__fleetUpdateRequested = true;
-        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
-      }
-    }, 8000);
+    const activate = () => {
+      try {
+        if (registration.waiting) {
+          window.__fleetUpdateRequested = true;
+          registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+      } catch (_) {}
+    };
+    // No button required: wait briefly for a safe point, then activate anyway.
+    setTimeout(activate, isEditingOrModal() ? 4000 : 500);
   }
 
   window.registerFleetServiceWorker = async function () {
@@ -176,18 +252,24 @@
   window.initPwa = function () {
     if (window.__fleetPwaInitialized) {
       if (swRegistration) swRegistration.update().catch(() => {});
+      checkVersionSoon();
       return;
     }
     window.__fleetPwaInitialized = true;
     window.fleetOriginalTitle = ORIGINAL_TITLE;
+    loadedVersion = metaVersion();
     window.registerFleetServiceWorker();
+    checkVersionSoon();
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
         if (swRegistration) swRegistration.update().catch(() => {});
+        checkVersionSoon();
         if (typeof refreshInbox === 'function') refreshInbox();
       }
     });
+    window.addEventListener('online', checkVersionSoon);
     window.addEventListener('pageshow', (event) => {
+      checkVersionSoon();
       if (event.persisted && typeof refreshInbox === 'function') refreshInbox();
     });
     // A resumed app may have an expired 12h device session; refresh on resume

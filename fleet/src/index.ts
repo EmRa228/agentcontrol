@@ -55,6 +55,7 @@ import {
   InboxScheduler,
   dispatchDue,
   handleInboxIngest,
+  handleInboxDiagnostics,
   handleInboxApi,
   handlePresenceIngest,
   pruneInbox,
@@ -997,6 +998,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   // must never pass through the browser session gate.
   if (path === "/api/agent-inbox/v1/events") return handleInboxIngest(request, env, ctx);
   if (path === "/api/agent-inbox/v1/presence") return handlePresenceIngest(request, env);
+  if (path === "/api/agent-inbox/v1/diagnostics") return handleInboxDiagnostics(request, env);
 
   // Trusted-device refresh/logout authenticate with dedicated rolling cookies.
   if (path === "/api/auth/device/refresh" && request.method === "POST") {

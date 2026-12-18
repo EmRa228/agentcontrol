@@ -705,7 +705,7 @@
     if (!body) return;
     body.innerHTML = '<p class="sub">Loading…</p>';
     try {
-      const [capsRes, channelsRes, devicesRes, prefsRes, sourcesRes, serversRes, deviceStatus] = await Promise.all([
+      const [capsRes, channelsRes, devicesRes, prefsRes, sourcesRes, serversRes, deviceStatus, diagRes] = await Promise.all([
         api('/api/fleet/inbox/capabilities'),
         api('/api/fleet/inbox/channels'),
         api('/api/fleet/inbox/devices'),
@@ -713,6 +713,7 @@
         api('/api/fleet/inbox/sources'),
         api('/api/servers'),
         window.fleetDeviceStatus ? window.fleetDeviceStatus() : Promise.resolve({ device: false }),
+        api('/api/fleet/inbox/diagnostics'),
       ]);
       const caps = await capsRes.json().catch(() => ({}));
       const channels = await channelsRes.json().catch(() => ({}));
@@ -720,11 +721,26 @@
       const prefsData = await prefsRes.json().catch(() => ({}));
       const sources = await sourcesRes.json().catch(() => ({}));
       const servers = await serversRes.json().catch(() => ({}));
+      const diag = await diagRes.json().catch(() => ({}));
       const pref = (prefsData.preferences || []).find((p) => p.scope === 'global' && p.scopeId === '' && p.channel === 'global')?.settings || {};
       inboxState.servers = servers.servers || [];
       const sourceMap = new Map((sources.sources || []).map((s) => [s.serverId, s]));
       const ch = channels.channels || {};
       const prefJson = JSON.stringify(pref, null, 2);
+      const fmtWhen = (ms) => ms ? new Date(Number(ms)).toLocaleString() : '—';
+      const diagRows = (diag.recent || []).slice(0, 20).map((row) => {
+        const server = (inboxState.servers.find((s) => s.id === row.server_id) || {}).name || row.server_id || '';
+        return `<div class="shared-row"><span><strong>${inboxEsc(row.channel)} · ${inboxEsc(row.purpose)} · ${inboxEsc(row.state)}</strong>
+          <small class="sub">${inboxEsc(row.title || row.task_id || '')} · ${inboxEsc(server)} · due ${inboxEsc(fmtWhen(row.due_at))}${row.sent_at ? ` · sent ${inboxEsc(fmtWhen(row.sent_at))}` : ''}${row.last_error_code ? ` · ${inboxEsc(row.last_error_code)}` : ''}</small></span></div>`;
+      }).join('');
+      const alarm = diag.alarm || {};
+      const diagSummary = (diag.summary || []).map((row) => `${row.channel}/${row.purpose}/${row.state}: ${row.n}`).join(' · ');
+      const channelsDiag = diag.channels || {};
+      const diagHtml = `<div class="section-title" style="margin-top:18px">Delivery diagnostics</div>
+        <p class="sub">ntfy enabled: ${channelsDiag.ntfy?.enabled ? 'yes' : 'no'} · topic set: ${channelsDiag.ntfy?.topic_set ? 'yes' : 'no'} · ${inboxEsc(channelsDiag.ntfy?.url || '')}<br>
+        Next scheduler alarm: ${inboxEsc(alarm.alarm ? fmtWhen(alarm.alarm) : 'none')} · server time ${inboxEsc(fmtWhen(diag.serverTime))}<br>
+        ${inboxEsc(diagSummary || 'No deliveries recorded yet.')}</p>
+        <div id="inbox-diagnostics-list">${diagRows || '<p class="sub">No delivery attempts recorded yet.</p>'}</div>`;
       body.innerHTML = `
         <div class="section-title">Install / PWA</div>
         <p class="sub" id="pwa-settings-status"></p>
@@ -785,7 +801,8 @@
               <button class="btn btn-ghost btn-sm" type="button" data-source-action="resync" data-server="${inboxEsc(s.id)}">Resync</button>
               <button class="btn btn-danger btn-sm" type="button" data-source-action="revoke" data-server="${inboxEsc(s.id)}">Revoke</button>` : `<button class="btn btn-primary btn-sm" type="button" data-source-action="pair" data-server="${inboxEsc(s.id)}">Pair</button>`}
           </span></div>`;
-        }).join('') || '<p class="sub">No servers registered.</p>'}</div>`;
+        }).join('') || '<p class="sub">No servers registered.</p>'}</div>
+        ${diagHtml}`;
       const modal = settingsModal();
       modal.querySelector('#pwa-install-settings')?.addEventListener('click', () => promptPwaInstall());
       modal.querySelector('#pwa-test-push')?.addEventListener('click', enableInboxPush);

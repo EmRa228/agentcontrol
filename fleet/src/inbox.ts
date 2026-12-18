@@ -546,6 +546,84 @@ export async function handlePresenceIngest(request: Request, env: Env): Promise<
   return json({ ok: true });
 }
 
+async function inboxDiagnosticsData(env: Env, serverId?: string) {
+  const db = dbOf(env);
+  if (!db) return null;
+  const channels = await readChannels(env);
+  const prefRow = await db
+    .prepare("SELECT settings_json FROM preferences WHERE scope='global' AND scope_id='' AND channel='global'")
+    .first<{ settings_json: string }>();
+  let preferences: Record<string, unknown> = {};
+  try { preferences = JSON.parse(prefRow?.settings_json || "{}"); } catch { /* ignore */ }
+  const recentSql = `SELECT d.id,d.task_id,d.channel,d.purpose,d.state,d.due_at,d.sent_at,d.attempts,d.last_error_code,d.created_at,d.updated_at,
+      t.title,t.state AS task_state,t.seen_rev,t.attention_rev,t.done_rev,t.server_id
+    FROM deliveries d LEFT JOIN tasks t ON t.id=d.task_id`;
+  const summarySql = `SELECT d.channel,d.purpose,d.state,COUNT(*) AS n
+    FROM deliveries d LEFT JOIN tasks t ON t.id=d.task_id`;
+  const recent = serverId
+    ? await db.prepare(`${recentSql} WHERE t.server_id=? ORDER BY d.id DESC LIMIT 50`).bind(serverId).all<any>()
+    : await db.prepare(`${recentSql} ORDER BY d.id DESC LIMIT 100`).all<any>();
+  const summary = serverId
+    ? await db.prepare(`${summarySql} WHERE t.server_id=? GROUP BY d.channel,d.purpose,d.state`).bind(serverId).all<any>()
+    : await db.prepare(`${summarySql} GROUP BY d.channel,d.purpose,d.state`).all<any>();
+  const source = serverId
+    ? await db.prepare("SELECT server_id,source_id,generation,last_seq,last_contact,last_error,enabled,paused FROM sources WHERE server_id=?").bind(serverId).first<any>()
+    : null;
+  let alarm: unknown = null;
+  if (env.INBOX_SCHEDULER) {
+    try {
+      const stub = env.INBOX_SCHEDULER.get(env.INBOX_SCHEDULER.idFromName("inbox-v1"));
+      const res = await stub.fetch("https://inbox.internal/alarm-status", { method: "GET" });
+      if (res.ok) alarm = await res.json();
+    } catch { /* diagnostics are best-effort */ }
+  }
+  const audit = await db
+    .prepare("SELECT ts,action,target,detail FROM audit WHERE action LIKE 'inbox.%' ORDER BY ts DESC LIMIT 12")
+    .all<any>();
+  return {
+    ok: true,
+    serverTime: nowMs(),
+    serverId: serverId || null,
+    source: source || null,
+    alarm,
+    channels: {
+      telegram: {
+        enabled: Boolean(channels.telegram?.enabled),
+        chat_id_set: Boolean(channels.telegram?.chat_id),
+        bot_token_set: Boolean(channels.telegram?.bot_token),
+      },
+      ntfy: {
+        enabled: Boolean(channels.ntfy?.enabled),
+        url: String(channels.ntfy?.url || "https://ntfy.sh"),
+        topic_set: Boolean(channels.ntfy?.topic),
+        token_set: Boolean(channels.ntfy?.token),
+      },
+    },
+    preferences,
+    summary: summary.results || [],
+    recent: (recent.results || []).map((row: any) => ({ ...row, title: safeText(row.title, 120) })),
+    audit: audit.results || [],
+  };
+}
+
+export async function handleInboxDiagnostics(request: Request, env: Env): Promise<Response> {
+  const db = dbOf(env);
+  if (!db) return inboxUnavailable();
+  if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+  const bodyBytes = new Uint8Array(await request.arrayBuffer());
+  if (bodyBytes.byteLength > 8192) return json({ error: "payload too large" }, 413);
+  const verified = await verifySignedRequest(request, env, bodyBytes, "/api/agent-inbox/v1/diagnostics");
+  if (!verified.ok) return json({ error: verified.code, code: verified.code }, verified.status);
+  const data = await inboxDiagnosticsData(env, verified.source.server_id);
+  return data ? json(data) : inboxUnavailable();
+}
+
+export async function inboxDiagnostics(env: Env, url: URL): Promise<Response> {
+  const serverId = url.searchParams.get("serverId") || "";
+  const data = await inboxDiagnosticsData(env, serverId || undefined);
+  return data ? json(data) : inboxUnavailable();
+}
+
 // ---------------------------------------------------------------------------
 // Tasks projection helpers / API
 // ---------------------------------------------------------------------------
@@ -1705,8 +1783,9 @@ export async function dispatchDue(env: Env, limit = 50): Promise<{ processed: nu
     if (rowsGroup.length > 1 && rowsGroup.every((r) => r.purpose === "notify" && ["push", "telegram", "ntfy"].includes(r.channel))) {
       const taskRows = await Promise.all(rowsGroup.map((r) => taskRow(db, r.task_id)));
       if (taskRows.every((t) => t && t.state === "ready" && !t.muted)) {
-        await deliverDigest(env, rowsGroup, taskRows, channels).catch(async () => {
-          for (const row of rowsGroup) await markDelivery(env, row.id, "queued", "dispatch_error", now + 60_000);
+        await deliverDigest(env, rowsGroup, taskRows, channels).catch(async (error) => {
+          const detail = `dispatch_error:${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`.slice(0, 120);
+          for (const row of rowsGroup) await markDelivery(env, row.id, "queued", detail, now + 60_000);
         });
         processed += rowsGroup.length;
         continue;
@@ -1714,8 +1793,9 @@ export async function dispatchDue(env: Env, limit = 50): Promise<{ processed: nu
     }
     for (const row of rowsGroup) {
       processed += 1;
-      await deliverOne(env, row, channels).catch(async () => {
-        await markDelivery(env, row.id, "queued", "dispatch_error", now + 60_000);
+      await deliverOne(env, row, channels).catch(async (error) => {
+        const detail = `dispatch_error:${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`.slice(0, 120);
+        await markDelivery(env, row.id, "queued", detail, now + 60_000);
       });
     }
   }
@@ -1971,6 +2051,9 @@ export class InboxScheduler {
     if (url.pathname === "/dispatch" && request.method === "POST") {
       return json(await dispatchDue(this.env));
     }
+    if (url.pathname === "/alarm-status" && request.method === "GET") {
+      return json({ alarm: await this.ctx.storage.getAlarm(), now: Date.now() });
+    }
     if (url.pathname === "/ws" || url.pathname === "/api/fleet/inbox/ws") {
       if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return json({ error: "upgrade required" }, 426);
       // Origin and session checks happen in the Worker before forwarding; the
@@ -2064,6 +2147,7 @@ export async function handleInboxApi(
     });
   }
   if (path === "/api/fleet/inbox/tasks" && request.method === "GET") return listTasks(env, url);
+  if (path === "/api/fleet/inbox/diagnostics" && request.method === "GET") return inboxDiagnostics(env, url);
   if (path === "/api/fleet/inbox/changes" && request.method === "GET") return changes(env, url);
   const taskMatch = path.match(/^\/api\/fleet\/inbox\/tasks\/([^/]+)(?:\/(action|open))?$/);
   if (taskMatch) {

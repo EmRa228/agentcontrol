@@ -78,7 +78,8 @@ class OpenCodePanelTests(unittest.TestCase):
             web.mkdir()
             (web/'assets').mkdir()
             (web/'assets/app.js').write_text('window.loaded=true')
-            (web / "index.html").write_text('<script src="/oc/assets/app.js"></script>')
+            (web / "index.html").write_text('<head><script type="module" src="/oc/assets/app.js"></script></head>')
+            (web / "sw.js").write_text('const precache = "workbox-precache";')
             store = panel_sessions.SessionStore(root / "sessions.db")
             store.initialize()
             with (
@@ -99,6 +100,15 @@ class OpenCodePanelTests(unittest.TestCase):
                         self.assertEqual(response.status_code, 200)
                         self.assertEqual(response.headers["Cache-Control"], "no-store")
                         self.assertIn(b"/oc/assets/app.js", response.data)
+                        self.assertIn(b"/oc/__agentcontrol_bridge.js", response.data)
+                with client.get('/oc/index.html') as index_response:
+                    self.assertEqual(index_response.status_code, 200)
+                    self.assertIn(b"/oc/__agentcontrol_bridge.js", index_response.data)
+                with client.get('/oc/sw.js') as sw_response:
+                    self.assertEqual(sw_response.status_code, 200)
+                    self.assertEqual(sw_response.headers["Cache-Control"], "no-store, max-age=0, must-revalidate")
+                    self.assertNotIn(b"workbox-precache", sw_response.data)
+                    self.assertIn(b"caches.keys()", sw_response.data)
                 with client.get('/oc/assets/app.js') as asset:
                     self.assertEqual(asset.data,b'window.loaded=true')
                 proxy.assert_not_called()
