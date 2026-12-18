@@ -96,12 +96,12 @@ self.addEventListener('push', (event) => {
     silent: data.sound === false,
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
-    data: { v: 1, taskId, rev, intent: 'open', url: openUrl },
+    data: { v: 1, taskId, rev, intent: 'open', url: openUrl, serverName: data.serverName || '' },
     actions: taskId ? [
-      { action: 'open', title: 'Open' },
+      { action: 'open', title: 'Open chat' },
+      { action: 'inbox', title: 'Open Fleet' },
       { action: 'done', title: 'Done' },
-      { action: 'snooze', title: 'Snooze 1h' },
-    ] : [{ action: 'open', title: 'Open' }],
+    ] : [{ action: 'open', title: 'Open Fleet' }],
   }).then(async () => {
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of clients) {
@@ -132,10 +132,14 @@ self.addEventListener('notificationclick', (event) => {
   const target = data.url && /^https?:\/\//.test(data.url)
     ? data.url
     : origin + (data.url && data.url.startsWith('/') ? data.url : '/');
+  const inboxTarget = data.taskId
+    ? `${origin}/?inboxTask=${encodeURIComponent(data.taskId)}&rev=${encodeURIComponent(data.rev || 0)}&intent=inbox`
+    : origin + '/';
   event.waitUntil((async () => {
     if (action === 'done' && data.taskId) {
-      await postAction(data.taskId, 'done', { expectedAttentionRev: data.rev, expectedRevision: undefined });
-      return;
+      const ok = await postAction(data.taskId, 'done', { expectedAttentionRev: data.rev, expectedRevision: undefined });
+      if (ok) return;
+      // If the device session needs a fresh sign-in, fall back to the Fleet page.
     }
     if (action === 'snooze' && data.taskId) {
       await postAction(data.taskId, 'snooze', { until: Date.now() + 3600000, expectedAttentionRev: data.rev });
@@ -146,11 +150,15 @@ self.addEventListener('notificationclick', (event) => {
     if (client) {
       try {
         await client.focus();
+        if (action === 'inbox') {
+          client.postMessage({ type: 'inbox-focus-task', taskId: data.taskId, rev: data.rev || 0 });
+          return;
+        }
         client.postMessage({ type: 'inbox-open-task', taskId: data.taskId, rev: data.rev || 0 });
         return;
       } catch (_) {}
     }
-    await self.clients.openWindow(target);
+    await self.clients.openWindow(action === 'inbox' ? inboxTarget : target);
   })());
 });
 

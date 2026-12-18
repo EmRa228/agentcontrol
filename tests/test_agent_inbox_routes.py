@@ -85,6 +85,40 @@ class InboxRouteTests(unittest.TestCase):
             # single use: the second click is rejected
             self.assertEqual(self.client.get(f"/api/fleet/sso?token={token}").status_code, 401)
 
+    def test_open_allows_sessions_inside_panel_install_directory(self):
+        repo = Path(self.tmp.name) / "agentcontrol-repo"
+        repo.mkdir(exist_ok=True)
+
+        class FakeClient:
+            def get_session(self, sid):
+                return {"id": sid, "title": "Panel chat", "location": {"directory": str(repo)}}
+
+        with (
+            patch.object(app, "STATE_DIR", Path(self.tmp.name)),
+            patch.object(app, "INSTALL_DIR", repo),
+            patch.object(app, "integration_flags", return_value={"cursor_enabled": False, "opencode_enabled": True}),
+            patch.object(app, "auth_enabled", return_value=True),
+            patch.object(app, "panel_totp") as totp,
+            patch.object(app, "opencode_sso_with_totp", return_value=True),
+            patch.object(app, "read_panel_password", return_value="test-password-123"),
+            patch.object(app, "touch_project", return_value=0),
+            patch.object(app, "list_folders", return_value=[]),
+            patch("panel.routes.inbox.opencode_client", return_value=FakeClient()),
+            patch.object(opencode_panel, "web_install_required", return_value=False),
+            patch.object(opencode_panel, "pinned_version", return_value="2.4.6"),
+            patch.object(opencode_panel, "ensure_serve", return_value={"ok": True}),
+            patch.object(opencode_panel, "opencode_public_path", side_effect=lambda directory, sid=None: f"/oc/?directory={directory}&session={sid}"),
+            patch.object(opencode_panel, "create_launch_path", return_value="/api/fleet/sso?token=abc"),
+        ):
+            totp.totp_enabled.return_value = False
+            res = self.client.post(
+                "/api/agent-inbox/open",
+                headers=self.headers,
+                json={"provider": "opencode", "sessionId": "ses_panel", "projectRef": "", "locationRef": ""},
+            )
+            self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+            self.assertTrue(res.get_json()["ok"])
+
     def test_open_returns_session_specific_launch_path(self):
         project = Path(self.tmp.name) / "demo"
         project.mkdir(exist_ok=True)

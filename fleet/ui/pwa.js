@@ -142,6 +142,8 @@
         const msg = event.data || {};
         if (msg.type === 'inbox-open-task' && msg.taskId && typeof openInboxTask === 'function') {
           openInboxTask(msg.taskId, msg.rev || 0);
+        } else if (msg.type === 'inbox-focus-task' && msg.taskId && typeof focusInboxTask === 'function') {
+          focusInboxTask(msg.taskId, msg.rev || 0);
         } else if (msg.type === 'inbox-refresh' && typeof refreshInbox === 'function') {
           refreshInbox();
         } else if (msg.type === 'inbox-badge' && typeof setFleetBadge === 'function') {

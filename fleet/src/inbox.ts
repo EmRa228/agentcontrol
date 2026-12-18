@@ -1346,7 +1346,7 @@ const DEFAULT_PREFS: Record<string, any> = {
   events: {},
   delaySeconds: 30,
   groupingSeconds: 10,
-  privacy: "status",
+  privacy: "chat",
   reminders: { enabled: true, afterMinutes: 120, maxPerDay: 2 },
   sound: true,
 };
@@ -1385,8 +1385,21 @@ async function effectivePrefs(env: Env, task: TaskLike, deviceId?: string): Prom
   return prefs;
 }
 
-function privacyText(task: TaskLike, prefs: Record<string, any>): { title: string; body: string } {
-  const privacy = String(prefs.privacy || "status");
+function formatTaskDuration(task: TaskLike): string {
+  const started = Number(task.started_at || 0);
+  const changed = Number(task.changed_at || 0);
+  if (!started || !changed || changed < started) return "";
+  const sec = Math.round((changed - started) / 1000);
+  if (sec < 60) return `${Math.max(1, sec)}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ${sec % 60}s`;
+  return `${Math.floor(min / 60)}h ${min % 60}m`;
+}
+
+function privacyText(task: TaskLike, prefs: Record<string, any>, serverName?: string): { title: string; body: string } {
+  // "status" was the old default; treat it as the new informative default so
+  // existing saved preferences immediately get server/chat context.
+  const privacy = String(prefs.privacy || "chat");
   const statusMap: Record<string, string> = {
     ready: "پاسخ آماده است", failed: "اجرا با خطا مواجه شد", interrupted: "اجرا متوقف شد",
     permission: "نیاز به مجوز شماست", question: "منتظر پاسخ شماست", stalled: "پیشرفتی مشاهده نمی‌شود",
@@ -1394,12 +1407,29 @@ function privacyText(task: TaskLike, prefs: Record<string, any>): { title: strin
     retrying: "در حال تلاش مجدد", stopped: "متوقف شد", online: "سرویس بازگشت",
   };
   const base = statusMap[task.state] || "به‌روزرسانی جدید";
-  if (privacy === "project") return { title: "AgentControl Fleet", body: `${task.title || task.provider} — ${base}` };
-  if (privacy === "summary") {
-    const extra = task.reason ? ` (${String(task.reason).slice(0, 140)})` : "";
-    return { title: "AgentControl Fleet", body: `${task.title || task.provider} — ${base}${extra}` };
+  if (privacy === "minimal" || privacy === "status_only") {
+    return { title: "AgentControl Fleet", body: base };
   }
-  return { title: "AgentControl Fleet", body: base };
+  const server = String(serverName || task.server_id || "Server").trim() || "Server";
+  const chat = String(task.title || "").trim() || task.session_id || "Untitled chat";
+  const reason = String(task.reason || "").replace(/\s+/g, " ").trim().slice(0, 160);
+  const duration = formatTaskDuration(task);
+  const shortId = task.session_id ? `#${task.session_id.slice(-6)}` : "";
+  const statusLine = `${base}${reason ? ` — ${reason}` : ""}${duration ? ` · ${duration}` : ""}`;
+  return {
+    title: `AgentControl Fleet · ${server}`,
+    body: [chat, statusLine, shortId].filter(Boolean).join("\n"),
+  };
+}
+
+async function serverNameFor(env: Env, serverId: string): Promise<string> {
+  if (!serverId) return "Server";
+  try {
+    const servers = await readServers(env.KV, env);
+    return servers.find((server) => server.id === serverId)?.name || serverId;
+  } catch {
+    return serverId;
+  }
 }
 
 async function buildDeliveryStatements(
@@ -1593,8 +1623,8 @@ async function sendChannel(
   return { ok: true, retryable: false, code: "noop" };
 }
 
-function notificationPayload(task: any, prefs: Record<string, any>, rev: number, origin?: string) {
-  const text = privacyText(task, prefs);
+function notificationPayload(task: any, prefs: Record<string, any>, rev: number, origin?: string, serverName?: string) {
+  const text = privacyText(task, prefs, serverName);
   const url = origin
     ? `${origin}/?inboxTask=${encodeURIComponent(task.id)}&rev=${rev}&intent=open`
     : `/?inboxTask=${encodeURIComponent(task.id)}&rev=${rev}&intent=open`;
@@ -1607,6 +1637,8 @@ function notificationPayload(task: any, prefs: Record<string, any>, rev: number,
     rev,
     intent: "open",
     url,
+    serverId: task.server_id,
+    serverName: serverName || task.server_id,
     priority: priority ? "high" : "normal",
     sound: prefs.sound !== false,
   };
@@ -1696,7 +1728,15 @@ async function deliverDigest(env: Env, rows: any[], tasks: any[], channels: Reco
     return;
   }
   const count = rows.length;
-  const text = `${count} tasks are ready for review`;
+  const lines = await Promise.all(tasks.slice(0, 5).map(async (item: any) => {
+    const name = await serverNameFor(env, item.server_id);
+    return `${name} — ${String(item.title || item.session_id || "Task").slice(0, 80)}`;
+  }));
+  const text = [
+    `${count} tasks are ready for review`,
+    ...lines,
+    ...(count > lines.length ? [`+${count - lines.length} more`] : []),
+  ].join("\n");
   if (first.channel === "push") {
     const deviceId = String(first.target_id);
     const device = await db.prepare("SELECT revoked_at FROM devices WHERE id=?").bind(deviceId).first<any>();
@@ -1722,6 +1762,7 @@ async function deliverOne(env: Env, delivery: any, channels: Record<string, any>
   const task = await taskRow(db, delivery.task_id);
   if (!task) return markDelivery(env, delivery.id, "cancelled", "task_missing");
   const taskLike = task as TaskLike;
+  const serverName = await serverNameFor(env, task.server_id);
   const attentionRev = Number(task.attention_rev || 0);
   const doneRev = Number(task.done_rev || 0);
   const isReminder = String(delivery.purpose).startsWith("reminder");
@@ -1758,7 +1799,7 @@ async function deliverOne(env: Env, delivery: any, channels: Record<string, any>
     // Reminder push is fanned out to all active devices.
     const { results } = await db.prepare("SELECT id FROM devices WHERE revoked_at IS NULL").all<any>();
     for (const dev of results || []) {
-      await deliverPushTarget(env, dev.id, task, delivery, channels);
+      await deliverPushTarget(env, dev.id, task, delivery, channels, undefined, serverName);
     }
     return markDelivery(env, delivery.id, "sent", "");
   }
@@ -1766,14 +1807,14 @@ async function deliverOne(env: Env, delivery: any, channels: Record<string, any>
     const prefs = await effectivePrefs(env, taskLike, deviceId);
     if (!isChannelAllowed(prefs, taskLike, delivery.purpose)) return markDelivery(env, delivery.id, "cancelled", "preferences");
     if (!(await quietAllowed(env, delivery, taskLike, prefs, now))) return;
-    const result = await deliverPushTarget(env, deviceId!, task, delivery, channels, prefs);
+    const result = await deliverPushTarget(env, deviceId!, task, delivery, channels, prefs, serverName);
     return recordDeliveryResult(env, delivery, result, now);
   }
   if (["telegram", "ntfy"].includes(delivery.channel)) {
     const prefs = await effectivePrefs(env, taskLike);
     if (!isChannelAllowed(prefs, taskLike, delivery.purpose)) return markDelivery(env, delivery.id, "cancelled", "preferences");
     if (!(await quietAllowed(env, delivery, taskLike, prefs, now))) return;
-    const message = privacyText(taskLike, prefs);
+    const message = privacyText(taskLike, prefs, serverName);
     const result = await sendChannel(env, channels, delivery.channel, message, task, attentionRev, {
       urgency: URGENT_KINDS.has(task.state) ? "high" : "normal",
       taskId: task.id,
@@ -1814,12 +1855,16 @@ async function deliverPushTarget(
   delivery: any,
   channels: Record<string, any>,
   prefsMaybe?: Record<string, any>,
+  serverName?: string,
 ): Promise<{ ok: boolean; retryable: boolean; code: string }> {
   const db = dbOf(env)!;
   const prefs = prefsMaybe || await effectivePrefs(env, task as TaskLike, deviceId);
   const device = await db.prepare("SELECT revoked_at FROM devices WHERE id=?").bind(deviceId).first<any>();
   if (!device || device.revoked_at) return { ok: false, retryable: false, code: "device_revoked" };
-  const payload = notificationPayload(task, prefs, Number(task.attention_rev || 0), await publicOrigin(env));
+  const payload = notificationPayload(
+    task, prefs, Number(task.attention_rev || 0), await publicOrigin(env),
+    serverName || await serverNameFor(env, task.server_id),
+  );
   const result = await sendPushToDevice(
     env, deviceId, payload,
     URGENT_KINDS.has(task.state) ? "high" : "normal",

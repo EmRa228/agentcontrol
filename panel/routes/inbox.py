@@ -220,10 +220,18 @@ def _canonical_project(directory: str) -> tuple[str, str] | None:
         if target == root or root in target.parents:
             if best is None or len(root.parts) > len(best[1].parts):
                 best = (str(folder.get("name") or root.name), root)
-    if best is None:
-        return None
+    if best is not None:
+        return best[0], str(target)
+    # Sessions opened directly in the AgentControl repository (for example the
+    # chat that configures the panel) are valid even when scan_root is /root.
+    try:
+        install_root = Path(INSTALL_DIR).resolve(strict=True)
+    except (OSError, RuntimeError):
+        install_root = None
+    if install_root is not None and (target == install_root or install_root in target.parents):
+        return install_root.name, str(target)
     # A session in a parent directory outside the project root is never opened.
-    return best[0], str(target)
+    return None
 
 
 @bp.post("/api/agent-inbox/open")

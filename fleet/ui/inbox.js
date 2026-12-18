@@ -413,32 +413,70 @@
     }
     const el = document.createElement('div');
     el.className = 'inbox-toast';
+    el.style.touchAction = 'pan-y';
+    const content = document.createElement('div');
     const strong = document.createElement('strong');
     strong.textContent = title || 'AgentControl Fleet';
     const p = document.createElement('div');
+    p.style.whiteSpace = 'pre-line';
     p.textContent = body || '';
-    el.append(strong, p);
+    content.append(strong, p);
+    if (options.taskId) {
+      content.style.cursor = 'pointer';
+      content.addEventListener('click', () => { el.remove(); window.openInboxTask(options.taskId, options.rev || 0); });
+    }
+    el.appendChild(content);
     const btnRow = document.createElement('div');
     if (options.taskId) {
       const open = document.createElement('button');
       open.className = 'btn btn-primary btn-sm';
-      open.textContent = 'Open';
-      open.addEventListener('click', () => { el.remove(); window.openInboxTask(options.taskId, options.rev || 0); });
+      open.textContent = 'Open chat';
+      open.addEventListener('click', (event) => { event.stopPropagation(); el.remove(); window.openInboxTask(options.taskId, options.rev || 0); });
       btnRow.appendChild(open);
+      const fleet = document.createElement('button');
+      fleet.className = 'btn btn-ghost btn-sm';
+      fleet.textContent = 'Fleet';
+      fleet.addEventListener('click', (event) => { event.stopPropagation(); el.remove(); if (window.focusInboxTask) window.focusInboxTask(options.taskId, options.rev || 0); else focusInbox(); });
+      btnRow.appendChild(fleet);
     }
     for (const action of (options.actions || [])) {
       const b = document.createElement('button');
       b.className = 'btn btn-ghost btn-sm';
       b.textContent = action.label;
-      b.addEventListener('click', () => { el.remove(); action.run(); });
+      b.addEventListener('click', (event) => { event.stopPropagation(); el.remove(); action.run(); });
       btnRow.appendChild(b);
     }
     const dismiss = document.createElement('button');
     dismiss.className = 'btn btn-ghost btn-sm';
     dismiss.textContent = 'Dismiss';
-    dismiss.addEventListener('click', () => el.remove());
+    dismiss.addEventListener('click', (event) => { event.stopPropagation(); el.remove(); });
     btnRow.appendChild(dismiss);
     el.appendChild(btnRow);
+    // Swipe left to dismiss the in-app notification (does not mark the task done).
+    let startX = 0, startY = 0, swiping = false;
+    el.addEventListener('pointerdown', (event) => {
+      if (event.target.closest('button')) return;
+      startX = event.clientX; startY = event.clientY; swiping = true;
+    });
+    el.addEventListener('pointermove', (event) => {
+      if (!swiping) return;
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      if (dx < 0 && Math.abs(dx) > Math.abs(dy)) {
+        el.style.transform = `translateX(${Math.max(dx, -110)}px)`;
+        el.style.opacity = String(Math.max(0.35, 1 + dx / 180));
+      }
+    });
+    const endSwipe = (event) => {
+      if (!swiping) return;
+      swiping = false;
+      const dx = event.clientX - startX;
+      el.style.transform = '';
+      el.style.opacity = '';
+      if (dx < -55) el.remove();
+    };
+    el.addEventListener('pointerup', endSwipe);
+    el.addEventListener('pointercancel', endSwipe);
     container.appendChild(el);
     const timer = setTimeout(() => { el.remove(); inboxState.toastTimers.delete(timer); }, 120000);
     inboxState.toastTimers.add(timer);
@@ -480,7 +518,9 @@
         // Surface new local changes as a desktop/in-app toast, never auto-mark them done.
         for (const item of (data.changed || [])) {
           if (item.unread && (beforeRev.get(item.id) || 0) < (item.attentionRev || 0)) {
-            showInboxToast('Agent update', `${item.title || item.sessionId} · ${stateLabels[item.state] || item.state}`, { taskId: item.id, rev: item.attentionRev, urgent: ['permission', 'question', 'failed', 'interrupted'].includes(item.state), playSound: true });
+            const stateText = stateLabels[item.state] || item.state;
+            const reason = item.reason ? ` — ${String(item.reason).slice(0, 120)}` : '';
+            showInboxToast(`Agent update · ${inboxServerName(item.serverId)}`, `${item.title || item.sessionId}\n${stateText}${reason}`, { taskId: item.id, rev: item.attentionRev, urgent: ['permission', 'question', 'failed', 'interrupted'].includes(item.state), playSound: true });
           }
         }
       }
@@ -551,6 +591,21 @@
     } catch (_) {}
   }
 
+  async function focusInboxTask(id, rev) {
+    focusInbox();
+    let card = Array.from(document.querySelectorAll('.inbox-card')).find((el) => el.dataset.inboxId === id);
+    if (!card) {
+      await refreshInbox();
+      card = Array.from(document.querySelectorAll('.inbox-card')).find((el) => el.dataset.inboxId === id);
+    }
+    if (card) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      card.classList.add('highlight');
+      setTimeout(() => card.classList.remove('highlight'), 3000);
+    }
+  }
+  window.focusInboxTask = focusInboxTask;
+
   async function consumeInboxDeepLink() {
     const url = new URL(location.href);
     const id = url.searchParams.get('inboxTask');
@@ -568,7 +623,7 @@
       return;
     }
     if (intent === 'open') await openInboxTask(id, rev);
-    else document.getElementById('inbox-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    else await focusInboxTask(id, rev);
   }
 
   window.initInbox = async function () {
@@ -676,7 +731,7 @@
         <div class="section-title" style="margin-top:16px">Notification rules</div>
         <div class="modal-grid">
           <div><label>Mode</label><select id="inbox-pref-mode"><option value="smart">Smart (respect focus/presence)</option><option value="always">Always notify every device</option><option value="action_only">Only needs attention / errors</option><option value="inbox_only">Inbox only (no push)</option></select></div>
-          <div><label>Privacy on lock screen</label><select id="inbox-pref-privacy"><option value="status">Status only (default)</option><option value="project">Project + title</option><option value="summary">Short summary (opt-in)</option></select></div>
+          <div><label>Notification detail</label><select id="inbox-pref-privacy"><option value="chat">Server + chat title + result (default)</option><option value="minimal">Status only (privacy)</option><option value="summary">Short summary (opt-in)</option></select></div>
           <div><label>Delay while an active device is focused (seconds)</label><input id="inbox-pref-delay" type="number" min="0" max="3600" value="${inboxEsc(pref.delaySeconds ?? 30)}"></div>
           <div><label>Group normal updates (seconds)</label><input id="inbox-pref-group" type="number" min="0" max="120" value="${inboxEsc(pref.groupingSeconds ?? 10)}"></div>
           <div><label>Minimum task duration before notification (seconds)</label><input id="inbox-pref-min" type="number" min="0" max="86400" value="${inboxEsc(pref.minDurationSec ?? 0)}"></div>
@@ -747,7 +802,10 @@
       const modeSel = modal.querySelector('#inbox-pref-mode');
       if (modeSel) modeSel.value = pref.mode || 'smart';
       const privSel = modal.querySelector('#inbox-pref-privacy');
-      if (privSel) privSel.value = pref.privacy || 'status';
+      if (privSel) {
+        const storedPrivacy = pref.privacy || 'chat';
+        privSel.value = (storedPrivacy === 'status' || storedPrivacy === 'project') ? 'chat' : storedPrivacy;
+      }
       if (typeof renderPwaSettings === 'function') renderPwaSettings();
     } catch (e) {
       body.innerHTML = `<p class="err">${inboxEsc(e.message || 'Could not load settings')}</p>`;
