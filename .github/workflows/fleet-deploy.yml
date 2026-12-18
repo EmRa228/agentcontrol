@@ -140,8 +140,8 @@ jobs:
           if [ -f /tmp/d1.log ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            cp /tmp/d1.log "d1-debug-${GITHUB_RUN_ID}.log"
-            git add "d1-debug-${GITHUB_RUN_ID}.log"
+            cp /tmp/d1.log "d1-debug-${GITHUB_RUN_ID}.txt"
+            git add -f "d1-debug-${GITHUB_RUN_ID}.txt"
             git commit -m "debug: D1 setup log ${GITHUB_RUN_ID} [skip ci]"
             git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/debug-d1-${GITHUB_RUN_ID}"
           fi
