@@ -1663,6 +1663,7 @@ function notificationPayload(task: any, prefs: Record<string, any>, rev: number,
     intent: "open",
     url,
     icon,
+    badge: icon,
     serverId: task.server_id,
     serverName: serverName || task.server_id,
     priority: priority ? "high" : "normal",
@@ -1775,6 +1776,7 @@ async function deliverDigest(env: Env, rows: any[], tasks: any[], channels: Reco
       title: "AgentControl Fleet", body: text, tag: `digest-${deviceId}`,
       taskId: null, rev: 0, intent: "inbox", url: "/?inbox=1",
       icon: `${origin}/inbox-icon.png?server=${encodeURIComponent(task.server_id || "")}&session=${encodeURIComponent(task.session_id || "")}`,
+      badge: `${origin}/inbox-icon.png?server=${encodeURIComponent(task.server_id || "")}&session=${encodeURIComponent(task.session_id || "")}`,
       priority: "normal", sound: prefs.sound !== false,
     }, "normal");
     for (const row of rows) recordDeliveryResult(env, row, { ok: result.ok, retryable: result.retryable, code: result.status }, now);

@@ -95,7 +95,9 @@ self.addEventListener('push', (event) => {
     requireInteraction: Boolean(data.priority === 'high'),
     silent: data.sound === false,
     icon: data.icon ? new URL(data.icon, self.location.origin).href : '/icons/icon-192.png',
-    badge: '/icons/icon-192.png',
+    badge: data.badge
+      ? new URL(data.badge, self.location.origin).href
+      : (data.icon ? new URL(data.icon, self.location.origin).href : '/icons/icon-192.png'),
     data: { v: 1, taskId, rev, intent: 'open', url: openUrl, serverName: data.serverName || '' },
     actions: taskId ? [
       { action: 'open', title: 'Open chat' },
