@@ -74,6 +74,23 @@
     try { return await refreshPromise; } finally { refreshPromise = null; }
   };
 
+  function reloadForUpdate() {
+    if (reloadingForWorker) return;
+    reloadingForWorker = true;
+    // A plain reload is intentional: the old worker may still be waiting to
+    // activate, while the network-first document handler already serves the
+    // new Fleet UI.
+    window.location.reload();
+  }
+
+  function requestUpdate(registration) {
+    window.__fleetUpdateRequested = true;
+    const waiting = registration && registration.waiting;
+    try { if (waiting) waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (_) {}
+    // Never let a stuck waiting worker make the Reload button appear dead.
+    setTimeout(reloadForUpdate, waiting ? 500 : 0);
+  }
+
   function showUpdateBanner(registration) {
     let bar = document.getElementById('sw-update-banner');
     if (!bar) {
@@ -89,10 +106,9 @@
       bar.innerHTML = '<span>A new Fleet version is available.</span> ' +
         '<button class="btn btn-primary btn-sm" type="button" id="sw-update-btn">Reload</button>';
       document.body.appendChild(bar);
-      document.getElementById('sw-update-btn').addEventListener('click', () => {
-        const waiting = registration && registration.waiting;
-        if (waiting) waiting.postMessage({ type: 'SKIP_WAITING' });
-        else location.reload();
+      document.getElementById('sw-update-btn').addEventListener('click', (event) => {
+        event.preventDefault();
+        requestUpdate(registration);
       });
     }
   }
@@ -109,6 +125,7 @@
       const nowActive = document.activeElement;
       const nowEditing = nowActive && (nowActive.tagName === 'INPUT' || nowActive.tagName === 'TEXTAREA' || nowActive.isContentEditable);
       if (!nowEditing && !document.querySelector('.modal-overlay:not(.hidden)') && registration.waiting) {
+        window.__fleetUpdateRequested = true;
         registration.waiting.postMessage({ type: 'SKIP_WAITING' });
       }
     }, 8000);
@@ -131,12 +148,10 @@
         });
       });
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        // The first install takes control of this page without needing a reload.
-        if (!hadController) return;
-        if (reloadingForWorker) return;
-        reloadingForWorker = true;
-        const url = new URL(location.href);
-        location.replace(url.pathname + url.search + url.hash);
+        // The first install takes control without forcing a reload; an update
+        // that was explicitly requested always reloads once.
+        if (!hadController && !window.__fleetUpdateRequested) return;
+        reloadForUpdate();
       });
       navigator.serviceWorker.addEventListener('message', (event) => {
         const msg = event.data || {};

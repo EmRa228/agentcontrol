@@ -39,6 +39,15 @@
   var lastSent = 0;
   var timer = null;
 
+  // Chrome Custom Tabs / mobile browsers can make 100dvh taller than the
+  // visible viewport while the top toolbar is shown, clipping OpenCode's
+  // bottom composer action row (+ / Send). Pin the shell to the small viewport.
+  try {
+    var viewportStyle = document.createElement('style');
+    viewportStyle.textContent = '.h-dvh{height:100svh!important;min-height:0!important;max-height:100svh!important;}';
+    (document.head || document.documentElement).appendChild(viewportStyle);
+  } catch (_) {}
+
   function currentSession() {
     try {
       var params = new URLSearchParams(location.search);
