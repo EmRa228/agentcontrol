@@ -6,11 +6,11 @@
 |---|---|
 | commit مبنا | `c90456c` |
 | شاخهٔ کاری | `implementation-plan-fa` (worktree: `/tmp/opencode/agentcontrol-implementation`) |
-| نسخهٔ نهایی | `1.13.0` (همگام‌شده در `version.json`، Fleet و lock؛ نسخهٔ مبنا `1.12.0`) |
-| تاریخ / محیط | ۱۷ دسامبر ۲۰۲۶؛ لینوکس، Python 3.12 venv `/opt/agentcontrol/venv`، Node 22، Chromium/Playwright محلی |
-| محیط‌های دست‌نخورده | نصب زندهٔ `/opt/agentcontrol`، سرویس‌های systemd میزبان، `/etc/agentcontrol`، DB/worker/OpenCode زنده، Cloudflare و GitHub main |
+| نسخهٔ نهایی | `1.14.0` (اصلاح بازبینی؛ گزارش اولیه برای `1.13.0` بود) |
+| تاریخ / محیط | ۱۸ دسامبر ۲۰۲۶؛ لینوکس، Python 3.12 venv `/opt/agentcontrol/venv`، Node 22، Chromium/Playwright محلی |
+| محیط انتشار | نصب زنده `/opt/agentcontrol` اکنون `1.14.0` روی commit `c5fef1f` است؛ `/etc/agentcontrol`، DB/worker/OpenCode زنده و Cloudflare حفاظت شدند |
 | محیط آزمایش | `HOME`/`STATE_DIR` موقت در `/tmp/opencode`، سرور و مرورگر ساختگی، کپی `node_modules`، مخزن Restic موقت؛ هیچ پیام واقعی ارسال نشد |
-| انتشار | **انجام نشد** (طبق قواعد برنامه). فقط شاخهٔ کاری به GitHub push می‌شود؛ push به `main` باعث deploy خودکار Fleet می‌شود و انجام نشد. |
+| انتشار | **انجام شد در `1.14.0`** (`c5fef1f` روی `main`)؛ Fleet Worker/UI روی `8ebbf08` deploy شد و پنل میزبان با updater اصلاح‌شده به `1.14.0` ارتقا یافت. |
 
 ## وضعیت فازها و برچسب‌ها
 
@@ -64,7 +64,7 @@ Playwright سناریوهای فلگ‌ها/ذخیره‌خطا/reload/keyboard/
 ## مهاجرت، rollback و موارد BLOCKED
 
 - **D1 registry:** schema در `fleet/migrations/0001_registry.sql`؛ روش: `wrangler d1 execute --file ... --remote`، تنظیم `REGISTRY=freeze` و `REGISTRY_OPERATION=verify` سپس `apply`، بررسی شناسه/شمار/خوانایی، سپس `REGISTRY=d1`. rollback پس از نوشتن جدید با `export-verify`/`export-apply` داده جاری D1 (از جمله ciphertext/نوشته‌های جدید) را با backup رمزگذاری‌شده به KV برمی‌گرداند، نه snapshot قدیمی. migration/rotation/export با SQLite/D1-shaped test شد؛ اجرای remote و binding واقعی **BLOCKED** تا مالک D1/KV ایجاد و اعتبارسنجی کند.
-- **OpenCode:** staging و catalog بررسی‌شده پیاده شد. rollback خودکار فقط برای pair سالم قبلی و schema سازگار است؛ در `manual_recovery_required` هیچ حلقهٔ خودکار نیست و دستور محلی در `docs/OPERATIONS.md` آمده. آزمون واقعی restart/update با نسخهٔ منتشرشده و SQLite schema جدید **BLOCKED** (نسخهٔ تأییدشده نامشخص/خالی؛ CI سازگاری نیز روی GitHub اجرا نشده). smoke فعلی index/assets/binary را validate می‌کند ولی `/oc/`، SSE و WebSocket روی باینری واقعی هنوز باید در drill انجام شود.
+- **OpenCode:** staging و catalog بررسی‌شده پیاده شد. rollback خودکار فقط برای pair سالم قبلی و schema سازگار است؛ در `manual_recovery_required` هیچ حلقهٔ خودکار نیست و دستور محلی در `docs/OPERATIONS.md` آمده. آزمون واقعی restart/update با نسخهٔ منتشرشده و SQLite schema جدید **BLOCKED** (نسخهٔ تأییدشده نامشخص/خالی؛ CI سازگاری نیز روی GitHub اجرا نشده). smoke اصلاح‌شده web/auth/isolation و SSE واقعی (`/api/event`) را روی OpenCode `2.4.1` در محیط موقت با موفقیت اجرا کرد؛ اما reload مسیر `/oc/` و WebSocket ترمینال روی باینری واقعی همچنان باید در drill پیش از ثبت کاتالوگ انجام شود (این مسیرها با peer ساختگی loopback تست شده‌اند).
 - **Panel rollout:** local preflight/immutable target/process SHA پیاده شد و Worker با موانع canary/old process/rollback/same-process تست شد؛ نصب/ری‌استارت واقعی systemd و VM با worker/OpenCode فعال **BLOCKED** (فقط `systemd-analyze verify` ساختاری انجام شد).
 - **بکاپ:** stream bounded/atomic/redacted، SQLite WAL، manifest، prune، Restic verify+restore محلی تأیید شد. restore واقعی PostgreSQL/MariaDB/MySQL/Mongo/Redis با کانتینرهای جدا و تست disk-full/timeout واقعی **BLOCKED**؛ کد مسیرها و تست‌های واحد موجود است ولی PASS کامل ادعا نمی‌شود.
 - **Fleet UI/کپی:** Copy مستقیم، حذف Saved UI و retry محلی تست شد. عملیات طولانی rollout/copy بزرگ به D1/lease نیاز دارد و در Cloudflare واقعی اجرا نشد. Proxy push عمداً در request و با server IDs صریح نگه داشته شد.
@@ -79,3 +79,37 @@ Playwright سناریوهای فلگ‌ها/ذخیره‌خطا/reload/keyboard/
 5. backup را روی کانتینرهای test هر موتور DB و repo Restic staging اجرا و restore را در پوشهٔ قرنطینه تأیید کنید؛ سپس timers/پیکربندی و اعلان‌ها را با کانال آزمایشی فعال کنید.
 
 هیچ‌کدام از موارد BLOCKED در این گزارش موفق اعلام نشده‌اند و هیچ سرویس تولیدی تغییر نکرده است.
+
+
+---
+
+## به‌روزرسانی `1.14.0` — رفع ۱۲ مورد بازبینی، آزمون و deploy
+
+این بخش جایگزین نتیجهٔ «انجام نشد» در بالای گزارش اولیه است. شرح کامل ۱۲ ایراد، اصلاحات، شواهد و محدودیت‌های باقی‌مانده در `docs/IMPLEMENTATION_REVIEW.fa.md` ثبت شده است.
+
+### اصلاحات کلیدی
+
+- **Updater:** کانال محلی محافظت‌شده با فایل ۰۶۰۰ `update-runtime-token`، endpoint داخلی loopback با تطبیق job و PID قفل، ابزار `scripts/verify_panel_update.py`، عدم افشای lock PID در API عادی، و آزمون rollback پس از شکست restart.
+- **D1:** نگاشت صریح عملیات (`verify`/`apply`/`export-verify`/`export-apply`)، `REGISTRY_OPERATION_ID` برای apply و export-apply، idempotency با marker در KV، verify کامل metadata/activity/credential و rollback خودکار KV در خطای export.
+- **اعتبارنامه‌ها:** جایگزینی کلید با ساخت مورد جدید و شناسهٔ جدا، اعتبارسنجی، فعال‌سازی و سپس حذف کلید قبلی؛ عدم حذف OAuth؛ retry بدون تکرار.
+- **فلگ OpenCode:** مسدودسازی همهٔ مسیرهای شروع/restart و درخواست‌های ترکیبی `settings/sync/network` قبل از هر تغییر؛ عدم start در راه‌اندازی؛ حفاظت در سرویس release.
+- **بکاپ:** drop-in مستقل هر timer، حذف `Unit=` و legacy، `OnCalendar=` خالی، timer جدید verify، گردش نمونهٔ dump با SHA-256، وضعیت مستقل `partial`/`busy`، `last_success` فقط برای daily کامل، API 409 هنگام قفل، retention با tag ثابت `agentcontrol:backup`.
+- **اعلان‌ها:** retry/backoff+jitter و `Retry-After` بین cronها، توقف خطای دائمی، بازیابی فقط برای کانال‌های تحویل‌داده‌شده، سازگاری با state قدیمی KV.
+- **مقیاس و Copy:** یک snapshot فهرست Worker، کش وابسته به generation، probeهای هم‌زمان محدود؛ `request_id` idempotent در Copy، الزام `restart_serve` در `applied`، عدم restart تکراری و رد payload متفاوت با همان ID؛ workflow با انتظار نتیجهٔ نهایی و شکست برای failed/unknown/timeout.
+- **OpenCode smoke:** پشتیبانی از `_assets` و `/api/event` واقعی OpenCode `2.4.1`؛ قرارداد idle با پذیرش `{}` و `[]` و رد شکل ناشناخته.
+
+### شواهد نهایی
+
+- **Python:** ۱۷۲ تست موفق، ۰ خطا/skip (آخرین اجرا: ۱۹٫۷۷۹s).
+- **Fleet/Node:** ۱۲ تست موفق؛ `tsc --noEmit` و `wrangler deploy --dry-run` موفق؛ build قطعی `fleet/public/index.html` همگام.
+- **مرورگر:** Playwright پنل/Fleet (شامل retry Copy با همان `request_id`) و loopback واقعی پنل/پروکسی `/oc/` با SSE روی `/oc/api/event` و WebSocket موفق.
+- **OpenCode واقعی:** smoke با باینری/web `2.4.1` در `HOME`/پورت/DB موقت موفق شد (`REAL_SMOKE_PASS`) و شکل خالی `session/active={}` و `pty=[]` ثبت شد.
+- **CI:** run `50243622202` روی `c5fef1f` موفق (Python/Fleet/Browser/Shell).
+- **Deploy تولیدی:** پشتیبان `/var/backups/agentcontrol/predeploy-20261218T065413Z/`؛ اجرای updater در unit مستقل `agentcontrol-panel-deploy-114`؛ `/opt/agentcontrol` روی `c5fef1f`؛ `/health` محلی و عمومی `1.14.0`؛ `agentcontrol`، `agentcontrol-opencode`، Caddy و TLS front فعال؛ OpenCode `2.4.1` با همان PID `3446463` و ۲ نشست فعال حفظ شد؛ timerهای backup daily/maintain/verify فعال و `DropInPaths` هر سه صحیح است؛ فایل موقت token/lock باقی نماند؛ هیچ warning جدیدی در `journalctl` ثبت نشد.
+
+### محدودیت‌های باقی‌مانده (PASS اعلام نشده)
+
+- آزمون end-to-end مسیر هدف‌دار `AC_TARGET` روی VM با Worker/OpenCode فعال هنوز انجام نشده است (منطق endpoint/helper/rollback با Flask و mock تست شد و deploy تولیدی از مسیر manual سالم اجرا شد).
+- مهاجرت/Canary واقعی D1 روی Cloudflare، اجرای واقعی عملیات KV export در production Worker انجام نشد؛ با fixture SQLite/D1-shaped و KV حافظه آزمون شد.
+- restore واقعی PostgreSQL/MariaDB/MySQL/Mongo/Redis و ارسال واقعی کانال‌های اعلان انجام نشد؛ Restic و SQLite WAL و HTTP/Telegram mock تست شدند.
+- کاتالوگ `scripts/opencode-verified.json` همچنان خالی است؛ نسخهٔ جدید OpenCode تأیید یا نصب نشد.
