@@ -113,3 +113,14 @@ Playwright سناریوهای فلگ‌ها/ذخیره‌خطا/reload/keyboard/
 - مهاجرت/Canary واقعی D1 روی Cloudflare، اجرای واقعی عملیات KV export در production Worker انجام نشد؛ با fixture SQLite/D1-shaped و KV حافظه آزمون شد.
 - restore واقعی PostgreSQL/MariaDB/MySQL/Mongo/Redis و ارسال واقعی کانال‌های اعلان انجام نشد؛ Restic و SQLite WAL و HTTP/Telegram mock تست شدند.
 - کاتالوگ `scripts/opencode-verified.json` همچنان خالی است؛ نسخهٔ جدید OpenCode تأیید یا نصب نشد.
+
+
+---
+
+## به‌روزرسانی `1.14.1` — تکمیل رفع ایرادهای بکاپ و Copy
+
+- **Redis:** پیش‌فرض `databases.include_redis: false`؛ بکاپ Redis فقط با گزینهٔ صریح در تنظیمات Backup یا config فعال می‌شود. در سرور تولیدی ۸ کانتینر Redis (که با `NOAUTH` خطا می‌دادند و از دید کاربر غیرضروری بودند) از چرخهٔ بکاپ کنار گذاشته شدند و ۱۱ کانتینر باقی‌مانده (۱۰ PostgreSQL + ۱ MariaDB) کامل و موفق dump شدند.
+- **Restic:** افزودن `--recursive` به اعتبارسنجی `restic ls`، افزودن `restic unlock` ایمن (فقط قفل‌های stale) پیش از عملیات، و یکسان‌سازی مسیر قفل `backup.lock.flock` بین اسکریپت و API. تست‌های واقعی Restic و tag `agentcontrol:backup` موفق شدند.
+- **systemd/UI/Copy:** خطاهای systemctl حالا در پاسخ ذخیرهٔ تنظیمات (HTTP 500) و audit ثبت می‌شوند؛ حذف drop-in قدیمی فقط با هدر مالکیت انجام می‌شود؛ جمع‌بندی jobهای Copy در حالت all-partial اصلاح شد.
+- **آزمون‌ها و انتشار:** ۱۷۸ تست Python و ۱۳ تست Fleet/Node موفق؛ CI `50246942900` و Deploy Fleet `50246942974` موفق؛ پنل تولیدی روی `5f33806` نسخهٔ `1.14.1`؛ پشتیبان پیش از deploy `/var/backups/agentcontrol/predeploy-20261218T071754Z/`؛ backup روزانه، verify و maintain واقعی روی سرور موفق (۰ خطا، ۰ قفل stale).
+- **محدودیت‌های باقی‌مانده:** drill بازیابی PostgreSQL/MariaDB/MySQL/Mongo با کانتینر واقعی، مهاجرت/Canary واقعی D1 روی Cloudflare، rollout هدف‌دار `AC_TARGET` روی VM با Worker/OpenCode فعال، و انتشار باینری جدید OpenCode (کاتالوگ تأییدشده خالی) همچنان PASS اعلام نشده‌اند.
