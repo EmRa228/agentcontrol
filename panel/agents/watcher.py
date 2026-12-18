@@ -114,7 +114,7 @@ def run_watcher(
     last_config_check = 0.0
 
     def refresh_sender() -> None:
-        nonlocal sender, sender_key
+        nonlocal sender, sender_key, last_config_check
         now = clock()
         if now - last_config_check < 1.0 and sender is not None:
             return
