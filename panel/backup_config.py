@@ -212,7 +212,13 @@ def time_now(now: float | None = None) -> float:
 
 # -- systemd timer wiring -------------------------------------------------------
 
-SYSTEMD_DIR = Path(os.environ.get("AGENTCONTROL_TIMER_DIR") or "/etc/systemd/system")
+SYSTEMD_DIR = Path("/etc/systemd/system")
+
+
+def systemd_root(systemd_dir: Path | None = None) -> Path:
+    if systemd_dir is not None:
+        return Path(systemd_dir)
+    return Path(os.environ.get("AGENTCONTROL_TIMER_DIR") or "/etc/systemd/system")
 
 
 def _write_timer_dropin(directory: Path, calendar: str, timezone: str) -> str:
@@ -251,7 +257,7 @@ def apply_schedule(
     daemon_reload: bool = True,
 ) -> dict[str, str]:
     """Write per-timer drop-ins without Unit= (which systemd ignores)."""
-    base = systemd_dir or SYSTEMD_DIR
+    base = systemd_root(systemd_dir)
     base.mkdir(parents=True, exist_ok=True)
     units = {
         "agentcontrol-backup.timer": (schedule, "schedule.conf"),
@@ -276,7 +282,7 @@ def apply_schedule(
 
 
 def remove_schedule_dropins(*, systemd_dir: Path | None = None) -> None:
-    base = systemd_dir or SYSTEMD_DIR
+    base = systemd_root(systemd_dir)
     for name in (
         "agentcontrol-backup.timer.d",
         "agentcontrol-backup-maintain.timer.d",

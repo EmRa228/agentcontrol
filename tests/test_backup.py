@@ -106,6 +106,16 @@ class BackupConfigTests(unittest.TestCase):
                 fcntl.flock(handle, fcntl.LOCK_UN)
                 self.assertFalse(backup_config.backup_running(state))
 
+    def test_schedule_uses_environment_root_at_call_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            import os
+            from unittest.mock import patch
+            with patch.dict(os.environ, {"AGENTCONTROL_TIMER_DIR": tmp}):
+                backup_config.apply_schedule("*-*-* 03:00:00", "Sun *-*-* 05:00:00", daemon_reload=False)
+            self.assertTrue((Path(tmp) / "agentcontrol-backup.timer.d" / "schedule.conf").is_file())
+            self.assertTrue((Path(tmp) / "agentcontrol-backup-maintain.timer.d" / "schedule.conf").is_file())
+            self.assertTrue((Path(tmp) / "agentcontrol-backup-verify.timer.d" / "schedule.conf").is_file())
+
     def test_discover_uses_explicit_list(self):
         cfg = backup_config.normalize_backup(
             {"databases": {"auto_discover": False, "containers": ["nonexistent-container-xyz"]}}
