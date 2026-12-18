@@ -74,7 +74,7 @@ async function deliver(url:string,body:string,headers:Record<string,string>,tele
   for(let i=0;i<3;i++){
     let delay=Math.min(1000,250*2**i)+Math.random()*200;
     try{
-      const r=await fetch(url,{method:'POST',body,headers,redirect:'error',signal:AbortSignal.timeout(6000)});
+      const r=await fetch(url,{method:'POST',body,headers,redirect:'manual',signal:AbortSignal.timeout(6000)});
       if(r.ok){
         if(!telegram)return {ok:true,at:Date.now(),reason:'delivered',retryable:false};
         try{

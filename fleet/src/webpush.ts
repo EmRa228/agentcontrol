@@ -195,7 +195,7 @@ export async function sendWebPush(
       method: "POST",
       headers,
       body: body.buffer as ArrayBuffer,
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(10000),
     });
   } catch (error) {
@@ -203,6 +203,7 @@ export async function sendWebPush(
   }
   const status = response.status;
   if (status >= 200 && status < 300) return { ok: true, status, gone: false, retryable: false, code: "delivered" };
+  if (status >= 300 && status < 400) return { ok: false, status, gone: false, retryable: false, code: "redirect" };
   if (status === 404 || status === 410) return { ok: false, status, gone: true, retryable: false, code: "subscription_gone" };
   if (status === 401 || status === 403) return { ok: false, status, gone: false, retryable: false, code: "vapid_rejected" };
   if (status === 429 || status >= 500) return { ok: false, status, gone: false, retryable: true, code: `http_${status}` };

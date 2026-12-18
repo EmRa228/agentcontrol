@@ -1552,10 +1552,11 @@ async function sendChannel(
     }
     let res: Response;
     try {
-      res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(8000) });
+      res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(8000) });
     } catch {
       return { ok: false, retryable: true, code: "network" };
     }
+    if (res.status >= 300 && res.status < 400) return { ok: false, retryable: false, code: "redirect", status: res.status };
     if (res.status === 429 || res.status >= 500) return { ok: false, retryable: true, code: `http_${res.status}`, status: res.status };
     if (!res.ok) return { ok: false, retryable: false, code: `http_${res.status}`, status: res.status };
     const parsed = await res.json().catch(() => ({})) as { ok?: boolean };
@@ -1579,10 +1580,11 @@ async function sendChannel(
     }
     let res: Response;
     try {
-      res = await fetch(`${base}/${encodeURIComponent(config.topic)}`, { method: "POST", headers, body: message.body, redirect: "error", signal: AbortSignal.timeout(8000) });
+      res = await fetch(`${base}/${encodeURIComponent(config.topic)}`, { method: "POST", headers, body: message.body, redirect: "manual", signal: AbortSignal.timeout(8000) });
     } catch {
       return { ok: false, retryable: true, code: "network" };
     }
+    if (res.status >= 300 && res.status < 400) return { ok: false, retryable: false, code: "redirect", status: res.status };
     if (res.status === 429 || res.status >= 500) return { ok: false, retryable: true, code: `http_${res.status}`, status: res.status };
     return res.ok ? { ok: true, retryable: false, code: "delivered" } : { ok: false, retryable: false, code: `http_${res.status}`, status: res.status };
   }
