@@ -275,7 +275,7 @@ def api_agent_inbox_open():
     if not ensure.get("ok"):
         return jsonify({"ok": False, "error": "OpenCode could not be started", "code": "opencode_unavailable"}), 503
     touch_project(project_name)
-    public_path = opencode_panel.opencode_public_path(canonical, session_id)
+    public_path = opencode_panel.opencode_public_path(canonical, session_id, request.host_url)
     launch_path = ""
     if auth_enabled() and (not panel_totp.totp_enabled() or opencode_sso_with_totp()):
         launch_path = opencode_panel.create_launch_path(canonical, session_id)

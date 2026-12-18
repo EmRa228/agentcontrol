@@ -91,7 +91,7 @@ def api_fleet_sso():
     session_id = payload.get("session_id") or None
     if panel_totp.totp_enabled() and not opencode_sso_with_totp():
         return redirect("/")
-    response = redirect(opencode_panel.opencode_public_path(directory, session_id), code=302)
+    response = redirect(opencode_panel.opencode_public_path(directory, session_id, request.host_url), code=302)
     set_session_cookie(response, create_session())
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"

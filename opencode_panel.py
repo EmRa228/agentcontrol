@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -569,7 +570,13 @@ def ensure_serve(cfg: dict, state_dir: Path, panel_password: str | None) -> dict
     return start_serve_process(cfg, state_dir, password)
 
 
-def opencode_public_path(directory: str, session_id: str | None = None) -> str:
+def opencode_public_path(directory: str, session_id: str | None = None, origin: str | None = None) -> str:
+    if session_id and origin:
+        # Direct SPA route: works even when OpenCode's own service worker serves
+        # a cached shell instead of hitting the Flask redirect handler.
+        base = origin.rstrip("/") + "/oc"
+        key = base64.urlsafe_b64encode(base.encode("utf-8")).decode("ascii").rstrip("=")
+        return f"/oc/server/{key}/session/{quote(session_id, safe='')}"
     params: dict[str, str] = {"directory": directory}
     if session_id:
         params["session"] = session_id

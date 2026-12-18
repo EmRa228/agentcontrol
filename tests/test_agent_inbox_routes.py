@@ -76,12 +76,12 @@ class InboxRouteTests(unittest.TestCase):
             patch.object(app, "SESSIONS", app.SESSIONS),
             patch.object(app, "read_panel_password", return_value="test-password-123"),
             patch.object(app.panel_totp, "totp_enabled", return_value=False),
-            patch.object(opencode_panel, "opencode_public_path", side_effect=lambda directory, sid=None: f"/oc/?directory={directory}&session={sid}"),
+            patch.object(opencode_panel, "opencode_public_path", side_effect=lambda directory, sid=None, origin=None: f"/oc/server/key/session/{sid}"),
         ):
             token = opencode_panel.create_launch_path("/root/demo", "ses_abc").split("token=", 1)[1]
             response = self.client.get(f"/api/fleet/sso?token={token}")
             self.assertEqual(response.status_code, 302)
-            self.assertEqual(response.headers["Location"], "/oc/?directory=/root/demo&session=ses_abc")
+            self.assertEqual(response.headers["Location"], "/oc/server/key/session/ses_abc")
             # single use: the second click is rejected
             self.assertEqual(self.client.get(f"/api/fleet/sso?token={token}").status_code, 401)
 
@@ -107,7 +107,7 @@ class InboxRouteTests(unittest.TestCase):
             patch.object(opencode_panel, "web_install_required", return_value=False),
             patch.object(opencode_panel, "pinned_version", return_value="2.4.6"),
             patch.object(opencode_panel, "ensure_serve", return_value={"ok": True}),
-            patch.object(opencode_panel, "opencode_public_path", side_effect=lambda directory, sid=None: f"/oc/?directory={directory}&session={sid}"),
+            patch.object(opencode_panel, "opencode_public_path", side_effect=lambda directory, sid=None, origin=None: f"/oc/?directory={directory}&session={sid}"),
             patch.object(opencode_panel, "create_launch_path", return_value="/api/fleet/sso?token=abc"),
         ):
             totp.totp_enabled.return_value = False
@@ -140,7 +140,7 @@ class InboxRouteTests(unittest.TestCase):
             patch.object(opencode_panel, "web_install_required", return_value=False),
             patch.object(opencode_panel, "pinned_version", return_value="2.4.6"),
             patch.object(opencode_panel, "ensure_serve", return_value={"ok": True}),
-            patch.object(opencode_panel, "opencode_public_path", side_effect=lambda directory, sid=None: f"/oc/?directory={directory}&session={sid}"),
+            patch.object(opencode_panel, "opencode_public_path", side_effect=lambda directory, sid=None, origin=None: f"/oc/?directory={directory}&session={sid}"),
             patch.object(opencode_panel, "create_launch_path", return_value="/api/fleet/sso?token=abc"),
         ):
             totp.totp_enabled.return_value = False
