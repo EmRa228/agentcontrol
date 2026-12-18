@@ -1,8 +1,11 @@
 """Route group: opencode."""
 
+import base64
+import re
 from pathlib import Path
+from urllib.parse import parse_qs, quote
 
-from flask import Blueprint
+from flask import Blueprint, redirect
 
 from . import _live
 
@@ -202,6 +205,15 @@ def opencode_proxy(subpath: str):
     denied = opencode_proxy_access()
     if denied is not None:
         return denied
+    # Resolve Inbox deep links on the server so they never depend on cached
+    # OpenCode service-worker HTML or app startup timing.
+    if request.method in {"GET", "HEAD"} and not subpath:
+        query = parse_qs(request.query_string.decode("ascii", errors="ignore"))
+        session_id = (query.get("session") or [""])[0].strip()
+        if session_id and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", session_id):
+            base = request.host_url.rstrip("/") + "/oc"
+            key = base64.urlsafe_b64encode(base.encode("utf-8")).decode("ascii").rstrip("=")
+            return redirect(f"/oc/server/{key}/session/{quote(session_id, safe='')}", code=302)
     web_root = opencode_panel.opencode_web_root()
     if request.method in {"GET", "HEAD"}:
         asset = safe_join(str(web_root), subpath)

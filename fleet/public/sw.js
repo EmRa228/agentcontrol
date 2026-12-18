@@ -94,7 +94,7 @@ self.addEventListener('push', (event) => {
     renotify: true,
     requireInteraction: Boolean(data.priority === 'high'),
     silent: data.sound === false,
-    icon: '/icons/icon-192.png',
+    icon: data.icon ? new URL(data.icon, self.location.origin).href : '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
     data: { v: 1, taskId, rev, intent: 'open', url: openUrl, serverName: data.serverName || '' },
     actions: taskId ? [

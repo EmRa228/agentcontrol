@@ -131,6 +131,18 @@ test('Durable Object SQLite facade supports statements and batches', async () =>
   assert.equal((await db.prepare("SELECT value FROM meta WHERE key='probe'").first()).value, 'ok2');
 });
 
+test('per-chat push icon endpoint returns distinct valid PNGs', async () => {
+  const env = fixture();
+  const a = await ac.worker.fetch(new Request('https://fleet.example.com/inbox-icon.png?server=s1&session=ses_a'), env);
+  const b = await ac.worker.fetch(new Request('https://fleet.example.com/inbox-icon.png?server=s1&session=ses_b'), env);
+  assert.equal(a.status, 200);
+  assert.equal(a.headers.get('content-type'), 'image/png');
+  const ba = new Uint8Array(await a.arrayBuffer());
+  const bb = new Uint8Array(await b.arrayBuffer());
+  assert.deepEqual([...ba.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.notDeepEqual([...ba], [...bb]);
+});
+
 test('Python/TypeScript HMAC signature vector matches', async () => {
   const secret = Buffer.alloc(32, 1).toString('base64url');
   const body = JSON.stringify({ title: 'سلام' });

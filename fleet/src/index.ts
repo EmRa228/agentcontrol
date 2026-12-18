@@ -1714,6 +1714,8 @@ export default {
       catch(e){if(e instanceof RegistryError)return json({error:e.message},409);throw e;}
     }
 
+    if (url.pathname === "/inbox-icon.png") return inboxIconResponse(url);
+
     // Service worker and manifest must be revalidated and served from root scope.
     if (url.pathname === "/sw.js" || url.pathname === "/manifest.webmanifest") {
       const assetResponse = await env.ASSETS.fetch(request);
@@ -1771,4 +1773,5 @@ export default {
 };
 
 import { InboxStore } from "./inbox_store";
+import { inboxIconResponse } from "./inbox_icon";
 export { InboxScheduler, InboxStore };

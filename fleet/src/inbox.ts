@@ -1410,9 +1410,15 @@ function privacyText(task: TaskLike, prefs: Record<string, any>, serverName?: st
   if (privacy === "minimal" || privacy === "status_only") {
     return { title: "AgentControl Fleet", body: base };
   }
-  const server = String(serverName || task.server_id || "Server").trim() || "Server";
-  const chat = String(task.title || "").trim() || task.session_id || "Untitled chat";
-  const reason = String(task.reason || "").replace(/\s+/g, " ").trim().slice(0, 160);
+  const stripOpenCode = (value: unknown) => String(value || "")
+    .replace(/\bopencode\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([·—,])/g, " $1")
+    .replace(/\s+(در|برای|از|with|in|on|at)\s*$/i, "")
+    .trim();
+  const server = stripOpenCode(serverName || task.server_id || "Server") || "Server";
+  const chat = stripOpenCode(task.title || "") || stripOpenCode(task.session_id) || "Untitled chat";
+  const reason = stripOpenCode(task.reason || "").slice(0, 160);
   const duration = formatTaskDuration(task);
   const shortId = task.session_id ? `#${task.session_id.slice(-6)}` : "";
   const statusLine = `${base}${reason ? ` — ${reason}` : ""}${duration ? ` · ${duration}` : ""}`;
@@ -1642,9 +1648,11 @@ async function sendChannel(
 
 function notificationPayload(task: any, prefs: Record<string, any>, rev: number, origin?: string, serverName?: string) {
   const text = privacyText(task, prefs, serverName);
-  const url = origin
-    ? `${origin}/?inboxTask=${encodeURIComponent(task.id)}&rev=${rev}&intent=open`
+  const base = (origin || "").replace(/\/$/, "");
+  const url = base
+    ? `${base}/?inboxTask=${encodeURIComponent(task.id)}&rev=${rev}&intent=open`
     : `/?inboxTask=${encodeURIComponent(task.id)}&rev=${rev}&intent=open`;
+  const icon = `${base}/inbox-icon.png?server=${encodeURIComponent(task.server_id || "")}&session=${encodeURIComponent(task.session_id || "")}`;
   const priority = URGENT_KINDS.has(task.state) || task.state === "permission" || task.state === "question";
   return {
     title: text.title,
@@ -1654,6 +1662,7 @@ function notificationPayload(task: any, prefs: Record<string, any>, rev: number,
     rev,
     intent: "open",
     url,
+    icon,
     serverId: task.server_id,
     serverName: serverName || task.server_id,
     priority: priority ? "high" : "normal",
@@ -1761,9 +1770,11 @@ async function deliverDigest(env: Env, rows: any[], tasks: any[], channels: Reco
       for (const row of rows) await markDelivery(env, row.id, "cancelled", "device_revoked");
       return;
     }
+    const origin = await publicOrigin(env);
     const result = await sendPushToDevice(env, deviceId, {
       title: "AgentControl Fleet", body: text, tag: `digest-${deviceId}`,
       taskId: null, rev: 0, intent: "inbox", url: "/?inbox=1",
+      icon: `${origin}/inbox-icon.png?server=${encodeURIComponent(task.server_id || "")}&session=${encodeURIComponent(task.session_id || "")}`,
       priority: "normal", sound: prefs.sound !== false,
     }, "normal");
     for (const row of rows) recordDeliveryResult(env, row, { ok: result.ok, retryable: result.retryable, code: result.status }, now);
