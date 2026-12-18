@@ -316,3 +316,9 @@ push subscriptions immediately.
 For a new server/panel upgrade no manual re-pair is needed unless the source was
 revoked; use **Rotate key** for key rotation and **Resync** to reset the local
 sequence/generation while preserving read/done history.
+
+Notifications now include the server name, chat title, result/reason and duration; tapping a
+push notification opens the chat, while the **Open Fleet** action focuses the task in Inbox.
+The in-app toast supports tap-to-open, Fleet button and swipe-left dismiss (dismiss does not
+mark a task done). Sessions opened inside the panel install directory are accepted by the
+one-click opener even when `scan_root` points elsewhere.
