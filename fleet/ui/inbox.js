@@ -593,6 +593,11 @@
 
   async function focusInboxTask(id, rev) {
     focusInbox();
+    if (id && rev) {
+      // Opening the Fleet inbox action is a reaction to the Fleet notification,
+      // so cancel any delayed Telegram/ntfy fallback without marking the task done.
+      try { await inboxAction(id, 'read', { expectedAttentionRev: rev }); } catch (_) {}
+    }
     let card = Array.from(document.querySelectorAll('.inbox-card')).find((el) => el.dataset.inboxId === id);
     if (!card) {
       await refreshInbox();
