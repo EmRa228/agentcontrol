@@ -31,6 +31,7 @@ DEFAULT_BACKUP: dict[str, Any] = {
         "auto_discover": True,
         "containers": [],  # explicit container list overrides discovery
         "skip": [],
+        "include_redis": False,  # opt-in: Redis is usually cache/ephemeral state
         "image_substrings": ["postgres", "pgvector", "mariadb", "mysql", "mongo", "redis"],
     },
     "restic": {
@@ -265,20 +266,38 @@ def apply_schedule(
         "agentcontrol-backup-verify.timer": (verify_schedule or DEFAULT_BACKUP["verify_schedule"], "schedule.conf"),
     }
     # Old releases wrote maintain.conf inside the daily timer directory, where
-    # systemd saw two Unit= targets and ignored the whole drop-in.
-    (base / "agentcontrol-backup.timer.d" / "maintain.conf").unlink(missing_ok=True)
+    # systemd saw two Unit= targets and ignored the whole drop-in. Only remove
+    # files that carry our ownership header.
+    legacy = base / "agentcontrol-backup.timer.d" / "maintain.conf"
+    if legacy.is_file() and _owned_dropin(legacy):
+        legacy.unlink(missing_ok=True)
     written: dict[str, str] = {}
     for unit, (calendar, filename) in units.items():
         directory = base / f"{unit}.d"
         content = _write_timer_dropin(directory, calendar, timezone)
         written[f"{unit}.d/{filename}"] = content
     if daemon_reload and os.environ.get("PANEL_DISABLE_BACKGROUND") != "1" and shutil.which("systemctl"):
-        subprocess.run(["systemctl", "daemon-reload"], check=False, capture_output=True)
-        subprocess.run(
-            ["systemctl", "try-restart", *units.keys()],
-            check=False, capture_output=True,
-        )
+        _systemctl_checked(["systemctl", "daemon-reload"])
+        _systemctl_checked(["systemctl", "try-restart", *units.keys()])
     return written
+
+
+def _owned_dropin(path: Path) -> bool:
+    try:
+        first = path.read_text(encoding="utf-8").splitlines()[0]
+    except (OSError, IndexError):
+        return False
+    return first.startswith("# Written by agentcontrol")
+
+
+def _systemctl_checked(cmd: list[str]) -> None:
+    try:
+        result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"systemctl failed: {type(exc).__name__}") from exc
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()
+        raise RuntimeError(f"systemctl {cmd[1]} failed: {detail[-1][:200] if detail else result.returncode}")
 
 
 def remove_schedule_dropins(*, systemd_dir: Path | None = None) -> None:
@@ -289,8 +308,15 @@ def remove_schedule_dropins(*, systemd_dir: Path | None = None) -> None:
         "agentcontrol-backup-verify.timer.d",
     ):
         target = base / name
-        if target.is_dir():
-            shutil.rmtree(target, ignore_errors=True)
+        if not target.is_dir():
+            continue
+        for path in target.iterdir():
+            if path.is_file() and _owned_dropin(path):
+                path.unlink(missing_ok=True)
+        try:
+            target.rmdir()
+        except OSError:
+            pass  # keep directory if foreign files remain
 
 
 def set_timers_enabled(enabled: bool) -> None:
@@ -301,10 +327,9 @@ def set_timers_enabled(enabled: bool) -> None:
     if not systemctl:
         return
     action = ["enable", "--now"] if enabled else ["disable", "--now"]
-    subprocess.run(
+    _systemctl_checked(
         [systemctl, *action, "agentcontrol-backup.timer", "agentcontrol-backup-maintain.timer",
-         "agentcontrol-backup-verify.timer"],
-        check=False, capture_output=True,
+         "agentcontrol-backup-verify.timer"]
     )
 
 
@@ -319,10 +344,13 @@ def timer_state() -> dict[str, Any]:
         ("agentcontrol-backup-maintain.timer", "next_maintain"),
         ("agentcontrol-backup-verify.timer", "next_verify"),
     ):
-        result = subprocess.run(
-            ["systemctl", "show", name, "--property=NextElapseUSecRealtime,LoadState", "--no-pager"],
-            capture_output=True, text=True, timeout=5,
-        )
+        try:
+            result = subprocess.run(
+                ["systemctl", "show", name, "--property=NextElapseUSecRealtime,LoadState", "--no-pager"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
         values = dict(
             line.split("=", 1) for line in result.stdout.splitlines() if "=" in line
         )
@@ -367,6 +395,8 @@ def discover_databases(backup_cfg: dict[str, Any], *, strict=False) -> list[dict
     dbs_cfg = backup_cfg.get("databases") or {}
     explicit = [str(c) for c in (dbs_cfg.get("containers") or []) if str(c).strip()]
     skip = {str(c) for c in (dbs_cfg.get("skip") or [])}
+    include_redis = bool(dbs_cfg.get("include_redis", False))
+    ignored: set[str] = set()
     substrings = [str(s).lower() for s in (dbs_cfg.get("image_substrings") or DEFAULT_BACKUP["databases"]["image_substrings"])]
     containers = explicit
     if not containers and dbs_cfg.get("auto_discover", True):
@@ -397,8 +427,11 @@ def discover_databases(backup_cfg: dict[str, Any], *, strict=False) -> list[dict
         elif "mongo" in image:
             engine = "mongo"
         elif "redis" in image:
+            if not include_redis:
+                ignored.add(name)
+                continue
             engine = "redis"
         if engine:
             found.append({"container": name, "image": image, "engine": engine})
-    if strict and set(explicit)-skip-{r["container"] for r in found}:raise ValueError("Database missing")
+    if strict and set(explicit)-skip-ignored-{r["container"] for r in found}:raise ValueError("Database missing")
     return found

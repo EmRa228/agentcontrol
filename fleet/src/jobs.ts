@@ -136,6 +136,7 @@ async function advanceCopy(db:D1Database,job:{id:string;options:string},copy:Cop
   });
  }
  const states=(await rows()).map(t=>t.stage);
- const stage=states.includes('queued')?'running':states.includes('unknown')?'unknown':states.every(s=>s==='applied')?'succeeded':states.includes('applied')?'partial':states.every(s=>s==='cancelled')?'cancelled':'failed';
+ const hardFailure=states.some(s=>!['applied','partial','cancelled'].includes(s));
+ const stage=states.includes('queued')?'running':states.includes('unknown')?'unknown':states.every(s=>s==='applied')?'succeeded':states.every(s=>s==='cancelled')?'cancelled':!hardFailure&&states.some(s=>s==='applied'||s==='partial')?'partial':'failed';
  await q('UPDATE jobs SET stage=?,lease=0,updated_at=? WHERE id=?',stage,Date.now(),job.id).run();
 }

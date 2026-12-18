@@ -84,6 +84,7 @@ Settings → Backup via timer drop-ins).
 | `databases.auto_discover` | `true` | find DB containers automatically |
 | `databases.containers` | `[]` | explicit list overrides discovery |
 | `databases.skip` | `[]` | container names to skip |
+| `databases.include_redis` | `false` | opt-in Redis dumps; excluded by default because Redis is usually cache/ephemeral state |
 | `databases.image_substrings` | postgres, pgvector, mariadb, mysql, mongo, redis | discovery matchers |
 | `restic.repository` | `""` | `s3:` / `sftp:` / `rest:` / local path |
 | `restic.password` | `""` | repo password (prefer `env_file`) |

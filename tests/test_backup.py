@@ -78,7 +78,10 @@ class BackupConfigTests(unittest.TestCase):
             base = Path(tmp) / "timers"
             legacy = base / "agentcontrol-backup.timer.d"
             legacy.mkdir(parents=True)
-            (legacy / "maintain.conf").write_text("[Timer]\nUnit=agentcontrol-backup-maintain.timer\n")
+            (legacy / "maintain.conf").write_text(
+                "# Written by agentcontrol — do not edit (panel Settings → Backup)\n"
+                "[Timer]\nUnit=agentcontrol-backup-maintain.timer\n"
+            )
             written = backup_config.apply_schedule(
                 "*-*-* 03:00:00", "Sun *-*-* 05:00:00", "Asia/Tehran",
                 verify_schedule="Sun *-*-* 06:00:00",
@@ -115,6 +118,49 @@ class BackupConfigTests(unittest.TestCase):
             self.assertTrue((Path(tmp) / "agentcontrol-backup.timer.d" / "schedule.conf").is_file())
             self.assertTrue((Path(tmp) / "agentcontrol-backup-maintain.timer.d" / "schedule.conf").is_file())
             self.assertTrue((Path(tmp) / "agentcontrol-backup-verify.timer.d" / "schedule.conf").is_file())
+
+    def test_foreign_legacy_dropin_and_files_are_preserved(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "timers"
+            legacy = base / "agentcontrol-backup.timer.d"
+            legacy.mkdir(parents=True)
+            foreign = legacy / "maintain.conf"
+            foreign.write_text("[Timer]\nOnCalendar=daily\n")
+            backup_config.apply_schedule(
+                "*-*-* 03:00:00", "Sun *-*-* 05:00:00",
+                systemd_dir=base, daemon_reload=False,
+            )
+            self.assertTrue(foreign.exists())
+            backup_config.remove_schedule_dropins(systemd_dir=base)
+            self.assertTrue(foreign.exists())
+            self.assertFalse((legacy / "schedule.conf").exists())
+            with patch.dict(os.environ, {"PANEL_DISABLE_BACKGROUND": "0"}), \
+                 patch.object(backup_config.shutil, "which", return_value="/bin/systemctl"), \
+                 patch.object(backup_config.subprocess, "run") as run:
+                run.return_value = type("R", (), {"returncode": 1, "stdout": "", "stderr": "boom"})()
+                with self.assertRaisesRegex(RuntimeError, "systemctl daemon-reload failed"):
+                    backup_config.apply_schedule("*-*-* 03:00:00", "Sun *-*-* 05:00:00",
+                                                 systemd_dir=base, daemon_reload=True)
+
+    def test_timer_update_failure_is_raised(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"PANEL_DISABLE_BACKGROUND": "0"}), \
+             patch.object(backup_config.shutil, "which", return_value="/bin/systemctl"), \
+             patch.object(backup_config.subprocess, "run") as run:
+            run.return_value = type("R", (), {"returncode": 1, "stdout": "", "stderr": "denied"})()
+            with self.assertRaisesRegex(RuntimeError, "systemctl enable failed"):
+                backup_config.set_timers_enabled(True)
+
+    def test_redis_is_opt_in(self):
+        from unittest.mock import patch
+        cfg = backup_config.normalize_backup({"databases": {"auto_discover": False, "containers": ["r"]}})
+        self.assertFalse(cfg["databases"]["include_redis"])
+        with patch.object(backup_config, "container_image", return_value="redis:7"):
+            self.assertEqual(backup_config.discover_databases(cfg, strict=True), [])
+            cfg["databases"]["include_redis"] = True
+            found = backup_config.discover_databases(cfg, strict=True)
+        self.assertEqual([item["engine"] for item in found], ["redis"])
 
     def test_discover_uses_explicit_list(self):
         cfg = backup_config.normalize_backup(

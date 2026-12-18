@@ -2146,7 +2146,9 @@ import {settingsNavigation} from './settings-nav.js';
 
         const c = data.config || {};
         const restic = c.restic || {};
+        const dbs = c.databases || {};
         document.getElementById('bk-enabled').checked = c.enabled !== false;
+        document.getElementById('bk-include-redis').checked = dbs.include_redis === true;
         document.getElementById('bk-schedule').value = c.schedule || '';
         document.getElementById('bk-timezone').value = c.timezone || '';
         document.getElementById('bk-maintain-schedule').value = c.maintain_schedule || '';
@@ -2206,6 +2208,9 @@ import {settingsNavigation} from './settings-nav.js';
         dump_dir: val('bk-dump-dir') || '/var/backups/agentcontrol',
         keep_dumps_days: num('bk-keep-dumps', 7),
         healthcheck_url: val('bk-healthcheck'),
+        databases: {
+          include_redis: document.getElementById('bk-include-redis').checked,
+        },
         restic: {
           repository: val('bk-repository'),
           password: document.getElementById('bk-password').value,

@@ -1090,6 +1090,7 @@
         <div class="nc-body">
           <div class="settings-row">
             <label class="settings-check" style="margin:0"><input type="checkbox" id="bk-enabled"> Enable nightly backup (cron timers)</label>
+            <label class="settings-check" style="margin:0"><input type="checkbox" id="bk-include-redis"> Include Redis (opt-in for persistent data)</label>
           </div>
           <div class="settings-row">
             <input id="bk-schedule" placeholder="Schedule (systemd OnCalendar, e.g. *-*-* 02:15:00)" style="flex:2">
@@ -1124,7 +1125,7 @@
             <input id="bk-dump-dir" placeholder="Dump directory (/var/backups/agentcontrol)" style="flex:2">
             <input id="bk-healthcheck" placeholder="Healthcheck ping URL (optional)" style="flex:2">
           </div>
-          <p class="settings-note" style="margin:6px 0 0">Database containers are auto-discovered (postgres, pgvector, mariadb, mysql, mongo, redis) and dumped via docker exec — no runner image, nothing to build.</p>
+          <p class="settings-note" style="margin:6px 0 0">Database containers are auto-discovered (postgres, pgvector, mariadb, mysql, mongo) and dumped via docker exec — no runner image, nothing to build. Redis is excluded by default because it usually holds cache/ephemeral state; enable it only when Redis stores data you need to restore.</p>
           <p id="bk-msg" class="err"></p>
         </div>
       </div>

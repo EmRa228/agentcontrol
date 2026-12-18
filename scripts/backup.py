@@ -94,7 +94,7 @@ def log(message: str) -> None:
         pass
 
 
-LOCK = Path(os.environ.get("STATE_DIR", "/var/lib/agentcontrol")) / "backup.lock"
+LOCK = Path(os.environ.get("STATE_DIR", "/var/lib/agentcontrol")) / "backup.lock.flock"
 
 
 _lock_fd=None
@@ -103,12 +103,15 @@ def take_lock() -> bool:
     import fcntl
     global _lock_fd
     LOCK.parent.mkdir(parents=True,exist_ok=True)
-    fd=LOCK.with_suffix('.flock').open('a')
+    fd=LOCK.open('a')
     try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:
         fd.close();return False
+    fd.seek(0)
+    fd.truncate()
+    fd.write(str(os.getpid()))
+    fd.flush()
     _lock_fd=fd
-    LOCK.write_text(str(os.getpid()))
     return True
 
 
@@ -257,12 +260,26 @@ def run_dumps(backup_cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
     return results, all_ok
 
 
-def restic_backup(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool, str]:
-    if not env.get("RESTIC_REPOSITORY"):
-        return False, "no RESTIC_REPOSITORY configured"
+def restic_unlock(env: dict[str, str]) -> tuple[bool, str]:
+    """Remove only stale restic locks (active locks are refreshed by restic)."""
     restic = shutil.which("restic") or "/usr/bin/restic"
     if not Path(restic).is_file():
         return False, "restic binary not found"
+    code, out = run([restic, "unlock"], env=env, timeout=300)
+    if code != 0:
+        return False, "restic unlock failed"
+    return True, out
+
+
+def restic_backup(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool, str]:
+    if not env.get("RESTIC_REPOSITORY"):
+        return False, "no RESTIC_REPOSITORY configured"
+    if not Path(shutil.which("restic") or "/usr/bin/restic").is_file():
+        return False, "restic binary not found"
+    restic = shutil.which("restic") or "/usr/bin/restic"
+    unlocked, _ = restic_unlock(env)
+    if not unlocked:
+        return False, "restic unlock failed"
     cmd = [restic, "backup", "--tag", f"host:{(os.uname().nodename or 'host')[:63]}", "--tag", "automated", "--tag", "agentcontrol:backup"]
     excludes = str((backup_cfg.get("restic") or {}).get("excludes_file") or "")
     if excludes and Path(excludes).is_file():
@@ -277,7 +294,7 @@ def restic_backup(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool
             snapshot=next((e.get('snapshot_id') for e in map(json.loads,f) if e.get('message_type')=='summary'),None)
         if not snapshot:return False,'missing snapshot id'
         listing=Path(tmp)/'ls'
-        stream([restic,'ls','--json',snapshot,str(root)],listing,300,env=env)
+        stream([restic,'ls','--recursive','--json',snapshot,str(root)],listing,300,env=env)
         expected={str(p):p.stat().st_size for p in root.rglob('*') if p.is_file()}
         with listing.open() as f:
             for node in map(json.loads,f):
@@ -292,6 +309,11 @@ def restic_maintain(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bo
     if not env.get("RESTIC_REPOSITORY"):
         return False, "no RESTIC_REPOSITORY configured"
     restic = shutil.which("restic") or "/usr/bin/restic"
+    if not Path(restic).is_file():
+        return False, "restic binary not found"
+    unlocked, _ = restic_unlock(env)
+    if not unlocked:
+        return False, "restic unlock failed"
     restic_cfg = backup_cfg.get("restic") or {}
     cmd = [
         restic, "forget",
@@ -339,6 +361,11 @@ def restic_verify(backup_cfg: dict[str, Any], env: dict[str, str]) -> tuple[bool
     if not env.get("RESTIC_REPOSITORY"):
         return False, "no RESTIC_REPOSITORY configured"
     restic = shutil.which("restic") or "/usr/bin/restic"
+    if not Path(restic).is_file():
+        return False, "restic binary not found"
+    unlocked, _ = restic_unlock(env)
+    if not unlocked:
+        return False, "restic unlock failed"
     restic_cfg = backup_cfg.get("restic") or {}
     mode = str(restic_cfg.get("verify_mode") or "snapshots")
     state=Path(os.environ.get('STATE_DIR','/var/lib/agentcontrol'))
@@ -616,7 +643,6 @@ def main() -> int:
         return 1
     finally:
         try:
-            LOCK.unlink(missing_ok=True)
             _lock_fd.close()
         except OSError:
             pass

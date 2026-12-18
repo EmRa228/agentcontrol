@@ -82,6 +82,18 @@ class BackupRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_backup_settings_reports_timer_failure(self):
+        from unittest.mock import patch
+        from panel import backup_config
+        with patch.object(backup_config, 'set_timers_enabled', side_effect=RuntimeError('systemctl enable failed')):
+            response = self.client.post(
+                '/api/backup/settings',
+                headers={**self.headers, 'Content-Type': 'application/json'},
+                json={'restic': {'repository': 's3:https://example/bucket'}},
+            )
+        self.assertEqual(response.status_code, 500)
+        self.assertIn('timer update failed', response.get_json()['error'])
+
     def test_backup_run_while_locked_rejected(self):
         from unittest.mock import patch
         from panel import backup_config

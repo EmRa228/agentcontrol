@@ -100,6 +100,14 @@ test('copy leases, no stored secrets, cancellation only before write',async()=>{
  await ac.advance(env,null,task);await ac.jobStatus(env,id,true);await ac.advance(env,null,task);
  assert.deepEqual(seen,['b','c','d']);assert.equal((await (await ac.jobStatus(env,id)).json()).stage,'partial');
 });
+test('copy reports partial when every destination is partially applied',async()=>{
+ const env=fixture();env.KV.set('servers',JSON.stringify({servers:['a','b','c'].map(server)}));await ac.migrateRegistry(env,false);env.REGISTRY='d1';
+ const ref={server:'a',components:['model_store'],credential_ids:[],restart:false,fingerprint:await ac.fingerprint(env,{value:'fixture'})};
+ const id=(await (await ac.enqueueCopy(env,['b','c'],ref,'2'.repeat(32))).json()).id;
+ const task=async()=>async()=>'partial';
+ await ac.advance(env,null,task);
+ assert.equal((await (await ac.jobStatus(env,id)).json()).stage,'partial');
+});
 test('rotation preserves readable data; bad key cannot erase registry',async()=>{
  const env=fixture();env.KV.set('servers',JSON.stringify({servers:[server('x')]}));await ac.migrateRegistry(env,false);
  env.REGISTRY='rotate';env.PREVIOUS_ENC_KEY=env.FLEET_ENC_KEY;env.FLEET_ENC_KEY=Buffer.alloc(32,4).toString('base64');env.KEY_VERSION='2';

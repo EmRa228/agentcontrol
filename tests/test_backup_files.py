@@ -92,13 +92,45 @@ class Files(unittest.TestCase):
     def test_restore(self):
         env={**os.environ,'RESTIC_PASSWORD':'disposable','RESTIC_REPOSITORY':str(self.root/'repo'),'RESTIC_CACHE_DIR':str(self.root/'cache')}
         subprocess.run(['restic','init'],env=env,check=True,stdout=subprocess.DEVNULL)
-        run=self.root/'sample';run.mkdir();(run/'file').write_bytes(b'data');manifest(run,[])
+        run=self.root/'sample';run.mkdir();(run/'file').write_bytes(b'data')
+        nested=run/'nested';nested.mkdir();(nested/'deep.bin').write_bytes(b'nested-data')
+        manifest(run,[])
         cfg={'restic':{'paths':[str(run)]},'_run':run}
         ok,msg=backup.restic_backup(cfg,env)
         self.assertTrue(backup.restic_verify(cfg,env)[0])
         self.assertTrue(ok,msg)
         subprocess.run(['restic','restore',msg.split()[-1],'--target',str(self.root/'restore')],env=env,check=True,stdout=subprocess.DEVNULL)
         self.assertEqual((self.root/'restore'/run.relative_to('/')/'file').read_bytes(),b'data')
+        self.assertEqual((self.root/'restore'/run.relative_to('/')/'nested'/'deep.bin').read_bytes(),b'nested-data')
+
+    def test_backup_lock_path_matches_panel_check(self):
+        from unittest.mock import patch
+        from panel import backup_config
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(backup, 'LOCK', Path(tmp) / 'backup.lock.flock'), \
+             patch.object(backup, '_lock_fd', None):
+            self.assertTrue(backup.take_lock())
+            try:
+                self.assertTrue(backup_config.backup_running(tmp))
+            finally:
+                backup._lock_fd.close()
+                backup._lock_fd = None
+            self.assertFalse(backup_config.backup_running(tmp))
+
+    def test_restic_operations_remove_stale_locks_first(self):
+        from unittest.mock import patch
+        calls=[]
+        def fake_run(cmd, env=None, timeout=0):
+            calls.append(cmd[1])
+            return (0, '')
+        with patch.object(backup, 'run', side_effect=fake_run), \
+             patch.object(backup.Path, 'is_file', return_value=True), \
+             patch.object(backup.shutil, 'which', return_value='/usr/bin/restic'):
+            self.assertTrue(backup.restic_maintain({'restic': {}}, {'RESTIC_REPOSITORY': 'local'})[0])
+            self.assertEqual(calls[:2], ['unlock', 'forget'])
+            with patch.object(backup, 'run', return_value=(1, 'lock failed')):
+                self.assertEqual(backup.restic_unlock({'RESTIC_REPOSITORY': 'local'}),
+                                 (False, 'restic unlock failed'))
 
     @unittest.skipUnless(shutil.which('restic'),'restic unavailable')
     def test_restic_retention_groups_variable_dump_paths(self):

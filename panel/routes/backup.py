@@ -81,6 +81,7 @@ def _save_backup_settings(payload: dict) -> tuple[dict, int]:
         return {"error": "; ".join(problems)}, 400
     save_config_patch({"backup": current})
     schedule_error = None
+    timer_error = None
     try:
         apply_backup_schedule()
     except Exception as exc:  # noqa: BLE001
@@ -89,14 +90,19 @@ def _save_backup_settings(payload: dict) -> tuple[dict, int]:
     try:
         backup_mod.set_timers_enabled(bool(current.get("enabled", True)))
     except Exception as exc:  # noqa: BLE001
+        timer_error = str(exc)
         audit_log.record(STORE, "backup.settings", target="backup", detail=f"timer update failed: {exc}")
     audit_log.record(
         STORE, "backup.settings", target="backup",
         detail={"schedule": current.get("schedule"), "maintain": current.get("maintain_schedule"),
                 "verify": current.get("verify_schedule")},
     )
-    if schedule_error:
-        return {"ok": False, "error": f"Backup saved, but schedule update failed: {schedule_error}",
+    if schedule_error or timer_error:
+        failed = "; ".join(part for part in (
+            f"schedule update failed: {schedule_error}" if schedule_error else "",
+            f"timer update failed: {timer_error}" if timer_error else "",
+        ) if part)
+        return {"ok": False, "error": f"Backup saved, but {failed}",
                 "backup": backup_mod.backup_public_view(current)}, 500
     return {"ok": True, "backup": backup_mod.backup_public_view(current)}, 200
 

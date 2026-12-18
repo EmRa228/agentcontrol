@@ -212,7 +212,14 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   `journalctl -u agentcontrol-backup.service`, `state_dir/backup.log`.
 - Discovered DB containers: `scripts/backup.py discover`. Engines: postgres /
   pgvector (`pg_dump -Fc` + globals), mariadb / mysql (all-databases dump),
-  mongo (archive), redis (`BGSAVE`; volume file is in the restic paths).
+  mongo (archive), and opt-in redis (`BGSAVE`; volume file is in the restic
+  paths). Redis is excluded by default (`backup.databases.include_redis: false`)
+  because it usually holds cache/ephemeral state; enable the checkbox in
+  Settings → Backup only when Redis holds data that must be restored.
+- Restic operations first run `restic unlock` (removes only stale locks; active
+  locks are refreshed by running restic processes). Post-backup validation uses
+  `restic ls --recursive` so nested dump paths are checked. The cross-process
+  backup lock is `state_dir/backup.lock.flock` for both the script and panel API.
 - Each run has `dump_dir/<UTC-run>/<container>/` plus `manifest.json` with
   timestamps, engine, sizes, counts and SHA-256; `state.tar.gz` contains
   `/etc/agentcontrol` and WAL-consistent `panel.db`/`sessions.db` backups.
