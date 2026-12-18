@@ -3,7 +3,7 @@
 import type { Env, StoredServer } from "./index";
 import { json } from "./http";
 import { databaseFor } from "./inbox_store";
-import { readServers } from "./registry";
+import { readServers, unlock } from "./registry";
 import {
   protectSecret,
   revealSecret,
@@ -1638,6 +1638,82 @@ function nextRetryDelay(attempts: number, retryAfter?: string | null): number {
   return ms + Math.floor(Math.random() * 500);
 }
 
+function inboxAuthHeaders(server: StoredServer): Record<string, string> {
+  if (server.credential && server.credentialType === "panel-session") {
+    return { "X-AgentControl-Session": server.credential };
+  }
+  if (server.password.startsWith("ac_")) {
+    return { "X-AgentControl-Token": server.password };
+  }
+  if (server.credential && server.credentialType === "token") {
+    return { "X-AgentControl-Token": server.credential };
+  }
+  return { "X-AgentControl-Auth": server.password };
+}
+
+async function relayNtfyThroughPanel(
+  env: Env,
+  serverId: string,
+  config: Record<string, any>,
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; retryable: boolean; code: string; status?: number; detail?: string } | null> {
+  let servers: StoredServer[];
+  try { servers = await readServers(env.KV, env); } catch { return null; }
+  const available = servers.filter((server) => !server.paused);
+  const server = available.find((candidate) => candidate.id === serverId) || available[0];
+  if (!server) return null;
+  let unlocked: StoredServer;
+  try { unlocked = await unlock(server, env); } catch {
+    return { ok: false, retryable: true, code: "relay_auth_error" };
+  }
+  const base = server.url.replace(/\/$/, "");
+  const httpsBase = base.startsWith("http://") ? `https://${base.slice("http://".length)}` : "";
+  const body = JSON.stringify({
+    url: String(config.url || "https://ntfy.sh").replace(/\/$/, ""),
+    topic: String(config.topic || ""),
+    token: String(config.token || ""),
+    payload,
+  });
+  const init: RequestInit = {
+    method: "POST",
+    headers: { ...inboxAuthHeaders(unlocked), "Content-Type": "application/json", Accept: "application/json" },
+    body,
+    redirect: "manual",
+    signal: AbortSignal.timeout(12000),
+  };
+  let res: Response;
+  try {
+    res = await fetch(`${base}/api/agent-inbox/relay/ntfy`, init);
+    if (httpsBase && [400, 301, 302, 307, 308].includes(res.status)) {
+      res = await fetch(`${httpsBase}/api/agent-inbox/relay/ntfy`, init);
+    }
+  } catch (error) {
+    return {
+      ok: false, retryable: true, code: "relay_network",
+      detail: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    };
+  }
+  if (res.status === 404) return null; // older panel: fall back to direct publish
+  if (res.status >= 300 && res.status < 400) return { ok: false, retryable: false, code: "redirect", status: res.status };
+  if (!res.ok) {
+    return {
+      ok: false,
+      retryable: res.status === 429 || res.status >= 500,
+      code: `relay_http_${res.status}`,
+      status: res.status,
+    };
+  }
+  const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (data.ok === true) return { ok: true, retryable: false, code: "delivered", status: Number(data.status || 200) };
+  return {
+    ok: false,
+    retryable: Boolean(data.retryable),
+    code: String(data.code || "relay_failed").slice(0, 120),
+    status: Number(data.status || res.status),
+    detail: String(data.detail || "").slice(0, 240),
+  };
+}
+
 async function sendChannel(
   env: Env,
   channels: Record<string, any>,
@@ -1708,6 +1784,10 @@ async function sendChannel(
         },
       ];
     }
+    // ntfy.sh rate-limits the shared Cloudflare Worker egress (HTTP 429).
+    // Relay through a paired panel's own IP first, then fall back to direct.
+    const relayed = await relayNtfyThroughPanel(env, String(task?.server_id || ""), config, payload);
+    if (relayed) return relayed;
     let res: Response;
     try {
       res = await fetch(`${base}/`, {

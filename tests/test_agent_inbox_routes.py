@@ -85,6 +85,53 @@ class InboxRouteTests(unittest.TestCase):
             # single use: the second click is rejected
             self.assertEqual(self.client.get(f"/api/fleet/sso?token={token}").status_code, 401)
 
+    def test_ntfy_relay_forwards_prepared_payload(self):
+        captured = {}
+
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit=-1):
+                return b'{"event":"message"}'
+
+        class FakeOpener:
+            def open(self, req, timeout=0):
+                captured["url"] = req.full_url
+                captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+                captured["body"] = json.loads(req.data.decode("utf-8"))
+                captured["timeout"] = timeout
+                return FakeResponse()
+
+        with patch("panel.routes.inbox.urllib.request.build_opener", return_value=FakeOpener()):
+            response = self.client.post(
+                "/api/agent-inbox/relay/ntfy",
+                headers=self.headers,
+                json={
+                    "url": "https://ntfy.example.test",
+                    "topic": "private_topic",
+                    "token": "tk_secret",
+                    "payload": {"title": "Chat · Server", "message": "ready", "priority": 3},
+                },
+            )
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+            self.assertEqual(response.get_json()["ok"], True)
+            self.assertEqual(captured["url"], "https://ntfy.example.test/")
+            self.assertEqual(captured["headers"]["authorization"], "Bearer tk_secret")
+            self.assertEqual(captured["body"]["topic"], "private_topic")
+            self.assertEqual(captured["body"]["title"], "Chat · Server")
+        bad = self.client.post(
+            "/api/agent-inbox/relay/ntfy",
+            headers=self.headers,
+            json={"url": "http://ntfy.example.test", "topic": "private_topic", "payload": {}},
+        )
+        self.assertEqual(bad.status_code, 400)
+
     def test_open_allows_sessions_inside_panel_install_directory(self):
         repo = Path(self.tmp.name) / "agentcontrol-repo"
         repo.mkdir(exist_ok=True)

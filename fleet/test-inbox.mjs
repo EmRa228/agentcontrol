@@ -13,6 +13,7 @@ const bundle = await build({
       "export * from './src/inbox'",
       "export * from './src/webpush'",
       "export * from './src/inbox_store'",
+      "export * from './src/registry'",
       "export {default as worker} from './src/index'",
     ].join(';'),
   },
@@ -331,6 +332,30 @@ test('ntfy channel test uses manual redirects and posts to HTTPS topic', async (
   const payload = JSON.parse(captured.init.body);
   assert.equal(payload.topic, 'private_topic');
   assert.equal(payload.title, 'AgentControl Fleet test');
+});
+
+test('ntfy relays through a paired panel to avoid Cloudflare egress rate limits', async () => {
+  const env = fixture();
+  await ac.saveServer(env, [{ id: 'srv-1', name: 'IR', url: 'https://panel.example.test', password: '', credential: 'ac_server_token', credentialType: 'token', addedAt: 1 }], 'srv-1', 'create');
+  const headers = { 'X-Fleet-Password': 'fixture-password', Origin: 'https://fleet.example.com', 'Content-Type': 'application/json' };
+  await ac.worker.fetch(new Request('https://fleet.example.com/api/fleet/inbox/channels', {
+    method: 'PUT', headers, body: JSON.stringify({ ntfy: { enabled: true, url: 'https://ntfy.sh', topic: 'private_topic' } }),
+  }), env);
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return Response.json({ ok: true, retryable: false, code: 'delivered', status: 200 });
+  };
+  const res = await ac.worker.fetch(new Request('https://fleet.example.com/api/fleet/inbox/channels/test', {
+    method: 'POST', headers, body: JSON.stringify({ channel: 'ntfy' }),
+  }), env);
+  assert.equal(res.status, 200, await res.text());
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://panel.example.test/api/agent-inbox/relay/ntfy');
+  assert.equal(calls[0].init.headers['X-AgentControl-Token'], 'ac_server_token');
+  const relayed = JSON.parse(calls[0].init.body);
+  assert.equal(relayed.topic, 'private_topic');
+  assert.equal(relayed.payload.title, 'AgentControl Fleet test');
 });
 
 test('web push encryption and VAPID request are valid', async () => {

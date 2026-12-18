@@ -10,6 +10,8 @@ import os
 import re
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
@@ -294,6 +296,67 @@ def api_agent_inbox_open():
             "public_base": request.host_url.rstrip("/"),
         }
     )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+@bp.post("/api/agent-inbox/relay/ntfy")
+def api_agent_inbox_relay_ntfy():
+    """Publish a prepared ntfy payload from the panel's own egress IP.
+
+    The Fleet Worker's shared Cloudflare egress is frequently rate-limited
+    (HTTP 429) by ntfy.sh. Fleet authenticates this relay with the server's
+    normal panel credential; the ntfy token is forwarded only over HTTPS and
+    never stored here.
+    """
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Expected object"}), 400
+    base = str(data.get("url") or "https://ntfy.sh").strip().rstrip("/")
+    topic = str(data.get("topic") or "").strip()
+    token = str(data.get("token") or "").strip()
+    payload = data.get("payload")
+    if not base.startswith("https://") or not topic or not re.fullmatch(r"[-_A-Za-z0-9]{1,64}", topic):
+        return jsonify({"error": "Invalid ntfy URL or topic"}), 400
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Expected payload object"}), 400
+    body_payload = dict(payload)
+    body_payload["topic"] = topic
+    body = json.dumps(body_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    headers = {"Content-Type": "application/json; charset=utf-8", "User-Agent": "AgentControl-Inbox/1"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(f"{base}/", data=body, headers=headers, method="POST")
+    opener = urllib.request.build_opener(_NoRedirect)
+    status = 0
+    detail = ""
+    retry_after = ""
+    try:
+        with opener.open(req, timeout=9) as response:
+            status = int(response.status or 200)
+            detail = response.read(512).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        status = int(exc.code)
+        retry_after = str(exc.headers.get("Retry-After") or "")
+        try:
+            detail = exc.read(512).decode("utf-8", errors="replace")
+        except Exception:
+            detail = ""
+    except Exception as exc:
+        return jsonify({"ok": False, "retryable": True, "code": "network", "detail": str(exc)[:240]})
+    if 300 <= status < 400:
+        return jsonify({"ok": False, "retryable": False, "code": "redirect", "status": status, "detail": detail[:240]})
+    if status == 429 or status >= 500:
+        code = f"http_{status}"
+        if retry_after:
+            code = f"{code}:retry_after={retry_after}"
+        return jsonify({"ok": False, "retryable": True, "code": code, "status": status, "detail": detail[:240]})
+    if status < 200 or status >= 300:
+        return jsonify({"ok": False, "retryable": False, "code": f"http_{status}", "status": status, "detail": detail[:240]})
+    return jsonify({"ok": True, "retryable": False, "code": "delivered", "status": status})
 
 
 @bp.post("/api/agent-inbox/bridge/presence")

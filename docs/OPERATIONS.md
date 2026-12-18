@@ -370,10 +370,26 @@ outbox unacked rows are cleared and current state is re-sent; Fleet task
 read/done history is preserved). Never delete the local pairing secret while
 trying to debug—revoke and re-pair explicitly.
 
+Panel `/oc/` is network-first for the app shell: the panel serves an inert
+`/oc/sw.js` that clears OpenCode's precached shell and reloads controlled tabs
+once after an update, so navigation always gets the bridge (deep links, presence
+and mobile viewport sizing). Fleet polls `/api/version` against the build
+version embedded in the page and reloads automatically after a deploy (with a
+short guard against reload loops); it does not depend on a Service Worker
+change. ntfy publishes through a paired panel's `/api/agent-inbox/relay/ntfy`
+using the panel's own egress IP when available because ntfy.sh rate-limits the
+shared Cloudflare Worker IP pool (`HTTP 429`); direct publish is only a fallback.
+Fleet → Inbox settings → **Delivery diagnostics** shows recent delivery rows,
+ntfy configuration presence, scheduler alarm and last error codes (including
+`http_429`, `seen`, `state_changed`, `preferences`).
+
 Known operational constraints: sessions are matched to allowed panel project
 directories (`scan_root`/`list_folders`), Cursor workers report end-of-task as
 unsupported because there is no verified task outcome API, and WebPush delivery
 is at-least-once across provider timeouts (use stable tags and Inbox state).
 OpenCode `2.4.6` is pinned while the local built web assets may report `2.4.1`;
 the watcher negotiates via `/api/info` and the documented V2 event schema and does
-not force an upgrade.
+not force an upgrade. OpenCode intentionally persists unsent per-session drafts
+(text and attachments) in browser storage; once the composer toolbar is visible
+they can be sent or removed, and notification deep links open that same session
+with its existing timeline and draft.
