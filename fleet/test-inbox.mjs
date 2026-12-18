@@ -277,6 +277,7 @@ test('smart dispatch delivers Web Push and never repeats after read/done', async
   assert.equal(res.status, 200);
   assert.equal(pushes.length, 1);
   assert.equal(pushes[0].url, sub.endpoint);
+  assert.equal(pushes[0].init.redirect, 'manual');
   const authHeader = pushes[0].init.headers.Authorization;
   assert.match(authHeader, /^vapid t=/);
   const tasks = await (await ac.worker.fetch(new Request('https://fleet.example.com/api/fleet/inbox/tasks', { headers: { 'X-Fleet-Password': 'fixture-password' } }), env)).json();
@@ -292,6 +293,24 @@ test('smart dispatch delivers Web Push and never repeats after read/done', async
   assert.equal(afterRead.task.unread, false);
   assert.equal(afterRead.task.done, false);
   assert.equal(afterRead.counts.open, 1);
+});
+
+test('ntfy channel test uses manual redirects and posts to HTTPS topic', async () => {
+  const env = fixture();
+  const headers = { 'X-Fleet-Password': 'fixture-password', Origin: 'https://fleet.example.com', 'Content-Type': 'application/json' };
+  let saved = await ac.worker.fetch(new Request('https://fleet.example.com/api/fleet/inbox/channels', {
+    method: 'PUT', headers, body: JSON.stringify({ ntfy: { enabled: true, url: 'https://ntfy.sh', topic: 'private_topic' } }),
+  }), env);
+  assert.equal(saved.status, 200, await saved.text());
+  let captured;
+  global.fetch = async (url, init) => { captured = { url: String(url), init }; return Response.json({}, { status: 200 }); };
+  const res = await ac.worker.fetch(new Request('https://fleet.example.com/api/fleet/inbox/channels/test', {
+    method: 'POST', headers, body: JSON.stringify({ channel: 'ntfy' }),
+  }), env);
+  assert.equal(res.status, 200, await res.text());
+  assert.equal(captured.url, 'https://ntfy.sh/private_topic');
+  assert.equal(captured.init.redirect, 'manual');
+  assert.equal(captured.init.method, 'POST');
 });
 
 test('web push encryption and VAPID request are valid', async () => {

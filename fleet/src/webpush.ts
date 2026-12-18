@@ -167,6 +167,7 @@ export interface PushSendResult {
   gone: boolean;
   retryable: boolean;
   code: string;
+  detail?: string;
 }
 
 export async function sendWebPush(
@@ -199,7 +200,10 @@ export async function sendWebPush(
       signal: AbortSignal.timeout(10000),
     });
   } catch (error) {
-    return { ok: false, status: 0, gone: false, retryable: true, code: "network" };
+    return {
+      ok: false, status: 0, gone: false, retryable: true, code: "network",
+      detail: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    };
   }
   const status = response.status;
   if (status >= 200 && status < 300) return { ok: true, status, gone: false, retryable: false, code: "delivered" };

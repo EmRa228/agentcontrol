@@ -2752,7 +2752,7 @@
   window.testInboxChannel = async function (channel) {
     const res = await api('/api/fleet/inbox/channels/test', { method: 'POST', body: JSON.stringify({ channel }) });
     const data = await res.json().catch(() => ({}));
-    showInboxToast(data.ok ? 'Test sent' : 'Test failed', data.ok ? `${channel} accepted the test.` : (data.result?.code || data.error || 'Channel failed'));
+    showInboxToast(data.ok ? 'Test sent' : 'Test failed', data.ok ? `${channel} accepted the test.` : (data.result?.detail || data.result?.code || data.error || 'Channel failed'));
   };
 
   window.enableInboxPush = async function () {
@@ -2800,7 +2800,7 @@
   window.testInboxPush = async function () {
     const res = await api('/api/fleet/inbox/push/test', { method: 'POST', body: '{}' });
     const data = await res.json().catch(() => ({}));
-    showInboxToast(data.ok ? 'Test sent' : 'Test failed', data.ok ? 'Check this device notification.' : (data.result?.status || data.error || 'Push failed'));
+    showInboxToast(data.ok ? 'Test sent' : 'Test failed', data.ok ? 'Check this device notification.' : (data.result?.detail || data.result?.status || data.error || 'Push failed'));
   };
 
   function tmpUuid() { return inboxUuid(); }

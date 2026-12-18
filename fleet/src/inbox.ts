@@ -1099,7 +1099,7 @@ async function sendPushToDevice(
   payload: Record<string, unknown>,
   urgency: "very-low" | "low" | "normal" | "high" = "normal",
   ttl = 300,
-): Promise<{ ok: boolean; status: string; sent: number; gone: number; retryable: boolean }> {
+): Promise<{ ok: boolean; status: string; sent: number; gone: number; retryable: boolean; detail?: string }> {
   const db = dbOf(env);
   if (!db) return { ok: false, status: "no_db", sent: 0, gone: 0, retryable: true };
   if (!vaultConfigured(env)) return { ok: false, status: "vapid_not_configured", sent: 0, gone: 0, retryable: false };
@@ -1108,28 +1108,30 @@ async function sendPushToDevice(
     .bind(deviceId)
     .all<any>();
   if (!results?.length) return { ok: false, status: "no_subscription", sent: 0, gone: 0, retryable: false };
-  let sent = 0, gone = 0, retryable = false, lastStatus = "delivered";
+  let sent = 0, gone = 0, retryable = false, lastStatus = "delivered", lastDetail = "";
   for (const row of results) {
     let record: PushSubscriptionRecord;
     try {
       record = JSON.parse(await revealSecret(row.ciphertext, env));
-    } catch {
+    } catch (error) {
       retryable = true;
       lastStatus = "credential_error";
+      lastDetail = error instanceof Error ? error.message : String(error);
       continue;
     }
-    let res;
+    let res: any;
     try {
       res = await sendWebPush(record, payload, env, { urgency, ttl });
     } catch (e) {
       if (e instanceof PushConfigError) return { ok: false, status: e.message, sent: 0, gone: 0, retryable: false };
-      res = { ok: false, status: 0, gone: false, retryable: true, code: "network" };
+      res = { ok: false, status: 0, gone: false, retryable: true, code: "network", detail: e instanceof Error ? `${e.name}: ${e.message}` : String(e) };
     }
     if (res.ok) {
       sent += 1;
       await db.prepare("UPDATE subscriptions SET last_ok=?, last_error='' WHERE endpoint_hash=?").bind(nowMs(), row.endpoint_hash).run();
     } else {
       lastStatus = res.code;
+      if (res.detail) lastDetail = String(res.detail).slice(0, 300);
       if (res.gone) {
         gone += 1;
         await db.prepare("UPDATE subscriptions SET disabled_at=?, last_error=? WHERE endpoint_hash=?")
@@ -1139,7 +1141,7 @@ async function sendPushToDevice(
       else if (!res.gone) await db.prepare("UPDATE subscriptions SET last_error=? WHERE endpoint_hash=?").bind(res.code, row.endpoint_hash).run();
     }
   }
-  return { ok: sent > 0, status: sent > 0 ? "delivered" : lastStatus, sent, gone, retryable };
+  return { ok: sent > 0, status: sent > 0 ? "delivered" : lastStatus, sent, gone, retryable, detail: lastDetail || undefined };
 }
 
 async function readChannels(env: Env): Promise<Record<string, any>> {
@@ -1525,7 +1527,7 @@ async function sendChannel(
   task: any,
   attentionRev: number,
   options: { urgency?: string; taskId?: string } = {},
-): Promise<{ ok: boolean; retryable: boolean; code: string; status?: number }> {
+): Promise<{ ok: boolean; retryable: boolean; code: string; status?: number; detail?: string }> {
   const db = dbOf(env)!;
   const publicBase = await publicOrigin(env);
   if (channel === "push") {
@@ -1553,8 +1555,8 @@ async function sendChannel(
     let res: Response;
     try {
       res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(8000) });
-    } catch {
-      return { ok: false, retryable: true, code: "network" };
+    } catch (error) {
+      return { ok: false, retryable: true, code: "network", detail: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
     }
     if (res.status >= 300 && res.status < 400) return { ok: false, retryable: false, code: "redirect", status: res.status };
     if (res.status === 429 || res.status >= 500) return { ok: false, retryable: true, code: `http_${res.status}`, status: res.status };
@@ -1581,8 +1583,8 @@ async function sendChannel(
     let res: Response;
     try {
       res = await fetch(`${base}/${encodeURIComponent(config.topic)}`, { method: "POST", headers, body: message.body, redirect: "manual", signal: AbortSignal.timeout(8000) });
-    } catch {
-      return { ok: false, retryable: true, code: "network" };
+    } catch (error) {
+      return { ok: false, retryable: true, code: "network", detail: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
     }
     if (res.status >= 300 && res.status < 400) return { ok: false, retryable: false, code: "redirect", status: res.status };
     if (res.status === 429 || res.status >= 500) return { ok: false, retryable: true, code: `http_${res.status}`, status: res.status };
