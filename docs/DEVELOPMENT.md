@@ -213,3 +213,12 @@ Web Push encryption/VAPID headers, smart dispatch, and read-vs-done state.
 The panel tests cover SSE parsing, event mapping/dedup, permission/form/child
 mapping, no-false-success reconciliation, stalled checks, outbox signing/retry/
 gap reconciliation, pairing origin/proof, and session-specific one-click opening.
+
+
+### Multi-user acceptance fixtures
+
+Run `BROWSER_DEPS=/tmp/ac-browser node tests/multiuser.mjs` for the synthetic
+O/A/B/X browser flow (separate contexts, shared S1/P, audit visibility,
+scoped launch, revocation and mobile overflow). Run
+`./venv/bin/python -m unittest tests.test_multiuser_migration -v` for the real
+local migration backup/apply/verify/resume rehearsal.

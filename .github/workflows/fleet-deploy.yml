@@ -105,22 +105,31 @@ jobs:
           echo "id=${KV_ID}" >> "$GITHUB_OUTPUT"
 
       - name: Configure optional registry D1 binding
-        if: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID != '' }}
         working-directory: fleet
         env:
           CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
           CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || 'agentcontrol-fleet' }}
-        run: node scripts/configure-d1.mjs
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_D1_DATABASE_ID:-}" ]; then
+            echo "CLOUDFLARE_D1_DATABASE_ID is not configured; keeping KV-only deployment."
+            exit 0
+          fi
+          node scripts/configure-d1.mjs
 
       - name: Apply registry D1 migrations (idempotent)
-        if: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID != '' }}
         working-directory: fleet
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
           CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || 'agentcontrol-fleet' }}
         run: |
           set -euo pipefail
+          if [ -z "${CLOUDFLARE_D1_DATABASE_ID:-}" ]; then
+            echo "CLOUDFLARE_D1_DATABASE_ID is not configured; skipping registry D1 migrations."
+            exit 0
+          fi
           for file in migrations/0001_registry.sql migrations/0002_rollout_guard.sql migrations/0003_multiuser.sql; do
             npx wrangler d1 execute "$CLOUDFLARE_D1_DATABASE_NAME" --file "$file" --remote
           done

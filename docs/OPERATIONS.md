@@ -508,8 +508,18 @@ single-factor/password-only Fleet sessions are not accepted while enabled.
 ### Multi-user migration and rollback rehearsal
 
 Run rehearsal locally/against a staging D1 first; never expose migration routes
-publicly. Use `fleet/scripts/migrate-multiuser.mjs` (inventory/dry-run/verify/
-resume checkpoints + lock) and the manual checkpoints:
+publicly. `fleet/scripts/migrate-multiuser.mjs` now performs a real local
+cutover rehearsal over a legacy KV snapshot (`fleet-state.json`) and optional
+local SQLite copies (`registry.db`, `inbox.db`, `panel.db`): `--mode apply`
+requires `--login`, verified legacy `fleet_auth`, and a stable `--operation-id`;
+it takes a lock, writes protected/encrypted backups, applies additive registry
+and Inbox schemas, backfills initial-Owner ownership, expires legacy action
+tokens, cancels/marks legacy devices and pending deliveries inactive, moves
+legacy channels to the Owner, and checkpoints each store. `--mode resume`
+continues from per-store checkpoints without creating a second Owner or
+duplicating recents; `--mode verify` checks counts, migrations, ownership and
+backup decryptability; `--mode dry-run` prints sanitized inventory only. Follow
+with the manual checkpoints:
 
 1. **Freeze:** stop Fleet/panel mutations and notification delivery; drain
    in-flight jobs; buffer watcher events in the durable outbox; record source

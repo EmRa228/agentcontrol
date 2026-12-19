@@ -75,6 +75,7 @@ jobs:
           "$PYTHON" -m pip install -r requirements.txt
           npm install --prefix "$BROWSER_DEPS" playwright@1.66.0 @sparticuz/chromium@158.0.1
           node tests/browser.mjs
+          node tests/multiuser.mjs
           timeout 45 node tests/loopback.mjs
       - name: Wrangler dry run
         working-directory: fleet
