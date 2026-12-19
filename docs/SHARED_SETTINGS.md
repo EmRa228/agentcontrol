@@ -165,7 +165,7 @@ Rules enforced by the Fleet backend:
 - The source server is excluded from target checkboxes in the UI (self-copy is
   pointless), but the API itself only requires valid server IDs.
 
-UI (`Copy OpenCode settings` in `fleet/public/index.html`):
+UI (`Copy OpenCode settings` in `fleet/ui/index.html` and `fleet/ui/copy.js`):
 
 1. **From / What / To / Review / Result** on one form: choose a source, tick
    components and individual accounts, review and copy directly to explicit
@@ -210,13 +210,6 @@ interrupts active OpenCode sessions/terminals on that target.
 - only OpenCode credential files changing, not unrelated panel files
 - admin-token enforcement
 
-For Fleet changes also run:
-
-```bash
-cd /opt/agentcontrol/fleet
-npx tsc --noEmit
-npx wrangler deploy --dry-run --outdir /tmp/fleet-dryrun-dist
-```
-
-For the inline Fleet HTML script, extract `<script>` and run `node --check`.
-Panel full suite: `./venv/bin/python -m unittest discover -s tests`.
+Run `./venv/bin/python -m unittest tests.test_settings_sync -v` from the root.
+For Fleet changes follow [Development → Fleet](DEVELOPMENT.md#fleet), including
+the browser fixture for selection, copy and retry.

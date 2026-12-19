@@ -24,13 +24,14 @@ STATE_DIR=/tmp/agentcontrol ./venv/bin/python app.py
 ## Tests
 
 ```bash
+export PANEL_DISABLE_BACKGROUND=1 STATE_DIR="$(mktemp -d)"
 ./venv/bin/python -m unittest discover -s tests          # full suite
 ./venv/bin/python -m unittest tests.test_settings_sync -v
 ./venv/bin/python -m unittest tests.test_panel_totp -v
 ./venv/bin/python -m unittest tests.test_backup_files tests.test_lifecycle -v
 bash tests/test_install_wizard_network.sh
 node --check static/panel.js
-bash -n scripts/panel-update.sh scripts/update-opencode.sh scripts/install-opencode.sh
+for file in scripts/{panel-update,update-opencode,install-opencode}.sh; do bash -n "$file" || break; done
 ```
 
 Coverage: auth/API-key setup, sessions, TOTP, Argon2 passwords, scoped tokens,
@@ -109,21 +110,25 @@ pure-function tests for helpers; mock subprocess/network. There is no coverage g
 
 ## Fleet
 
+Use Node 22 as in CI (`node:sqlite`). From the repo root:
+
 ```bash
-cd fleet
+(
+cd fleet || exit 1
 npm ci
 npm run build               # generate public/index.html from ui/
 npm test                    # build freshness + Node Worker/D1/storage/notification tests
 npx tsc --noEmit
 npx wrangler deploy --dry-run --outdir /tmp/fleet-dryrun-dist
-npx wrangler dev
+# npx wrangler dev           # optional local server
+)
 ```
 
 The UI source lives in `fleet/ui/`; `fleet/public/index.html` is a generated
 single HTML file (required for KV and CI). Run `npm run build` before committing
 UI edits and verify `npm test` reports no build drift; do not edit both copies.
 
-Browser tests use synthetic local fixtures only:
+Browser tests use synthetic local fixtures only. Run from the repo root:
 
 ```bash
 # optional local install outside the repo
@@ -144,9 +149,9 @@ that environment gap is reported as BLOCKED, not PASS.
 - `wrangler.jsonc` holds the worker name and KV id; `fleet/version.json` is inlined
   at build by `wrangler` (see `src/index.ts` import).
 - `fleet/src/settings.ts` owns the Shared settings store/filter/summary; `fleet/src/index.ts`
-  owns HTTP routes and proxy calls; `fleet/public/index.html` is a single HTML file
-  with inline CSS/JS (unlike the panel UI, it uses inline `onclick` handlers).
-  After editing its script, extract `<script>…</script>` and run `node --check`.
+  owns HTTP routes and proxy calls. `fleet/build.mjs` expands `<!-- include:… -->`
+  in `fleet/ui/index.html`, embeds the version and syntax-checks inline JS.
+  `node fleet/build.mjs --check` verifies the artifact without rewriting it.
 - Fleet has Node tests in `fleet/test.mjs` using `esbuild` (already a wrangler
   dependency) and Node's `node:sqlite` D1-shaped fixture. They cover credential
   preservation/conflicts/migration/rotation/rollback export, selection,
@@ -175,9 +180,8 @@ Version locations are synchronized by `scripts/sync-versions.py` from `version.j
 - `fleet/version.json` and `fleet/public/version.json` (Fleet UI/update)
 - `fleet/package.json` + `fleet/package-lock.json` (metadata; not read at runtime)
 
-`scripts/panel-update.sh` deploys `origin/main` verbatim, and Fleet pulls UI from
-GitHub — so push first, then trigger rollouts. Docs-only changes do not require a
-version bump.
+Push before rollout: the targeted panel updater verifies the requested commit
+against `origin/main`. Docs-only changes do not require a version bump.
 
 Release checklist:
 
@@ -185,8 +189,10 @@ Release checklist:
    `docs/ARCHITECTURE.md`, `docs/OPERATIONS.md`, `docs/DEVELOPMENT.md`,
    `docs/SHARED_SETTINGS.md`, `README.md`, `fleet/README.md` / `CLOUDFLARE.md` as
    applicable).
-2. Bump `version.json` + `updated` date and run `python scripts/sync-versions.py`;
-   verify `python scripts/sync-versions.py --check`.
+2. Bump `version.json` + `updated` date. From the root run
+   `python3 scripts/sync-versions.py` then `npm --prefix fleet run build`
+   **even without UI edits**: the version is embedded in the HTML for auto-reload.
+   Verify `python3 scripts/sync-versions.py --check` and `node fleet/build.mjs --check`.
 3. Commit + push to `main`.
 4. Fleet: CI deploys Worker/UI; verify `/api/version` and UI. Panels: update one
    canary, check `/health` and `update.log`, then “Update all panels”.
@@ -196,10 +202,9 @@ Release checklist:
 
 ```bash
 ./venv/bin/python -m unittest tests.test_agent_inbox tests.test_agent_inbox_routes -v
-cd fleet && npm test          # includes test-inbox.mjs + build freshness
-cd fleet && npx tsc --noEmit
-cd fleet && npx wrangler deploy --dry-run --outdir /tmp/fleet-inbox-dryrun
-cd fleet && node --check public/sw.js
+node --check fleet/public/sw.js
+node --check panel/static/agent_inbox_bridge.js
+npm --prefix fleet test       # includes test-inbox.mjs + build freshness
 ```
 
 `fleet/test-inbox.mjs` boots the Worker bundle with an in-memory D1 schema,

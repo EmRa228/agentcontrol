@@ -22,8 +22,9 @@ Fleet (Cloudflare Worker + KV) ──https:30228──> same panel (panel sessio
 | Flask panel | `agentcontrol.service` | `127.0.0.1:30328` | UI, API, worker supervision, OpenCode proxy, credential sync |
 | HTTPS front | `agentcontrol-tls-front.service` | `0.0.0.0:30228` | HTTP→HTTPS redirect, TLS pass-through to Caddy |
 | Caddy | `agentcontrol-caddy.service` | `127.0.0.1:30443` | TLS termination, reverse proxy, ACME |
-| OpenCode serve | child of panel | `127.0.0.1:4096` | shared AI coding backend |
-| Cursor workers | detached children | per-worker mgmt port | `agent worker` processes |
+| OpenCode serve | `agentcontrol-opencode.service` or legacy panel child | `127.0.0.1:4096` | shared AI coding backend |
+| Cursor workers | `agentcontrol-worker@<uuid>.service` or legacy panel children | per-worker mgmt port | `agent worker` processes |
+| Inbox watcher | `agentcontrol-inbox.service` | outbound only | OpenCode events → local outbox → Fleet |
 | Fleet Worker | Cloudflare | `*.workers.dev` / custom | optional multi-server dashboard + KV config |
 
 Config: `/etc/agentcontrol/config.yaml` (repo `config.yaml` is a symlink).
@@ -262,9 +263,15 @@ OpenCode serve (loopback)
   tracks permission/form prompts; `agent_events` is the dedup ledger. Fleet stores
   `attention_rev` separately from `revision`; `seen_rev`/`done_rev` are monotonic
   hi-water marks so stale device actions cannot read/dismiss newer results.
-- Fleet `dispatchDue` claims delivery rows with leases, expands device Push
-  fan-out, applies scope-merged preferences/quiet hours/presence/grouping, and
-  schedules the next alarm from D1 (the 1-minute cron is a fallback).
-- Trusted devices use short D1 sessions plus rotating refresh families; regular
+- In `fleet/src/inbox.ts`, `buildDeliveryStatements` schedules Push immediately.
+  For a normal `ready` event with Push available, Telegram/ntfy wait
+  `delaySeconds` (default 30). Urgent events and events without Push skip this
+  delay. Opening, reading or completing the task cancels pending fallback for
+  that attention revision.
+- `dispatchDue` leases deliveries and checks current task state and preferences.
+  `relayNtfyThroughPanel` prefers the task's panel; no available panel or a
+  missing relay route (404) allows direct publishing. A relay network failure
+  is retried. `scheduleNextAlarm` uses Inbox storage; the 1-minute cron backs it up.
+- Trusted devices use short Inbox sessions plus rotating refresh families; regular
   browser sessions remain KV-backed for compatibility. Password/TOTP changes
   revoke both KV sessions and trusted devices/subscriptions.

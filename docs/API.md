@@ -241,9 +241,11 @@ Ingest is machine-to-machine and is verified **before** browser auth gates:
 |---|---|---|
 | `POST /api/agent-inbox/v1/events` | HMAC headers `X-AC-Key-Id`, `X-AC-Timestamp`, `X-AC-Nonce`, `X-AC-Signature` | ordered event batch (max 50, 64 KiB); 200 `{ackThrough, expectedNext}`; 409 `{expectedNext}` on gap |
 | `POST /api/agent-inbox/v1/presence` | same HMAC contract | panel-bridge visibility/focus presence (not an event sequence) |
+| `POST /api/agent-inbox/v1/diagnostics` | same HMAC contract | Fleet delivery diagnostics scoped to the signing source's server; max 8192 bytes |
 | `POST /api/agent-inbox/pair` | panel admin | pin Fleet HTTPS origin + exchange source/key/secret with challenge proof |
 | `POST /api/agent-inbox/unpair` | panel admin | remove local pairing file |
 | `POST /api/agent-inbox/open` | panel ops+ | validate a recorded session/directory and return a one-time `/api/fleet/sso` launch path |
+| `POST /api/agent-inbox/relay/ntfy` | panel admin | publish `{url,topic,token?,payload}` via panel egress (HTTPS, no redirects). Check JSON `ok`, `code`, `retryable` even on HTTP 200; `status` is the upstream status when available. |
 | `GET /api/agent-inbox/capabilities` | panel read | provider support (OpenCode; Cursor outcome unsupported), pairing/sync/outbox status |
 | `POST /api/agent-inbox/bridge/presence` | panel session | same-origin OpenCode bridge presence heartbeat |
 
@@ -260,6 +262,7 @@ no-store`, same-origin mutations, browser session or trusted-device session):
 - `POST presence`, `GET/PUT preferences`, `GET devices`, `POST devices/:id/revoke`
 - `GET push/vapid-public-key`, `POST push/subscribe|unsubscribe|test`
 - `GET/PUT channels`, `POST channels/test`
+- `GET diagnostics?serverId=<id>` (filter optional): source, scheduler alarm, channel configuration flags, preferences, delivery summary, recent attempts and audit
 - `GET sources`, `POST sources/:serverId/pair|test|rotate|resync|revoke|pause`
 
 Device login: `POST /api/login` (or `/api/login/totp`) with
