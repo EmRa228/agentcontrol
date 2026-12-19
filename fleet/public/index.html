@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#141820">
-  <meta name="fleet-version" content="1.16.3">
+  <meta name="fleet-version" content="1.18.0">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
@@ -110,6 +110,21 @@
     .reason-servers { display:flex; gap:8px; flex-wrap:wrap; }
     .reason-server { background:transparent; border:0; cursor:pointer; padding:0; font:inherit; }
     .health-reasons { display:inline-flex; flex-wrap:wrap; gap:4px; }
+    .metric-ring{display:inline-flex;align-items:center;justify-content:center;min-width:48px;vertical-align:middle}
+    .ring-graphic{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;position:relative;background:conic-gradient(var(--ring-color,var(--accent)) calc(var(--ring-pct,0)*1%),rgba(139,147,167,.25) 0);}
+    .ring-graphic::before{content:'';position:absolute;inset:5px;border-radius:50%;background:var(--surface);}
+    .ring-center{position:relative;font-size:.64rem;font-weight:750;line-height:1}
+    .metric-ring.missing .ring-graphic{background:transparent;border:1px dashed var(--border);}
+    .metric-ring:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:50%}
+    .row-menu{display:inline-block;position:relative}
+    .row-menu summary{list-style:none;cursor:pointer;border:1px solid var(--border);border-radius:6px;padding:4px 8px;color:var(--text)}
+    .row-menu summary::-webkit-details-marker{display:none}
+    .row-menu .menu-items{position:absolute;right:0;top:100%;z-index:20;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:6px;display:grid;gap:4px;min-width:150px;box-shadow:0 8px 20px rgba(0,0,0,.3)}
+    .server-row.critical td{background:rgba(240,113,120,.06)}
+    .badge.info{background:rgba(91,140,255,.12);color:var(--accent)}
+    .shared-master{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 6px;flex-wrap:wrap}
+    .shared-master label{margin:0}
+    .cursor-only.hidden{display:none!important}
     #panel-update-results { text-align:left; display:flex; flex-direction:column; gap:6px; }
     #panel-update-results .job-target { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
     .rollout-target-row { display:flex; align-items:flex-start; gap:8px; padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--surface); }
@@ -118,6 +133,27 @@
     .server-head-actions { justify-content:flex-end; }
     .server-head-actions select { width:auto; min-width:150px; }
     .table-wrap{overflow-x:auto;max-width:100%}.section,.proj-list{min-width:0}
+    .fleet-header{align-items:center}
+    .dashboard-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;align-items:start}
+    .dashboard-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
+    .dashboard-stack .section{margin-bottom:0}
+    .servers-section{grid-column:1 / -1;min-width:0}
+    .section-foot{display:flex;justify-content:center;margin-top:10px}
+    .recent-projects-table td{vertical-align:top}
+    .project-sub{font-size:.72rem;color:var(--muted);margin-top:3px}
+    @media (min-width:1200px) and (max-width:1439px){.dashboard-grid{grid-template-columns:minmax(0,42fr) minmax(0,58fr)}}
+    @media (max-width:1199px){
+      .dashboard-grid{grid-template-columns:minmax(0,1fr)}
+      .dashboard-stack,.servers-section{grid-column:1}
+      .projects-stack{order:1}.side-stack{order:2}.servers-section{order:3}
+    }
+    @media (max-width:640px){
+      .fleet-header .header-tools{width:100%}
+      .section-head{align-items:flex-start}
+      .server-head-actions{width:100%;justify-content:flex-start}
+      .server-head-actions select{min-width:0;flex:1 1 140px}
+      .overview{grid-template-columns:repeat(2,minmax(0,1fr))}
+    }
     .projects-table, .servers-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
     .projects-table th, .servers-table th { text-align: left; color: var(--muted); font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
     .projects-table td, .servers-table td { padding: 10px; border-bottom: 1px solid rgba(37,43,56,.6); vertical-align: middle; }
@@ -233,114 +269,159 @@
   <div id="login" class="gate hidden">
     <div class="panel">
       <h1>AgentControl Fleet</h1>
-      <p class="sub">Enter the fleet password. The session is stored in a secure cookie on this device.</p>
-      <label>Fleet password</label>
+      <p class="sub" id="login-subtitle">Enter the fleet password. The session is stored in a secure cookie on this device.</p>
+      <div id="login-username-row" class="hidden">
+        <label>Username or email</label>
+        <input id="login-username" autocomplete="username" maxlength="254">
+      </div>
+      <label id="login-password-label">Fleet password</label>
       <input id="login-pw" type="password" autocomplete="current-password">
       <div id="login-totp-row" class="hidden">
         <label>Authenticator code</label>
         <input id="login-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+        <label class="sub" style="display:flex;align-items:center;gap:6px;margin-top:8px"><input id="login-use-recovery" type="checkbox" style="width:auto" onchange="toggleLoginRecovery()"> Use a single-use recovery code</label>
+        <div id="login-recovery-row" class="hidden"><label>Recovery code</label><input id="login-recovery" autocomplete="off" maxlength="64"></div>
       </div>
-      <label style="display:flex;align-items:center;gap:8px;color:var(--text);margin-top:10px"><input id="login-remember" type="checkbox" style="width:auto"> Remember this device (trusted device, revocable in Settings)</label>
+      <div id="login-remember-row">
+        <label style="display:flex;align-items:center;gap:8px;color:var(--text);margin-top:10px"><input id="login-remember" type="checkbox" style="width:auto"> Remember this device (trusted device, revocable in Settings)</label>
       <label>Device name (optional)</label>
       <input id="login-device-label" placeholder="Phone / Desktop" maxlength="120">
+      </div>
       <button class="btn btn-primary" type="button" id="login-btn" style="width:100%;margin-top:12px" onclick="doLogin()">Sign in</button>
       <p id="login-err" class="err"></p>
     </div>
   </div>
 
   <div id="app" class="wrap hidden">
-    <header>
+    <header class="fleet-header">
       <div>
-        <h1>AgentControl Fleet</h1>
-        <p class="sub">Multi-server overview · <span id="app-version">v…</span></p>
+        <h1>Fleet</h1>
+        <p class="sub">AgentControl · <span id="app-version">v…</span></p>
       </div>
       <div class="header-tools">
-        <button class="btn btn-primary btn-sm" type="button" id="inbox-nav-btn" onclick="focusInbox()">Inbox <span id="inbox-nav-count" class="badge run hidden">0</span></button>
         <div class="live" id="live">● connecting…</div>
+        <button class="btn btn-primary btn-sm" type="button" id="inbox-nav-btn" onclick="focusInbox()">Inbox <span id="inbox-nav-count" class="badge run hidden">0</span></button>
+        <details id="fleet-settings"><summary class="btn btn-ghost btn-sm">Settings</summary><div class="options">
+          <strong>General</strong>
+          <span class="sub">Appearance</span>
+          <select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
+            <option value="midnight">Theme: Midnight</option>
+            <option value="light">Theme: Light</option>
+            <option value="nord">Theme: Nord</option>
+            <option value="dracula">Theme: Dracula</option>
+            <option value="solarized">Theme: Solarized</option>
+            <option value="github">Theme: GitHub</option>
+            <option value="rose">Theme: Rosé Pine</option>
+          </select>
+          <strong>Integrations</strong>
+          <label class="inbox-check" style="margin-top:6px"><input type="checkbox" id="fleet-cursor-enabled" onchange="toggleFleetCursor(this.checked)"> Enable Cursor integration in Fleet</label>
+          <strong>OpenCode</strong>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Copy OpenCode settings</button>
+          <strong>Administration</strong>
+          <button class="btn btn-ghost btn-sm" type="button" id="account-settings-btn" onclick="openAccountModal()">My account</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="users-settings-btn" onclick="openUsersModal()">Users &amp; permissions</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="audit-settings-btn" onclick="openAuditModal()">Audit logs</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="fleetMultiUser ? openAccountModal() : openSecurityModal()">Security</button>
+          <button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button>
+          <strong>Network</strong>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>
+          <strong>System</strong>
+          <span class="sub" id="settings-version">Fleet version v…</span>
+        </div></details>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
       </div>
     </header>
     <p id="update-banner" class="update-banner hidden"></p>
-    <div class="toolbar">
-      <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Copy OpenCode settings</button>
-      <details id="fleet-settings"><summary class="btn btn-ghost">Settings</summary><div class="options">
-      <strong>Operations</strong>      <button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>      <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button><strong>Network distribution</strong>      <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button><strong>Appearance</strong><select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
-          <option value="midnight">Theme: Midnight</option>
-          <option value="light">Theme: Light</option>
-          <option value="nord">Theme: Nord</option>
-          <option value="dracula">Theme: Dracula</option>
-          <option value="solarized">Theme: Solarized</option>
-          <option value="github">Theme: GitHub</option>
-          <option value="rose">Theme: Rosé Pine</option>
-        </select></div></details>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
-    </div>
     <div id="panel-update-results" class="update-banner hidden" role="status"></div>
 
-    <section class="section" id="inbox-section" aria-label="Agent Inbox">
-      <div class="section-head">
-        <div>
-          <div class="section-title">Agent Inbox</div>
-          <span class="search-hint" id="inbox-summary">All servers · loading…</span>
+    <div class="dashboard-grid">
+      <div class="dashboard-stack projects-stack">
+        <div class="toolbar">
+          <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
         </div>
-        <div class="btn-group">
-          <button class="btn btn-ghost btn-sm" type="button" onclick="openInboxSettings()">Inbox settings</button>
-          <button class="btn btn-ghost btn-sm" type="button" id="inbox-install-btn" onclick="promptPwaInstall()">Install app</button>
-          <button class="btn btn-ghost btn-sm" type="button" onclick="refreshInbox(true)">Refresh</button>
-        </div>
+        <section class="section" id="recent-section" aria-label="Recent projects">
+          <div class="section-head">
+            <div>
+              <div class="section-title" id="projects-section-title">Recent projects</div>
+              <span class="search-hint" id="project-search-hint"></span>
+            </div>
+          </div>
+          <div class="table-wrap"><table class="projects-table recent-projects-table">
+            <thead><tr><th>Project</th><th data-cursor-col>Status</th></tr></thead>
+            <tbody id="recent-projects"></tbody>
+          </table></div>
+          <div class="section-foot"><button class="btn btn-ghost btn-sm" type="button" id="toggle-all-projects" onclick="toggleAllProjects()">All projects</button></div>
+        </section>
       </div>
-      <div class="inbox-toolbar" id="inbox-filters" role="tablist" aria-label="Inbox filters"></div>
-      <div class="inbox-toolbar">
-        <input id="inbox-search" class="search-input" type="search" placeholder="Search tasks…" oninput="onInboxSearch()" aria-label="Search tasks">
-        <select id="inbox-server-filter" class="search-input" onchange="refreshInbox()" aria-label="Filter by server"></select>
-        <select id="inbox-state-filter" class="search-input" onchange="refreshInbox()" aria-label="Filter by state">
-          <option value="">All states</option><option value="ready">Ready</option><option value="failed">Failed</option>
-          <option value="permission">Permission</option><option value="question">Question</option>
-          <option value="interrupted">Interrupted</option><option value="stalled">Stalled</option>
-          <option value="unknown">Needs review</option><option value="running">Running</option>
-        </select>
-      </div>
-      <div id="inbox-list" class="inbox-list" aria-live="polite"></div>
-      <div class="inbox-pager"><button class="btn btn-ghost btn-sm hidden" id="inbox-more-btn" type="button" onclick="loadMoreInbox()">Load more</button></div>
-      <p id="inbox-msg" class="err"></p>
-      <div id="inbox-toasts" class="inbox-toasts" aria-live="polite"></div>
-    </section>
 
-    <section class="section" id="overview-section">
-      <div class="section-head"><div class="section-title">Server health</div><select id="health-reason-filter" class="search-input" aria-label="Filter health by reason" onchange="focusHealthReason(this.value)"></select></div>
-      <div class="overview" id="overview-stats"></div>
-      <div class="alerts" id="overview-alerts"></div>
-    </section>
+      <div class="dashboard-stack side-stack">
+        <section class="section" id="inbox-section" aria-label="Agent Inbox">
+          <div class="section-head">
+            <div class="section-title">Agent Inbox</div>
+            <div class="btn-group">
+              <button class="btn btn-ghost btn-sm" type="button" onclick="openInboxSettings()">Inbox settings</button>
+              <button class="btn btn-ghost btn-sm" type="button" id="inbox-install-btn" onclick="promptPwaInstall()">Install app</button>
+              <button class="btn btn-ghost btn-sm" type="button" onclick="refreshInbox()">Refresh</button>
+            </div>
+          </div>
+          <span class="search-hint hidden" id="inbox-summary"></span>
+          <div class="inbox-toolbar" id="inbox-filters" role="tablist" aria-label="Inbox filters"></div>
+          <div class="inbox-toolbar inbox-filter-bar">
+            <button class="btn btn-ghost btn-sm" type="button" id="inbox-filter-toggle" aria-expanded="false" aria-controls="inbox-filter-panel" onclick="toggleInboxFilters()">Filter <span id="inbox-filter-count" class="badge run hidden">0</span></button>
+            <button class="btn btn-ghost btn-sm" type="button" id="inbox-filter-clear" onclick="clearInboxFilters()">Clear</button>
+          </div>
+          <div class="inbox-toolbar hidden" id="inbox-filter-panel">
+            <input id="inbox-search" class="search-input" type="search" placeholder="Search tasks…" oninput="onInboxSearch()" aria-label="Search tasks">
+            <select id="inbox-server-filter" class="search-input" onchange="onInboxServerFilter()" aria-label="Filter by server"></select>
+            <select id="inbox-project-filter" class="search-input" onchange="onInboxProjectFilter()" aria-label="Filter by project"></select>
+            <select id="inbox-state-filter" class="search-input" onchange="onInboxStateFilter()" aria-label="Filter by state">
+              <option value="">All states</option><option value="ready">Ready</option><option value="failed">Failed</option>
+              <option value="permission">Permission</option><option value="question">Question</option>
+              <option value="interrupted">Interrupted</option><option value="stalled">Stalled</option>
+              <option value="unknown">Needs review</option><option value="running">Running</option>
+            </select>
+          </div>
+          <div id="inbox-list" class="inbox-list" aria-live="polite"></div>
+          <div class="inbox-pager">
+            <button class="btn btn-ghost btn-sm hidden" id="inbox-expand-btn" type="button" onclick="toggleInboxExpanded()">Show all tasks</button>
+            <button class="btn btn-ghost btn-sm hidden" id="inbox-more-btn" type="button" onclick="loadMoreInbox()">Load more</button>
+          </div>
+          <p id="inbox-msg" class="err"></p>
+          <div id="inbox-toasts" class="inbox-toasts" aria-live="polite"></div>
+        </section>
 
-    <section class="section">
-      <div class="section-head">
-        <div class="section-title">Servers</div>
-        <div class="btn-group server-head-actions">
-          <select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
-          <button class="btn btn-primary btn-sm" type="button" id="update-all-panels-btn" onclick="updateAllPanels()">Update all panels</button>
-          <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
-          <button class="btn btn-ghost btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
-        </div>
+        <section class="section" id="overview-section" aria-label="Server health">
+          <div class="section-head"><div class="section-title">Server health</div><select id="health-reason-filter" class="search-input" aria-label="Filter health by reason" onchange="focusHealthReason(this.value)"></select></div>
+          <div class="overview" id="overview-stats"></div>
+          <div class="alerts" id="overview-alerts"></div>
+        </section>
       </div>
-      <div class="table-wrap"><table class="servers-table">
-        <thead><tr><th>Name</th><th>Host / IP</th><th>Version</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Disk IO</th><th>Workers</th><th>Proxy</th><th>Actions</th></tr></thead>
-        <tbody id="servers-table"></tbody>
-      </table></div>
-    </section>
-    <section class="section" id="recent-section"><details open><summary>Project activity</summary>
-      <div class="section-head">
-        <div>
-          <div class="section-title" id="projects-section-title">Recent projects</div>
-          <span class="search-hint" id="project-search-hint"></span>
-        </div>
-        <button class="btn btn-ghost btn-sm" type="button" id="toggle-all-projects" onclick="toggleAllProjects()">All projects</button>
-      </div>
-      <div class="table-wrap"><table class="projects-table">
-        <thead><tr><th>Project</th><th>Server</th><th>Last activity</th><th>Status</th></tr></thead>
-        <tbody id="recent-projects"></tbody>
-      </table></div></details>
-    </section>
 
+      <section class="section servers-section" id="servers-section" aria-label="Servers">
+        <div class="section-head">
+          <div class="section-title">Servers</div>
+          <div class="btn-group server-head-actions">
+            <select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
+            <select aria-label="Sort servers" id="server-sort" onchange="setServerSort(this.value)">
+              <option value="name">Sort: Name</option>
+              <option value="cpu">Sort: CPU</option>
+              <option value="ram">Sort: RAM</option>
+              <option value="disk">Sort: Disk</option>
+              <option value="health">Sort: Health</option>
+            </select>
+            <button class="btn btn-primary btn-sm" type="button" id="update-all-panels-btn" onclick="updateAllPanels()">Update all panels</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
+          </div>
+        </div>
+        <div class="table-wrap"><table class="servers-table">
+          <thead><tr><th>Name</th><th>Host / IP</th><th>Version</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Disk IO</th><th data-cursor-col>Workers</th><th>Proxy</th><th>Actions</th></tr></thead>
+          <tbody id="servers-table"></tbody>
+        </table></div>
+      </section>
+    </div>
 
     <p id="msg"></p>
   </div>
@@ -493,11 +574,13 @@
       <div class="modal-header"><h2>Copy OpenCode settings</h2><button type="button" class="modal-close-x" onclick="closeSharedModal()" aria-label="Close">×</button></div>
       <fieldset id="copy-form" style="border:0" onchange="reviewCopy()">
         <label for="shared-source-server">1 · From</label><select id="shared-source-server" onchange="sharedLoadSource()"></select>
-        <label>2 · What to copy</label><div id="shared-source-items" class="shared-items"></div>
+        <label>2 · What to copy</label>
+        <div class="shared-master"><label class="shared-server-row"><input type="checkbox" id="shared-source-master" style="width:auto" onchange="sharedToggleAllItems(this.checked)"> Select all</label> <span id="shared-source-count" class="sub">0 of 0 selected</span></div>
+        <div id="shared-source-items" class="shared-items"></div>
         <p class="sub">Keys and accounts merge. Config (may contain secrets) and model preferences replace the selected files.</p>
         <label for="copy-search">3 · To</label><input type="search" id="copy-search" placeholder="Filter destinations" oninput="reviewCopy()">
-        <button class="btn btn-ghost" onclick="selectTargets(true)">Select visible eligible</button>
-        <button class="btn btn-ghost" onclick="selectTargets(false)">Clear all</button>
+        <button class="btn btn-ghost" type="button" onclick="selectTargets(true)">Select all eligible</button>
+        <button class="btn btn-ghost" type="button" onclick="selectTargets(false)">Clear selection</button>
         <div id="shared-target-servers" class="shared-servers"></div>
         <label><input type="checkbox" id="shared-copy-restart" style="width:auto"> Restart after copy (interrupts sessions)</label>
       </fieldset>
@@ -528,7 +611,17 @@
 
   <script>
 
-    const CACHE_KEY = 'agentcontrol_fleet_snapshot';
+    let CACHE_KEY = 'agentcontrol_fleet_snapshot';
+    let SAMPLE_KEY = 'fleet-sampled';
+    let ROLLOUT_KEY = 'fleet-rollout';
+    function getRolloutId() { try { return localStorage.getItem(ROLLOUT_KEY) || ''; } catch (_) { return ''; } }
+    function setRolloutId(id) { try { if (id) localStorage.setItem(ROLLOUT_KEY, id); else localStorage.removeItem(ROLLOUT_KEY); } catch (_) {} }
+    function updateActorStorageKeys() {
+      const actor = (typeof currentUser !== 'undefined' && currentUser) ? `${currentUser.id}:${currentUser.scopeVersion || 1}` : 'legacy';
+      CACHE_KEY = `agentcontrol_fleet_snapshot:${actor}`;
+      SAMPLE_KEY = `fleet-sampled:${actor}`;
+      ROLLOUT_KEY = `fleet-rollout:${actor}`;
+    }
     const THEME_KEY = 'agentcontrol_fleet_theme';
     const POLL_MS = 60000;
     const REGISTRY_POLL_EVERY = 10;
@@ -562,11 +655,13 @@
     }
 
     function collectAllProjects(data) {
-      const out = [];
+      const out = new Map();
       for (const s of data.servers || []) {
         if (s.paused) continue;
         for (const f of s.folders || []) {
-          out.push({
+          const key = `${s.id}:${f.name}`;
+          const existing = out.get(key);
+          const item = {
             serverId: s.id,
             serverName: s.name,
             project: f.name,
@@ -575,14 +670,26 @@
             git_has_remote: f.git_has_remote,
             agent_url: f.agent_url || (f.worker_id ? `https://cursor.com/agents#workerId=${f.worker_id}` : undefined),
             touchedAt: activityTs(f.touched_at || f.mtime),
+          };
+          if (!existing || item.touchedAt >= existing.touchedAt) out.set(key, item);
+        }
+      }
+      for (const r of data.recentProjects || []) {
+        const key = `${r.serverId}:${r.project}`;
+        if (!out.has(key)) {
+          out.set(key, {
+            serverId: r.serverId, serverName: r.serverName, project: r.project,
+            running: r.running, agent_url: r.agent_url, touchedAt: activityTs(r.touchedAt),
           });
         }
       }
-      return out.sort((a, b) => b.touchedAt - a.touchedAt);
+      return [...out.values()].sort((a, b) => b.touchedAt - a.touchedAt || `${a.serverId}:${a.project}`.localeCompare(`${b.serverId}:${b.project}`));
     }
 
     function renderProjectRow(p) {
       const gitHint = p.git_has_remote === false ? ' <span class="badge git" title="No git remote on server">no git</span>' : '';
+      const showCursor = cursorEnabled();
+      const rowCursor = cursorEnabledFor(p.serverId);
       const status = p.running
         ? (p.ready ? '<span class="badge ok">connected</span>' : '<span class="badge run">running</span>')
         : '<span class="badge">idle</span>';
@@ -592,16 +699,15 @@
         agent_url: p.agent_url,
       };
       const btn = renderProjectActions(p.serverId, folder);
-      return `<tr>
+      return `<tr class="project-row">
         <td>
           <div class="project-cell">
-            <span class="btn-group">${btn}</span>
-            <span class="project-cell-name">${esc(p.project)}${gitHint}</span>
+            ${btn ? `<span class="btn-group">${btn}</span>` : ''}
+            <span class="project-cell-name"><strong>${esc(p.project)}</strong>${gitHint}</span>
           </div>
+          <div class="project-sub">${esc(p.serverName)} · ${relTime(p.touchedAt)}</div>
         </td>
-        <td>${esc(p.serverName)}</td>
-        <td>${relTime(p.touchedAt)}</td>
-        <td>${status}</td>
+        ${showCursor ? `<td>${rowCursor ? status : '—'}</td>` : ''}
       </tr>`;
     }
     function esc(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; }
@@ -630,17 +736,81 @@
         btn.textContent = orig;
       }
     }
+    let fleetConfig = { cursorEnabled: false };
+    let fleetMultiUser = false;
+    let currentUser = null;
+    async function loadCurrentUser() {
+      try {
+        const res = await api('/api/me');
+        if (!res.ok) { currentUser = null; updateSettingsVisibility(); return false; }
+        currentUser = await res.json();
+        updateActorStorageKeys();
+        updateSettingsVisibility();
+        return true;
+      } catch (_) { currentUser = null; updateActorStorageKeys(); updateSettingsVisibility(); return false; }
+    }
+    function updateSettingsVisibility() {
+      const owner = Boolean(currentUser && currentUser.role === 'owner');
+      const usersBtn = document.getElementById('users-settings-btn');
+      const auditBtn = document.getElementById('audit-settings-btn');
+      const accountBtn = document.getElementById('account-settings-btn');
+      if (usersBtn) usersBtn.classList.toggle('hidden', !(fleetMultiUser && owner));
+      if (auditBtn) auditBtn.classList.toggle('hidden', !(fleetMultiUser && owner));
+      if (accountBtn) accountBtn.classList.toggle('hidden', !fleetMultiUser);
+      const cursorToggle = document.getElementById('fleet-cursor-enabled');
+      if (cursorToggle) cursorToggle.closest('label')?.classList.toggle('hidden', Boolean(currentUser && currentUser.role !== 'owner'));
+    }
+    function toggleLoginRecovery() {
+      const use = document.getElementById('login-use-recovery')?.checked;
+      document.getElementById('login-recovery-row')?.classList.toggle('hidden', !use);
+      const totp = document.getElementById('login-totp');
+      if (totp) totp.parentElement.querySelector('input')?.focus?.();
+    }
+    async function loadFleetConfig() {
+      try {
+        const res = await api('/api/fleet/config');
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        const config = data?.config || data || {};
+        fleetConfig = { cursorEnabled: config?.cursorEnabled === true };
+      } catch (_) { fleetConfig = { cursorEnabled: false }; }
+      const toggle = document.getElementById('fleet-cursor-enabled');
+      if (toggle) toggle.checked = fleetConfig.cursorEnabled;
+    }
+    function cursorEnabled() { return fleetConfig.cursorEnabled === true && (!currentUser || currentUser.role === 'owner'); }
+    function cursorEnabledFor(serverId) {
+      const s = (lastSnapshot?.servers || []).find(x => x.id === serverId);
+      return cursorEnabled() && s?.online && !s.paused && s.features?.cursor_enabled !== false;
+    }
+    async function toggleFleetCursor(enabled) {
+      const toggle = document.getElementById('fleet-cursor-enabled');
+      try {
+        const res = await api('/api/fleet/config', { method: 'POST', body: JSON.stringify({ cursorEnabled: Boolean(enabled) }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not save Fleet settings');
+        const config = data.config || data;
+        fleetConfig = { cursorEnabled: config?.cursorEnabled === true };
+        if (toggle) toggle.checked = fleetConfig.cursorEnabled;
+        if (lastSnapshot) renderSnapshot(lastSnapshot);
+      } catch (e) {
+        if (toggle) toggle.checked = !Boolean(enabled);
+        const msg = document.getElementById('msg');
+        if (msg) msg.textContent = e.message || 'Could not save Fleet settings';
+      }
+    }
     function folderFor(serverId, project) {
       const s = (lastSnapshot?.servers || []).find(x => x.id === serverId);
       return (s?.folders || []).find(f => f.name === project) || null;
     }
     function projectAgentUrl(serverId, project) {
-      return folderFor(serverId, project)?.agent_url || null;
+      const folder = folderFor(serverId, project);
+      if (folder?.agent_url) return folder.agent_url;
+      if (folder?.worker_id) return `https://cursor.com/agents#workerId=${encodeURIComponent(folder.worker_id)}`;
+      return null;
     }
     function cursorBtn(serverId, project, agentUrl) {
-      if (!agentUrl) return '';
-      const encUrl = encodeURIComponent(agentUrl);
-      const encProj = encodeURIComponent(project);
+      const encUrl = encodeURIComponent(agentUrl || '');
+      const encProj = encodeURIComponent(project).replace(/'/g, '%27');
       return `<button class="btn btn-primary btn-sm" type="button" onclick="openCursorWithActivity('${esc(serverId)}','${encProj}',decodeURIComponent('${encUrl}'))">Cursor</button>`;
     }
     function fleetOpencodeUrl(serverId, folder) {
@@ -707,31 +877,14 @@
       return s?.online && !s.paused && (!s.features || s.features[name+'_enabled'] === true);
     }
     function renderProjectActions(serverId, folder) {
-      const enc = encodeURIComponent(folder.name).replace(/'/g,'%27');
-      const stopKey = actionKey('stop', serverId, folder.name);
-      const startKey = actionKey('start', serverId, folder.name);
-      const restartKey = actionKey('restart', serverId, folder.name);
       const parts = [];
-      if (enabled(serverId,'cursor') && folder.running) {
-        const agentUrl = folder.agent_url || projectAgentUrl(serverId, folder.name);
-        if (agentUrl) parts.push(cursorBtn(serverId, folder.name, agentUrl));
+      const folderName = folder?.name || '';
+      if (cursorEnabledFor(serverId)) {
+        const agentUrl = folder?.agent_url || projectAgentUrl(serverId, folderName);
+        parts.push(cursorBtn(serverId, folderName, agentUrl));
       }
-      if (enabled(serverId,'opencode')) parts.push(opencodeBtn(serverId, folder.name, folder));
-      if (!enabled(serverId,'cursor')) {
-        const server=lastSnapshot?.servers.find(s=>s.id===serverId);
-        if(!parts.length&&server?.online&&!server.paused)parts.push(`<a class="btn btn-ghost" href="${esc(server.url)}/#settings/integrations">Enable integrations</a>`);
-        return parts.join('');
-      }
-      parts.push(isLoading(startKey)
-        ? loadingBtn('Start', 'btn-primary')
-        : `<button class="btn btn-primary btn-sm" type="button" onclick="startWorker('${esc(serverId)}','${enc}')">Start</button>`);
-      parts.push(isLoading(stopKey)
-        ? loadingBtn('Stop', 'btn-danger')
-        : `<button class="btn btn-danger btn-sm" type="button" onclick="stopWorker('${esc(serverId)}','${enc}')">Stop</button>`);
-      parts.push(isLoading(restartKey)
-        ? loadingBtn('Restart', 'btn-warn')
-        : `<button class="btn btn-sm restart" type="button" onclick="restartWorker('${esc(serverId)}','${enc}')">Restart</button>`);
-      return `<span class="btn-group">${parts.filter(Boolean).join('')}</span>`;
+      if (enabled(serverId, 'opencode')) parts.push(opencodeBtn(serverId, folderName, folder));
+      return parts.length ? `<span class="btn-group">${parts.filter(Boolean).join('')}</span>` : '';
     }
     function refreshActionButtons() {
       if (!lastSnapshot) return;
@@ -759,7 +912,6 @@
       return hay.includes(q);
     }
     function onProjectSearchInput() {
-      field('recent-section').querySelector('details').open=true;
       projectSearch = document.getElementById('project-search').value;
       if (lastSnapshot) renderRecentProjects(lastSnapshot);
     }
@@ -787,13 +939,23 @@
       document.getElementById('login').classList.remove('hidden');
       document.getElementById('setup').classList.add('hidden');
       document.getElementById('app').classList.add('hidden');
+      const userRow = document.getElementById('login-username-row');
+      if (userRow) userRow.classList.toggle('hidden', !fleetMultiUser);
+      const rememberRow = document.getElementById('login-remember-row');
+      if (rememberRow) rememberRow.classList.toggle('hidden', fleetMultiUser);
+      const subtitle = document.getElementById('login-subtitle');
+      if (subtitle) subtitle.textContent = fleetMultiUser ? 'Sign in with your account. Password and authenticator code are both required.' : 'Enter the fleet password. The session is stored in a secure cookie on this device.';
+      const passwordLabel = document.getElementById('login-password-label');
+      if (passwordLabel) passwordLabel.textContent = fleetMultiUser ? 'Password' : 'Fleet password';
       stopPoll();
       if (typeof stopInbox === 'function') stopInbox();
+      if (typeof window.setFleetBadge === 'function') window.setFleetBadge(0);
     }
     function showApp() {
       document.getElementById('login').classList.add('hidden');
       document.getElementById('setup').classList.add('hidden');
       document.getElementById('app').classList.remove('hidden');
+      updateSettingsVisibility();
       startPoll();
       if (typeof initPwa === 'function') initPwa();
       if (typeof initInbox === 'function') initInbox();
@@ -821,58 +983,70 @@
     async function doLogin() {
       const btn = document.getElementById('login-btn');
       const p = document.getElementById('login-pw').value;
+      const username = document.getElementById('login-username')?.value.trim() || '';
       const totpEl = document.getElementById('login-totp');
       const totpRow = document.getElementById('login-totp-row');
+      const recoveryEl = document.getElementById('login-recovery');
+      const useRecovery = Boolean(document.getElementById('login-use-recovery')?.checked);
       document.getElementById('login-err').textContent = '';
       await withButtonLoading(btn, async () => {
         try {
-          const body = { password: p };
-          const rememberEl = document.getElementById('login-remember');
-          const deviceLabelEl = document.getElementById('login-device-label');
-          body.remember_device = Boolean(rememberEl && rememberEl.checked);
-          body.device_label = deviceLabelEl ? deviceLabelEl.value.trim() : '';
+          const body = {};
           if (pendingLoginToken) {
             body.login_token = pendingLoginToken;
-            body.totp = totpEl.value.trim();
+            if (useRecovery) body.recovery_code = recoveryEl ? recoveryEl.value.trim() : '';
+            else body.totp = totpEl.value.trim();
+          } else {
+            body.password = p;
+            if (fleetMultiUser) body.username = username;
+            const rememberEl = document.getElementById('login-remember');
+            const deviceLabelEl = document.getElementById('login-device-label');
+            body.remember_device = !fleetMultiUser && Boolean(rememberEl && rememberEl.checked);
+            body.device_label = deviceLabelEl ? deviceLabelEl.value.trim() : '';
           }
-          let res = await fetch(pendingLoginToken ? '/api/login/totp' : '/api/login', {
+          const res = await fetch(pendingLoginToken ? '/api/login/totp' : '/api/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           });
-          let data = await res.json().catch(() => ({}));
-          if (!res.ok && data.totp_required && data.login_token && !pendingLoginToken) {
+          const data = await res.json().catch(() => ({}));
+          if (data.totp_required && data.login_token && !pendingLoginToken) {
             pendingLoginToken = data.login_token;
             totpRow.classList.remove('hidden');
             totpEl.focus();
-            document.getElementById('login-err').textContent = 'Enter the authenticator code';
-            return;
-          }
-          if (!res.ok && data.totp_required && pendingLoginToken) {
-            document.getElementById('login-err').textContent = data.error || 'Invalid authenticator code';
+            document.getElementById('login-err').textContent = data.error || 'Enter the authenticator code';
             return;
           }
           if (!res.ok) {
-            pendingLoginToken = '';
-            totpRow.classList.add('hidden');
-            document.getElementById('login-err').textContent = data.error || 'Wrong password';
+            if (data.totp_required && pendingLoginToken) {
+              document.getElementById('login-err').textContent = data.error || 'Invalid authenticator code';
+              return;
+            }
+            if (!data.totp_required) {
+              pendingLoginToken = '';
+              totpRow.classList.add('hidden');
+            }
+            document.getElementById('login-err').textContent = data.error || (fleetMultiUser ? 'Invalid credentials' : 'Wrong password');
             return;
           }
           pendingLoginToken = '';
-          totpEl.value = '';
+          if (totpEl) totpEl.value = '';
+          if (recoveryEl) recoveryEl.value = '';
           totpRow.classList.add('hidden');
           document.getElementById('login-pw').value = '';
+          if (fleetMultiUser) await loadCurrentUser();
           if (data.remembered && typeof showInboxToast === 'function') showInboxToast('Trusted device', 'This device will stay signed in until you sign out or revoke it.');
           showApp();
           await checkFleetUpdate(false);
           await pollFleet();
-          setInterval(() => checkFleetUpdate(false), 300000);
         } catch (e) { document.getElementById('login-err').textContent = e.message; }
       });
     }
-
     async function logout() {
       try { await api('/api/logout', { method: 'POST' }); } catch (_) {}
+      try { localStorage.removeItem(CACHE_KEY); } catch (_) {}
+      currentUser = null;
+      updateActorStorageKeys();
       if ('caches' in window) {
         try { for (const key of await caches.keys()) if (key.startsWith('fleet-')) await caches.delete(key); } catch (_) {}
       }
@@ -953,6 +1127,64 @@
     function healthReasonLabel(code) {
       return HEALTH_REASON_LABELS[code] || 'Unclassified warning — view details';
     }
+    let serverSort = (() => { try { return localStorage.getItem('fleet-server-sort') || 'name'; } catch (_) { return 'name'; } })();
+    function setServerSort(value) {
+      serverSort = value || 'name';
+      try { localStorage.setItem('fleet-server-sort', serverSort); } catch (_) {}
+      if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
+    }
+    function ringColor(kind, value, server) {
+      const reasons = server?.health?.reasons || [];
+      if (kind === 'disk') {
+        if (reasons.some(r => r.code === 'disk_critical')) return 'var(--red)';
+        if (reasons.some(r => r.code === 'disk_warning')) return 'var(--yellow)';
+      }
+      const bounds = kind === 'cpu' ? [50, 75, 90] : [60, 75, 90];
+      if (value >= bounds[2]) return 'var(--red)';
+      if (value >= bounds[1]) return 'var(--yellow)';
+      if (value >= bounds[0]) return 'var(--accent)';
+      return 'var(--muted)';
+    }
+    function metricRing(kind, value, server, detail = '') {
+      const label = kind === 'cpu' ? 'CPU' : kind === 'ram' ? 'RAM' : 'Disk';
+      if (server?.paused || typeof value !== 'number' || !Number.isFinite(value)) {
+        return `<span class="metric-ring missing" role="img" aria-label="${esc(label)} unavailable" title="${esc(label)} unavailable">—</span>`;
+      }
+      const pct = Math.max(0, Math.min(100, value));
+      const title = `${label} ${Math.round(pct)}%${detail ? ` · ${detail}` : ''}`;
+      return `<span class="metric-ring" tabindex="0" role="img" aria-label="${esc(title)}" title="${esc(title)}"><span class="ring-graphic" style="--ring-pct:${pct};--ring-color:${ringColor(kind, pct, server)}"><span class="ring-center">${Math.round(pct)}%</span></span></span>`;
+    }
+    function diskDetail(sm) {
+      const parts = [];
+      if (sm?.disk_used) parts.push(`used ${sm.disk_used}`);
+      if (sm?.disk_free) parts.push(`free ${sm.disk_free}`);
+      if (sm?.disk_total) parts.push(`total ${sm.disk_total}`);
+      return parts.join(' / ');
+    }
+    function healthRank(server) {
+      if (server.paused) return -1;
+      const severity = server.health?.severity || server.health?.status;
+      if (severity === 'critical' || server.condition === 'critical' || server.condition === 'degraded') return 4;
+      if (severity === 'warning' || server.condition === 'warning') return 3;
+      if (severity === 'unknown' || !server.online || server.health?.stale) return 2;
+      return 1;
+    }
+    function sortServers(servers) {
+      const copy = [...servers];
+      const missingLast = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+      copy.sort((a, b) => {
+        if (serverSort === 'name') return String(a.name || '').localeCompare(String(b.name || '')) || String(a.id).localeCompare(String(b.id));
+        if (serverSort === 'health') return healthRank(b) - healthRank(a) || String(a.name || '').localeCompare(String(b.name || '')) || String(a.id).localeCompare(String(b.id));
+        const key = serverSort === 'cpu' ? 'cpu' : serverSort === 'ram' ? 'ram' : 'disk';
+        const av = missingLast(a.summary?.[key]);
+        const bv = missingLast(b.summary?.[key]);
+        if (av === null && bv === null) return String(a.name || '').localeCompare(String(b.name || '')) || String(a.id).localeCompare(String(b.id));
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return bv - av || String(a.name || '').localeCompare(String(b.name || '')) || String(a.id).localeCompare(String(b.id));
+      });
+      return copy;
+    }
     function reasonLevel(group) {
       const sev = (group.servers || []).reduce((max, s) => ['critical','warning','unknown','ok'].indexOf(s.severity) < ['critical','warning','unknown','ok'].indexOf(max) ? s.severity : max, 'ok');
       return group.level === 'error' || sev === 'critical' ? 'error' : 'warn';
@@ -966,7 +1198,7 @@
       document.getElementById('overview-stats').innerHTML = `
         <div class="stat"><div class="label">Online</div><div class="value">${ov.online ?? 0}</div></div>
         <div class="stat"><div class="label">Offline</div><div class="value">${ov.offline ?? 0}</div></div>
-        <div class="stat"><div class="label">Workers</div><div class="value">${ov.workers ?? 0}</div></div>
+        ${cursorEnabled() ? `<div class="stat"><div class="label">Workers</div><div class="value">${ov.workers ?? 0}</div></div>` : ''}
         <div class="stat"><div class="label">Proxy issues</div><div class="value">${ov.proxyIssues ?? 0}</div></div>
         <div class="stat"><div class="label">Healthy</div><div class="value">${ov.healthy ?? 0}</div></div>
         <div class="stat"><div class="label">Paused</div><div class="value">${ov.paused ?? 0}</div></div>`;
@@ -1012,36 +1244,39 @@
 
     function renderRecentProjects(data) {
       const searching = Boolean(normalizeSearch(projectSearch));
+      const all = collectAllProjects(data);
       let items;
       if (searching) {
-        items = collectAllProjects(data).filter(p => matchesProjectSearch(p.project, p.serverName, projectSearch));
+        items = all.filter(p => matchesProjectSearch(p.project, p.serverName, projectSearch));
       } else if (showAllProjects) {
-        items = collectAllProjects(data);
+        items = all;
       } else {
-        items = [...(data.recentProjects || [])].sort((a, b) => activityTs(b.touchedAt) - activityTs(a.touchedAt));
+        items = all.slice(0, 5);
       }
+      document.querySelectorAll('#recent-section [data-cursor-col]').forEach(el => el.classList.toggle('hidden', !cursorEnabled()));
       const tbody = document.getElementById('recent-projects');
       const titleEl = document.getElementById('projects-section-title');
       const hintEl = document.getElementById('project-search-hint');
-      if (titleEl) titleEl.textContent = searching ? 'Search results' : (showAllProjects ? 'All projects' : 'Recent projects');
+      if (titleEl) titleEl.textContent = searching ? 'Search results' : (showAllProjects ? `All projects (${all.length})` : 'Recent projects');
       if (hintEl) {
         hintEl.textContent = searching
           ? `${items.length} match${items.length === 1 ? '' : 'es'} across all servers`
           : '';
       }
       const toggleBtn = document.getElementById('toggle-all-projects');
-      if (toggleBtn) toggleBtn.classList.toggle('hidden', searching);
+      if (toggleBtn) {
+        toggleBtn.classList.toggle('hidden', searching);
+        toggleBtn.textContent = showAllProjects ? 'Show recent 5' : `All projects (${all.length})`;
+      }
       if (!items.length) {
         const msg = searching
           ? `No projects match “${esc(projectSearch)}”`
           : 'No recent projects yet';
-        tbody.innerHTML = `<tr><td colspan="4" class="sub">${msg}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${cursorEnabled() ? 2 : 1}" class="sub">${msg}</td></tr>`;
         return;
       }
       tbody.innerHTML = items.map(renderProjectRow).join('');
-      if (toggleBtn && !searching) toggleBtn.textContent = showAllProjects ? 'Show recent 10' : 'All projects';
     }
-
     function proxyBadge(s) {
       const p = s.proxy;
       if (!p) return '—';
@@ -1106,49 +1341,61 @@
       const filters={'All':()=>true,'Needs attention':s=>!s.paused&&(!s.online||s.condition&&s.condition!=='healthy'||['warning','critical'].includes(s.health?.status)),
         'Offline':s=>s.condition==='offline','Sign in':s=>s.auth_required||s.error==='credential_error',
         'Backup':s=>s.health?.checks?.some(c=>c.key==='backup'&&['critical','warning'].includes(c.status)),
-        'Updates':s=>s.health?.checks?.some(c=>c.key==='update'&&c.status!=='ok'),'Paused':s=>s.paused};
+        'Updates':s=>s.health?.checks?.some(c=>c.key==='update'&&c.status!=='ok')||s.health?.updateAvailable===true,'Paused':s=>s.paused};
       const control=document.getElementById('status-filter'),selected=control.value||'All';
       control.innerHTML=Object.entries(filters).map(([k,v])=>`<option value="${k}">${k} (${servers.filter(v).length})</option>`).join('');
-      control.value=selected;servers=servers.filter(filters[selected]);
+      control.value=selected;
+      servers=servers.filter(filters[selected]);
       if (selectedHealthReason) servers=servers.filter(s=>(s.health?.reasons||[]).some(r=>r.code===selectedHealthReason));
-      servers=[...servers].sort((a,b)=>Number(filters['Needs attention'](b))-Number(filters['Needs attention'](a)));
+      servers=sortServers(servers);
+      const sortControl=document.getElementById('server-sort');
+      if (sortControl) sortControl.value=serverSort;
+      const showCursor=cursorEnabled();
+      document.querySelectorAll('[data-cursor-col]').forEach(el=>el.classList.toggle('hidden', !showCursor));
       const tbody = document.getElementById('servers-table');
+      const colCount = showCursor ? 11 : 10;
       if (!servers.length) {
-        tbody.innerHTML = '<tr><td colspan="11" class="sub">No servers — click Add server</td></tr>';
+        tbody.innerHTML = `<tr><td colspan="${colCount}" class="sub">No servers — click Add server</td></tr>`;
         return;
       }
       tbody.innerHTML = servers.map(s => {
         const sm = s.summary || {};
         const host = s.hostname ? `${esc(s.hostname)}` : '—';
         const ip = s.ip ? `<span class="sub"> · ${esc(s.ip)}</span>` : '';
-        const ver = s.version ? `v${esc(s.version)}` : '—';
+        const ver = s.version ? `v${esc(s.version)}${s.health?.updateAvailable ? ' <span class="badge info">update</span>' : ''}` : '—';
         const badge = serverStatusBadge(s);
         const pauseLabel = s.paused ? 'Resume' : 'Pause';
         const pauseClass = s.paused ? 'btn-primary' : 'btn-warn';
-        return `<tr class="server-row${s.paused ? ' paused' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
+        const critical = healthRank(s) >= 4;
+        return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
           <td><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}</td>
           <td>${host}${ip}<br><a class="link sub" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(s.url)}</a></td>
           <td>${ver}</td>
           <td>${healthCell(s)}</td>
-          <td>${s.paused ? '—' : (sm.cpu != null ? sm.cpu + '%' : '—')}</td>
-          <td>${s.paused ? '—' : (sm.ram != null ? sm.ram + '%' : '—')}</td>
-          <td>${s.paused ? '—' : formatDiskSummary(sm)}</td>
+          <td>${metricRing('cpu', sm.cpu, s)}</td>
+          <td>${metricRing('ram', sm.ram, s)}</td>
+          <td>${metricRing('disk', sm.disk, s, diskDetail(sm))}</td>
           <td>${s.paused ? '—' : (sm.disk_io != null ? sm.disk_io + '%' : '—')}</td>
-          <td>${s.paused ? '—' : (sm.workers ?? 0)}</td>
+          ${showCursor ? `<td>${s.paused || s.features?.cursor_enabled === false ? '—' : (sm.workers ?? 0)}</td>` : ''}
           <td>${s.paused ? '—' : proxyBadge(s)}</td>
           <td>
             <span class="btn-group">
               <button class="btn btn-ghost btn-sm" type="button" data-open="${esc(s.id)}">Details</button>
-              <button class="btn btn-ghost btn-sm" type="button" data-reauth="${esc(s.id)}">Re-authenticate</button>
-              <button class="btn ${pauseClass} btn-sm" type="button" data-pause="${esc(s.id)}">${pauseLabel}</button>
-              <button class="btn btn-danger btn-sm" type="button" data-delete="${esc(s.id)}">Delete</button>
+              <details class="row-menu" onclick="event.stopPropagation()">
+                <summary aria-label="More actions for ${esc(s.name)}">⋯</summary>
+                <div class="menu-items">
+                  <button class="btn btn-ghost btn-sm" type="button" data-reauth="${esc(s.id)}">Re-authenticate</button>
+                  <button class="btn ${pauseClass} btn-sm" type="button" data-pause="${esc(s.id)}">${pauseLabel}</button>
+                  <button class="btn btn-danger btn-sm" type="button" data-delete="${esc(s.id)}">Delete</button>
+                </div>
+              </details>
             </span>
           </td>
         </tr>`;
       }).join('');
       tbody.querySelectorAll('.server-row').forEach(row => {
         row.addEventListener('click', (e) => {
-          if (e.target.closest('button,a')) return;
+          if (e.target.closest('button,a,summary,.row-menu')) return;
           openServerModal(row.dataset.server);
         });
       });
@@ -1165,25 +1412,26 @@
         btn.addEventListener('click', e => { e.stopPropagation(); openReauthModal(btn.dataset.reauth); });
       });
     }
-
     function renderServerModalProjects(s) {
       const q = normalizeSearch(projectSearch);
+      const showCursor = cursorEnabledFor(s.id);
       const folders = (s.folders || []).filter(f => matchesProjectSearch(f.name, s.name, projectSearch));
       const rows = folders.map(f => {
         const actions = renderProjectActions(s.id, f);
-        const badge = !enabled(s.id,'cursor')?'—':`<span class="badge ${f.running ? 'run' : ''}">${f.running ? 'on' : 'off'}</span>`;
+        const status = showCursor ? `<td><span class="badge ${f.running ? 'run' : ''}">${f.running ? 'on' : 'off'}</span></td>` : '';
         return `<tr>
           <td><div class="project-cell"><span class="btn-group">${actions}</span><span class="project-cell-name">${esc(f.name)}</span></div></td>
           <td>${esc(s.name)}</td>
           <td>${esc(f.touched_relative || f.mtime_relative || '—')}</td>
-          <td>${badge}</td>
+          ${status}
         </tr>`;
       }).join('');
+      const headers = `<tr><th>Project</th><th>Server</th><th>Last activity</th>${showCursor ? '<th>Status</th>' : ''}</tr>`;
+      const cols = showCursor ? 4 : 3;
       document.getElementById('server-modal-projects').innerHTML = rows
-        ? `<table class="projects-table"><thead><tr><th>Project</th><th>Server</th><th>Last activity</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`
+        ? `<table class="projects-table"><thead>${headers}</thead><tbody>${rows}</tbody></table>`
         : (q ? `<p class="sub">No projects match “${esc(projectSearch)}”</p>` : '<p class="sub">No projects</p>');
     }
-
     function openServerModal(id) {
       const s = (lastSnapshot?.servers || []).find(x => x.id === id);
       if (!s) return;
@@ -1193,10 +1441,10 @@
       document.getElementById('server-modal-url').textContent = s.url + (s.ip ? ' · ' + s.ip : '');
       const sm = s.summary || {};
       document.getElementById('server-modal-metrics').innerHTML = `
-        <div class="chart-box"><h3>CPU</h3><div>${sm.cpu ?? '—'}% · load ${sm.load_pct ?? '—'}%</div></div>
-        <div class="chart-box"><h3>RAM</h3><div>${sm.ram ?? '—'}%</div></div>
-        <div class="chart-box"><h3>Disk</h3><div>${formatDiskSummary(sm)}</div><div class="sub">IO busy: ${sm.disk_io != null ? sm.disk_io + '%' : '—'}</div></div>
-        <div class="chart-box"><h3>Workers</h3><div>${sm.workers ?? 0} / ${sm.projects ?? 0} projects</div></div>`;
+        <div class="chart-box"><h3>CPU</h3><div class="btn-group">${metricRing('cpu', sm.cpu, s)} <span>load ${sm.load_pct ?? '—'}%</span></div></div>
+        <div class="chart-box"><h3>RAM</h3><div>${metricRing('ram', sm.ram, s)}</div></div>
+        <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div><div class="sub">IO busy: ${sm.disk_io != null ? sm.disk_io + '%' : '—'}</div></div>
+        ${cursorEnabled() ? `<div class="chart-box"><h3>Workers</h3><div>${sm.workers ?? 0} / ${sm.projects ?? 0} projects</div></div>` : ''}`;
       renderServerModalProjects(s);
       document.getElementById('server-modal').classList.remove('hidden');
     }
@@ -1208,7 +1456,7 @@
 
     function renderSnapshot(data, fromCache = false) {
       if(modalServer){const active=data.servers?.find(s=>s.id===modalServer.id);if(active){modalServer=active;renderServerModalProjects(active);field('copy-from').hidden=active.paused||!active.online||active.features?.opencode_enabled===false;}else closeServerModal();}
-      if(!lastSnapshot&&localStorage.rollout)watchRollout(localStorage.rollout);
+      if(!lastSnapshot&&getRolloutId())watchRollout(getRolloutId());
       lastSnapshot = data;
       if (typeof sharedMetadataChanged === 'function') sharedMetadataChanged();
       renderOverview(data);
@@ -1274,10 +1522,10 @@
       polling=true;
       try{
         const run=async()=>{
-          const last=Number(localStorage.getItem('fleet-sampled')||0);
+          const last=Number(localStorage.getItem(SAMPLE_KEY)||0);
           if(Date.now()-last<55000&&lastSnapshot){const local=loadLocalCache();if(local)renderSnapshot(local,true);return;}
           await sampleFleet();
-          if(lastSnapshot)localStorage.setItem('fleet-sampled',String(Date.now()));
+          if(lastSnapshot)localStorage.setItem(SAMPLE_KEY,String(Date.now()));
         };
         if(navigator.locks)await navigator.locks.request('fleet-sample',run);else await run();
       }finally{polling=false;startPoll();}
@@ -1343,6 +1591,310 @@
         startPoll();
       }
     }
+// Multi-user account, Owner user management and audit UI.
+(function () {
+  'use strict';
+  let lastRoleFocus = null;
+  function modalEl(id) { return document.getElementById(id); }
+  function closeModal(id) { modalEl(id)?.remove(); }
+  function h(value) { return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function stamp(ts) { try { return new Date(Number(ts)).toLocaleString(); } catch (_) { return String(ts || ''); } }
+  function appendModal(id, html) {
+    closeModal(id);
+    const wrap = document.createElement('div');
+    wrap.id = id;
+    wrap.className = 'modal-overlay';
+    wrap.innerHTML = html;
+    document.body.appendChild(wrap);
+    wrap.addEventListener('click', (event) => { if (event.target === wrap) wrap.remove(); });
+    wrap.querySelectorAll('.modal-close-x').forEach((btn) => btn.addEventListener('click', () => wrap.remove()));
+    return wrap;
+  }
+
+  window.openRoleGuide = function (currentRole, trigger) {
+    lastRoleFocus = trigger || document.activeElement;
+    const data = window.__fleetRoleGuide || { roles: [{ id: 'owner', label: 'Owner' }, { id: 'member', label: 'Member' }], rows: [] };
+    const wrap = appendModal('role-guide-modal', `<div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="role-guide-title">
+      <div class="modal-header"><h2 id="role-guide-title">Role comparison</h2><button type="button" class="modal-close-x" aria-label="Close role comparison">×</button></div>
+      <p class="sub">These are Fleet roles, separate from internal panel roles. Members only see granted servers/projects; personal Inbox, devices and security are always private, even from the Owner.</p>
+      <div class="table-wrap"><table class="projects-table role-guide-table"><thead><tr><th>Action</th><th class="${currentRole === 'owner' ? 'role-current' : ''}">Owner</th><th class="${currentRole === 'member' ? 'role-current' : ''}">Member</th></tr></thead><tbody>${(data.rows || []).map((row) => `<tr><td>${h(row.description)}<div class="sub">${h(row.scope || '')}</div></td><td class="${currentRole === 'owner' ? 'role-current' : ''}">${h(row.owner)}</td><td class="${currentRole === 'member' ? 'role-current' : ''}">${h(row.member)}</td></tr>`).join('')}</tbody></table></div>
+      <div class="modal-actions"><button type="button" class="btn btn-primary btn-sm" data-role-guide-close>Close</button></div>
+    </div>`);
+    const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); if (lastRoleFocus && typeof lastRoleFocus.focus === 'function') lastRoleFocus.focus(); };
+    const onKey = (event) => { if (event.key === 'Escape') { event.preventDefault(); close(); } };
+    document.addEventListener('keydown', onKey);
+    wrap.querySelectorAll('.modal-close-x,[data-role-guide-close]').forEach((btn) => btn.addEventListener('click', close));
+    const closeBtn = wrap.querySelector('[data-role-guide-close]') || wrap.querySelector('.modal-close-x');
+    if (closeBtn) closeBtn.focus();
+  };
+
+  window.openAccountModal = async function () {
+    let me = null, sessions = [];
+    try {
+      const [meRes, sessRes] = await Promise.all([api('/api/me'), api('/api/me/sessions')]);
+      me = await meRes.json().catch(() => ({}));
+      sessions = (await sessRes.json().catch(() => ({}))).sessions || [];
+    } catch (e) { showInboxToast('Account unavailable', e.message || 'Could not load account'); return; }
+    const user = me.user || me;
+    const wrap = appendModal('account-modal', `<div class="modal modal-wide" role="dialog" aria-modal="true">
+      <div class="modal-header"><h2>My account</h2><button type="button" class="modal-close-x" aria-label="Close account">×</button></div>
+      <p class="sub"><strong>${h(user.displayName || user.login || '')}</strong> · ${h(user.login || '')} · Role: ${h(me.role || user.role || '')}</p>
+      <div class="section-title">Password</div>
+      <div class="modal-grid"><div><label>Current password</label><input id="acct-current" type="password" autocomplete="current-password"></div><div><label>New password</label><input id="acct-new" type="password" autocomplete="new-password"></div><div><label>Confirm new password</label><input id="acct-new2" type="password" autocomplete="new-password"></div><div><label>Authenticator code</label><input id="acct-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></div></div>
+      <div class="modal-actions" style="justify-content:flex-start"><button class="btn btn-primary btn-sm" type="button" id="acct-password-btn">Change password</button></div>
+      <div class="section-title" style="margin-top:16px">Authenticator (mandatory)</div>
+      <p class="sub" id="acct-totp-status">${user.totpEnabled ? 'Authenticator is enabled.' : 'Authenticator enrollment is required.'}${me.recovery_required ? ' Recovery was used; re-enrollment is required.' : ''}</p>
+      <div id="acct-totp-pending" class="hidden"><p class="sub">Save this secret in your authenticator, then enter the 6-digit code:</p><div class="table-wrap"><code id="acct-totp-secret"></code></div><input id="acct-totp-code" inputmode="numeric" maxlength="6" placeholder="6-digit code"></div>
+      <div class="modal-actions" style="justify-content:flex-start"><button class="btn btn-ghost btn-sm" type="button" id="acct-totp-begin">${user.totpEnabled ? 'Re-enroll authenticator' : 'Set up authenticator'}</button><button class="btn btn-primary btn-sm hidden" type="button" id="acct-totp-enable">Verify and enable</button></div>
+      <div id="acct-recovery" class="sub" style="margin-top:8px"></div>
+      <div class="section-title" style="margin-top:16px">Active sessions</div>
+      <div id="acct-sessions">${sessions.length ? sessions.map((s) => `<div class="shared-row"><span>${s.current ? '<strong>Current session</strong>' : 'Session'} · ${h(stamp(s.createdAt))} · ${h(s.ip || '')} <small class="sub">${h((s.userAgent || '').slice(0, 80))}</small></span>${s.current ? '' : `<button class="btn btn-danger btn-sm" type="button" data-revoke-session="${h(s.id)}">Revoke</button>`}</div>`).join('') : '<p class="sub">No active sessions listed.</p>'}</div>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" data-account-logout>Sign out</button><button class="btn btn-ghost btn-sm" type="button" data-account-close>Close</button></div>
+      <p id="acct-msg" class="err"></p>
+    </div>`);
+    const msg = wrap.querySelector('#acct-msg');
+    wrap.querySelectorAll('[data-account-close]').forEach((btn) => btn.addEventListener('click', () => wrap.remove()));
+    wrap.querySelector('[data-account-logout]')?.addEventListener('click', async () => { wrap.remove(); await logout(); });
+    wrap.querySelector('#acct-password-btn')?.addEventListener('click', async () => {
+      const current = wrap.querySelector('#acct-current').value;
+      const next = wrap.querySelector('#acct-new').value;
+      const confirm = wrap.querySelector('#acct-new2').value;
+      const totp = wrap.querySelector('#acct-totp').value.trim();
+      msg.textContent = '';
+      if (next !== confirm) { msg.textContent = 'New passwords do not match'; return; }
+      try {
+        const res = await api('/api/me/password', { method: 'POST', body: JSON.stringify({ current_password: current, new_password: next, totp }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { msg.textContent = data.error || 'Could not change password'; return; }
+        msg.textContent = 'Password changed. Sign in again with your new password and authenticator.';
+        setTimeout(() => { wrap.remove(); showLogin(); }, 800);
+      } catch (e) { msg.textContent = e.message || 'Could not change password'; }
+    });
+    let pendingTotp = '';
+    wrap.querySelector('#acct-totp-begin')?.addEventListener('click', async () => {
+      const current = wrap.querySelector('#acct-current').value;
+      const totp = wrap.querySelector('#acct-totp').value.trim();
+      msg.textContent = '';
+      try {
+        const res = await api('/api/me/totp/begin', { method: 'POST', body: JSON.stringify({ current_password: current, totp }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { msg.textContent = data.error || 'Could not start authenticator setup'; return; }
+        pendingTotp = data.pending_token || '';
+        wrap.querySelector('#acct-totp-secret').textContent = data.secret || '';
+        wrap.querySelector('#acct-totp-pending').classList.remove('hidden');
+        wrap.querySelector('#acct-totp-enable').classList.remove('hidden');
+      } catch (e) { msg.textContent = e.message || 'Could not start authenticator setup'; }
+    });
+    wrap.querySelector('#acct-totp-enable')?.addEventListener('click', async () => {
+      const code = wrap.querySelector('#acct-totp-code').value.trim();
+      try {
+        const res = await api('/api/me/totp/enable', { method: 'POST', body: JSON.stringify({ pending_token: pendingTotp, code }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { msg.textContent = data.error || 'Invalid authenticator code'; return; }
+        const rec = wrap.querySelector('#acct-recovery');
+        rec.innerHTML = '<strong>Save these recovery codes now — they are shown once:</strong><br>' + (data.recovery_codes || []).map(h).join('<br>');
+        wrap.querySelector('#acct-totp-pending').classList.add('hidden');
+        wrap.querySelector('#acct-totp-enable').classList.add('hidden');
+        wrap.querySelector('#acct-totp-status').textContent = 'Authenticator is enabled.';
+      } catch (e) { msg.textContent = e.message || 'Could not enable authenticator'; }
+    });
+    wrap.querySelectorAll('[data-revoke-session]').forEach((btn) => btn.addEventListener('click', async () => {
+      try {
+        const res = await api(`/api/me/sessions/${encodeURIComponent(btn.dataset.revokeSession)}/revoke`, { method: 'POST', body: '{}' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { msg.textContent = data.error || 'Could not revoke session'; return; }
+        btn.closest('.shared-row')?.remove();
+      } catch (e) { msg.textContent = e.message || 'Could not revoke session'; }
+    }));
+  };
+
+  function grantFields(servers, grants, idPrefix) {
+    const map = new Map((grants || []).map((g) => [g.serverId, g]));
+    return `<div class="shared-servers" id="${idPrefix}-grants">${servers.map((s) => {
+      const g = map.get(s.id);
+      const folders = [...new Set((s.folders || []).map((f) => f.name).filter(Boolean))];
+      return `<div class="rollout-target-row" data-grant-server="${h(s.id)}">
+        <input type="checkbox" data-grant-enabled value="${h(s.id)}" ${g ? 'checked' : ''} style="width:auto">
+        <span style="flex:1"><strong>${h(s.name)}</strong>
+          <label class="inbox-check"><input type="checkbox" data-grant-all ${g?.allProjects ? 'checked' : ''}> All projects (including new)</label>
+          <input data-grant-projects placeholder="Selected projects (comma separated)" value="${h((g?.projectIds || []).join(', '))}" ${g?.allProjects ? 'disabled' : ''} list="${idPrefix}-projects-${h(s.id)}">
+          <datalist id="${idPrefix}-projects-${h(s.id)}">${folders.map((f) => `<option value="${h(f)}"></option>`).join('')}</datalist>
+        </span>
+      </div>`;
+    }).join('')}</div>`;
+  }
+  function collectGrants(root, servers) {
+    const out = [];
+    root.querySelectorAll('[data-grant-server]').forEach((row) => {
+      const enabled = row.querySelector('[data-grant-enabled]')?.checked;
+      if (!enabled) return;
+      const serverId = row.dataset.grantServer;
+      const all = Boolean(row.querySelector('[data-grant-all]')?.checked);
+      const raw = row.querySelector('[data-grant-projects]')?.value || '';
+      const projectIds = all ? [] : raw.split(',').map((p) => p.trim()).filter(Boolean);
+      if (all || projectIds.length) out.push({ serverId, allProjects: all, projectIds });
+    });
+    void servers;
+    return out;
+  }
+  function bindGrantToggles(root) {
+    root.querySelectorAll('[data-grant-all]').forEach((all) => all.addEventListener('change', () => {
+      const input = all.closest('[data-grant-server]')?.querySelector('[data-grant-projects]');
+      if (input) input.disabled = all.checked;
+    }));
+  }
+
+  window.openUsersModal = async function () {
+    let users = [], guide = { roles: [], rows: [] }, servers = [];
+    try {
+      const [uRes, gRes, sRes] = await Promise.all([api('/api/fleet/users'), api('/api/fleet/roles'), api('/api/servers')]);
+      users = (await uRes.json()).users || [];
+      guide = await gRes.json().catch(() => guide);
+      window.__fleetRoleGuide = guide;
+      servers = (await sRes.json()).servers || [];
+    } catch (e) { showInboxToast('Users unavailable', e.message || 'Could not load users'); return; }
+    const wrap = appendModal('users-modal', `<div class="modal modal-wide" role="dialog" aria-modal="true">
+      <div class="modal-header"><h2>Users &amp; permissions</h2><button type="button" class="modal-close-x" aria-label="Close users">×</button></div>
+      <p class="sub">Two Fleet roles only: Owner and Member. Personal Inbox, devices and security remain private to each user; the Owner cannot read another person's Inbox.</p>
+      <div class="section-title">Invite Member</div>
+      <div class="modal-grid"><div><label>Username or email</label><input id="user-new-login" autocomplete="off"></div><div><label>Display name</label><input id="user-new-name"></div></div>
+      <div><label>Role</label><div class="btn-group"><select id="user-new-role" style="width:auto"><option value="member">Member</option></select><button class="btn btn-ghost btn-sm" type="button" data-compare-role="member">ⓘ Compare roles</button></div></div>
+      <p class="sub">Owner is fixed and cannot be invited or created through this form.</p>
+      <div class="modal-actions" style="justify-content:flex-start"><button class="btn btn-primary btn-sm" type="button" id="user-invite-btn">Invite Member</button></div>
+      <p id="user-invite-result" class="sub"></p>
+      <div class="section-title" style="margin-top:16px">Users</div>
+      <div class="table-wrap"><table class="projects-table"><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Servers</th><th>Actions</th></tr></thead><tbody>
+        ${users.map((u) => `<tr><td><strong>${h(u.displayName || u.login)}</strong><div class="sub">${h(u.login)}</div></td><td>${h(u.role === 'owner' ? 'Owner' : 'Member')}</td><td>${h(u.status)}${u.recoveryRequired ? ' · recovery re-enrollment' : ''}</td><td>${(u.grants || []).length}</td><td>${u.role === 'owner' ? '<span class="sub">Locked (sole Owner)</span>' : `<span class="btn-group"><button class="btn btn-ghost btn-sm" type="button" data-user-edit="${h(u.id)}">Edit</button><button class="btn btn-ghost btn-sm" type="button" data-user-action="revoke-sessions" data-id="${h(u.id)}">Revoke sessions</button><button class="btn btn-ghost btn-sm" type="button" data-user-action="reset-password" data-id="${h(u.id)}">Reset password</button><button class="btn btn-ghost btn-sm" type="button" data-user-action="reset-totp" data-id="${h(u.id)}">Reset TOTP</button><button class="btn btn-ghost btn-sm" type="button" data-user-action="${u.status === 'disabled' ? 'enable' : 'disable'}" data-id="${h(u.id)}">${u.status === 'disabled' ? 'Enable' : 'Disable'}</button></span>`}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div id="user-share-result" class="sub"></div>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" data-users-close>Close</button></div>
+      <p id="users-msg" class="err"></p>
+    </div>`);
+    const msg = wrap.querySelector('#users-msg');
+    wrap.querySelectorAll('[data-users-close]').forEach((btn) => btn.addEventListener('click', () => wrap.remove()));
+    wrap.querySelectorAll('[data-compare-role]').forEach((btn) => btn.addEventListener('click', () => openRoleGuide(btn.dataset.compareRole, btn)));
+    wrap.querySelector('#user-invite-btn')?.addEventListener('click', async () => {
+      const login = wrap.querySelector('#user-new-login').value.trim();
+      const displayName = wrap.querySelector('#user-new-name').value.trim();
+      try {
+        const res = await api('/api/fleet/users', { method: 'POST', body: JSON.stringify({ login, displayName, role: 'member' }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { msg.textContent = data.error || 'Could not invite Member'; return; }
+        wrap.querySelector('#user-invite-result').innerHTML = `Invitation created once: <a class="link" href="${h(data.invite_path || '')}">${h(data.invite_path || '')}</a> <span class="sub">(expires in 7 days; share securely)</span>`;
+        wrap.querySelector('#user-new-login').value = ''; wrap.querySelector('#user-new-name').value = '';
+        setTimeout(() => { wrap.remove(); openUsersModal(); }, 1200);
+      } catch (e) { msg.textContent = e.message || 'Could not invite Member'; }
+    });
+    wrap.querySelectorAll('[data-user-edit]').forEach((btn) => btn.addEventListener('click', () => openUserEdit(users.find((u) => u.id === btn.dataset.userEdit), servers, wrap)));
+    wrap.querySelectorAll('[data-user-action]').forEach((btn) => btn.addEventListener('click', async () => {
+      const action = btn.dataset.userAction;
+      if ((action === 'disable' || action === 'reset-password' || action === 'reset-totp') && !confirm(`${action.replace('-', ' ')} for this Member?`)) return;
+      try {
+        const res = await api(`/api/fleet/users/${encodeURIComponent(btn.dataset.id)}/${action}`, { method: 'POST', body: '{}' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { msg.textContent = data.error || 'Action failed'; return; }
+        if (data.invite_path) wrap.querySelector('#user-share-result').innerHTML = `Single-use link: <a class="link" href="${h(data.invite_path)}">${h(data.invite_path)}</a>`;
+        else { wrap.remove(); await openUsersModal(); }
+      } catch (e) { msg.textContent = e.message || 'Action failed'; }
+    }));
+  };
+
+  function openUserEdit(user, servers, parent) {
+    if (!user) return;
+    const wrap = appendModal('user-edit-modal', `<div class="modal modal-wide" role="dialog" aria-modal="true">
+      <div class="modal-header"><h2>Edit ${h(user.displayName || user.login)}</h2><button type="button" class="modal-close-x" aria-label="Close edit">×</button></div>
+      <label>Display name</label><input id="edit-user-name" value="${h(user.displayName || '')}">
+      <label>Role</label><div class="btn-group"><input value="${user.role === 'owner' ? 'Owner' : 'Member'}" disabled style="width:auto"><button class="btn btn-ghost btn-sm" type="button" data-edit-guide>ⓘ Compare roles</button></div>
+      <div class="section-title" style="margin-top:12px">Server &amp; project grants</div>
+      <p class="sub">No grant or empty selection denies access. “All projects” includes projects added later.</p>
+      ${grantFields(servers, user.grants || [], 'edit-user')}
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" data-edit-cancel>Cancel</button><button class="btn btn-primary btn-sm" type="button" data-edit-save>Save</button></div>
+      <p id="edit-user-msg" class="err"></p>
+    </div>`);
+    bindGrantToggles(wrap);
+    wrap.querySelector('[data-edit-guide]')?.addEventListener('click', (event) => openRoleGuide(user.role, event.currentTarget));
+    wrap.querySelector('[data-edit-cancel]')?.addEventListener('click', () => wrap.remove());
+    wrap.querySelector('[data-edit-save]')?.addEventListener('click', async () => {
+      const body = { displayName: wrap.querySelector('#edit-user-name').value.trim(), grants: collectGrants(wrap, servers) };
+      const res = await api(`/api/fleet/users/${encodeURIComponent(user.id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { wrap.querySelector('#edit-user-msg').textContent = data.error || 'Could not save user'; return; }
+      wrap.remove(); parent?.remove(); openUsersModal();
+    });
+  }
+
+  window.openAuditModal = async function () {
+    let query = 'limit=100';
+    const wrap = appendModal('audit-modal', `<div class="modal modal-wide" role="dialog" aria-modal="true">
+      <div class="modal-header"><h2>Audit logs</h2><button type="button" class="modal-close-x" aria-label="Close audit">×</button></div>
+      <div class="inbox-toolbar"><input id="audit-actor" placeholder="Actor ID"><input id="audit-action" placeholder="Action"><input id="audit-server" placeholder="Server ID"><button class="btn btn-primary btn-sm" type="button" id="audit-filter">Filter</button><a class="btn btn-ghost btn-sm" id="audit-export" href="/api/fleet/audit?format=csv&limit=200">Export CSV</a></div>
+      <div id="audit-body" class="sub">Loading…</div>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" data-audit-close>Close</button></div>
+    </div>`);
+    const body = wrap.querySelector('#audit-body');
+    const load = async () => {
+      body.textContent = 'Loading…';
+      try {
+        const res = await api('/api/fleet/audit?' + query);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { body.innerHTML = `<p class="err">${h(data.error || 'Could not load audit')}</p>`; return; }
+        const rows = data.events || [];
+        wrap.querySelector('#audit-export').href = '/api/fleet/audit?format=csv&' + query.replace('limit=100', 'limit=200');
+        body.innerHTML = `<div class="table-wrap"><table class="projects-table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Result</th><th>Server/Project</th><th>Session</th><th>Detail</th></tr></thead><tbody>${rows.length ? rows.map((r) => `<tr><td>${h(stamp(r.ts))}</td><td>${h(r.actor_id)}</td><td>${h(r.action)}</td><td>${h(r.result)}</td><td>${h([r.server_id, r.project_id].filter(Boolean).join(' / '))}</td><td>${h(r.oc_session_id || '')}</td><td>${h(r.detail_code || '')}</td></tr>`).join('') : '<tr><td colspan="7" class="sub">No audit events match.</td></tr>'}</tbody></table></div>`;
+      } catch (e) { body.innerHTML = `<p class="err">${h(e.message || 'Could not load audit')}</p>`; }
+    };
+    const apply = () => {
+      const params = new URLSearchParams({ limit: '100' });
+      for (const [id, key] of [['audit-actor', 'actor'], ['audit-action', 'action'], ['audit-server', 'server']]) {
+        const v = wrap.querySelector('#' + id)?.value.trim();
+        if (v) params.set(key, v);
+      }
+      query = params.toString();
+      load();
+    };
+    wrap.querySelector('#audit-filter')?.addEventListener('click', apply);
+    wrap.querySelectorAll('[data-audit-close]').forEach((btn) => btn.addEventListener('click', () => wrap.remove()));
+    load();
+  };
+
+
+  window.openInviteModal = function (token) {
+    const wrap = appendModal('invite-modal', `<div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-header"><h2>Set up your Fleet account</h2><button type="button" class="modal-close-x" aria-label="Close setup">×</button></div>
+      <p class="sub">Choose a password, then enroll your authenticator. Both are required for every sign-in.</p>
+      <div id="invite-step1"><label>New password (at least 8 characters)</label><input id="invite-password" type="password" autocomplete="new-password"><label>Confirm password</label><input id="invite-password2" type="password" autocomplete="new-password"><div class="modal-actions"><button class="btn btn-primary btn-sm" type="button" id="invite-continue">Continue</button></div></div>
+      <div id="invite-step2" class="hidden"><p class="sub">Save this secret and recovery codes now. They are shown once.</p><div class="table-wrap"><code id="invite-secret"></code></div><div id="invite-recovery" class="sub"></div><label>6-digit authenticator code</label><input id="invite-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code"><div class="modal-actions"><button class="btn btn-primary btn-sm" type="button" id="invite-finish">Verify and activate</button></div></div>
+      <p id="invite-msg" class="err"></p>
+    </div>`);
+    let enrollment = '';
+    const msg = wrap.querySelector('#invite-msg');
+    wrap.querySelector('#invite-continue')?.addEventListener('click', async () => {
+      const password = wrap.querySelector('#invite-password').value;
+      const confirm = wrap.querySelector('#invite-password2').value;
+      if (password !== confirm) { msg.textContent = 'Passwords do not match'; return; }
+      try {
+        const res = await fetch('/api/invite', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, password }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { msg.textContent = data.error || 'Could not continue setup'; return; }
+        enrollment = data.enrollment_token || '';
+        wrap.querySelector('#invite-secret').textContent = data.totp_secret || '';
+        wrap.querySelector('#invite-recovery').innerHTML = 'Recovery codes:<br>' + (data.recovery_codes || []).map(h).join('<br>');
+        wrap.querySelector('#invite-step1').classList.add('hidden');
+        wrap.querySelector('#invite-step2').classList.remove('hidden');
+      } catch (e) { msg.textContent = e.message || 'Could not continue setup'; }
+    });
+    wrap.querySelector('#invite-finish')?.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/invite/totp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enrollment_token: enrollment, totp: wrap.querySelector('#invite-totp').value.trim() }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { msg.textContent = data.error || 'Invalid authenticator code'; return; }
+        wrap.remove();
+        history.replaceState({}, '', '/');
+        location.reload();
+      } catch (e) { msg.textContent = e.message || 'Could not activate account'; }
+    });
+  };
+})();
     function openAddModal(id='') {
       const server=lastSnapshot?.servers?.find(s=>s.id===id);
       field('add-modal').dataset.server=id;
@@ -1638,28 +2190,49 @@
       if (!el) return;
       if (!summary) {
         el.innerHTML = '<span class="sub">Source metadata unavailable. Refresh the source.</span>';
+        syncSharedMaster();
         return;
       }
       const parts = [];
       const comps = Array.isArray(summary.components) ? summary.components : [];
       if (comps.includes('opencode_secrets')) {
         const fields = (summary.secrets_fields || []).map(f => SHARED_SECRET_FIELDS[f] || f).join(', ');
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_secrets" style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_secrets)}${fields ? ` <span class="sub">(${esc(fields)})</span>` : ''}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_secrets" data-mode="merge" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_secrets)} <span class="badge">Merge</span>${fields ? ` <span class="sub">(${esc(fields)})</span>` : ''}</label>`);
       }
       if (comps.includes('opencode_json')) {
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_json" style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_json)}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_json" data-mode="replace" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_json)} <span class="badge pause">Replace</span></label>`);
       }
       if (comps.includes('model_store')) {
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="model_store" style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.model_store)}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="model_store" data-mode="replace" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.model_store)} <span class="badge pause">Replace</span></label>`);
       }
       const creds = Array.isArray(summary.credentials) ? summary.credentials : [];
       for (const c of creds) {
         if (!c || !c.id) continue;
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-cred" data-credential-id="${sharedAttr(c.id)}" style="width:auto"> ${sharedCredentialLabel(c)}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-cred" data-credential-id="${sharedAttr(c.id)}" data-mode="merge" checked style="width:auto"> ${sharedCredentialLabel(c)} <span class="badge">Merge</span></label>`);
       }
       el.innerHTML = parts.length ? parts.join('') : '<span class="sub">No OpenCode settings or credentials available from this source.</span>';
+      syncSharedMaster();
     }
 
+    function syncSharedMaster() {
+      const master = field('shared-source-master');
+      const items = Array.from(document.querySelectorAll('#shared-source-items input[type="checkbox"]'));
+      const checked = items.filter(i => i.checked).length;
+      const all = items.length;
+      if (master) {
+        master.disabled = all === 0;
+        master.checked = all > 0 && checked === all;
+        master.indeterminate = checked > 0 && checked < all;
+      }
+      const count = field('shared-source-count');
+      if (count) count.textContent = `${checked} of ${all} selected`;
+    }
+
+    function sharedToggleAllItems(on) {
+      document.querySelectorAll('#shared-source-items input[type="checkbox"]').forEach(input => { input.checked = Boolean(on); });
+      reviewCopy();
+    }
+    window.sharedToggleAllItems = sharedToggleAllItems;
     function collectSharedSelection(containerId, prefix) {
       const el = document.getElementById(containerId);
       if (!el || !el.querySelector('input[type="checkbox"]')) return undefined;
@@ -1991,11 +2564,17 @@
       const selected = selectedTargetIds();
       const names = selected.map(id => copyServerName(id));
       const count = document.querySelectorAll('#shared-source-items input:checked').length;
+      const selectedInputs = Array.from(document.querySelectorAll('#shared-source-items input:checked'));
+      const totalItems = document.querySelectorAll('#shared-source-items input[type="checkbox"]').length;
+      const hasReplace = selectedInputs.some(i => i.dataset.mode === 'replace' || i.dataset.component === 'opencode_json' || i.dataset.component === 'model_store');
+      const risk = selectedInputs.length ? (hasReplace ? 'Replace risk: config/model files are overwritten' : 'Merge only: keys and accounts are merged') : '';
       const pending = selected.some(id => copyState.checks.get(id)?.state === 'pending');
       const invalid = selected.some(id => copyState.checks.get(id)?.state !== 'ok');
       const ready = Boolean(sourceInput.value) && copyState.previewReady;
-      let summary = `${count} item${count === 1 ? '' : 's'} · Restart ${field('shared-copy-restart').checked ? 'on' : 'off'}`;
-      if (selected.length) summary += ` · ${names.join(', ')}`;
+      syncSharedMaster();
+      let summary = `${count} of ${totalItems} item${totalItems === 1 ? '' : 's'} · Restart ${field('shared-copy-restart').checked ? 'on' : 'off'}`;
+      if (risk) summary += ` · ${risk}`;
+      if (selected.length) summary += ` · To: ${names.join(', ')}`;
       if (selected.length && pending) summary += ' · Checking destinations…';
       else if (selected.length && invalid) summary += ' · Resolve destination checks first';
       else if (!selected.length) summary += ' · Select at least one destination';
@@ -2014,6 +2593,7 @@
       field('copy-search').value = '';
       field('copy-results').textContent = '';
       field('shared-source-items').textContent = 'Choose a source first';
+      syncSharedMaster();
       sharedErr('');
       field('shared-modal').classList.remove('hidden');
       sharedLoadSource();
@@ -2039,7 +2619,9 @@
       sharedErr('');
       field('copy-search').value = '';
       field('copy-results').textContent = '';
+      field('shared-copy-restart').checked = false;
       field('shared-source-items').textContent = source ? 'Loading…' : 'Choose a source first';
+      syncSharedMaster();
       renderSharedTargets('shared-target-servers', source, false);
       reviewCopy();
       if (!source) return;
@@ -2093,7 +2675,7 @@
         const data = await res.json().catch(() => null);
         if (res.status === 202 && data?.id) {
           lastTransfer = null;
-          localStorage.rollout = data.id;
+          setRolloutId(data.id);
           targets().forEach(t => { t.checked = false; });
           field('shared-modal').classList.add('hidden');
           watchRollout(data.id);
@@ -2294,23 +2876,36 @@
     function closeStartModal() { document.getElementById('start-modal').classList.add('hidden'); pendingAgentUrl = null; }
     async function touchProjectActivity(serverId, project) {
       try {
-        await api(`/api/fleet/${serverId}/touch/${project}`, { method: 'POST' });
+        await api(`/api/fleet/${serverId}/touch/${project}`, { method: 'POST', body: JSON.stringify({ purpose: 'cursor' }) });
         if (lastSnapshot) renderRecentProjects(lastSnapshot);
       } catch (_) {}
     }
     function openCursor(url) {
       const target = url || pendingAgentUrl;
-      if (target) window.location.assign(target);
+      if (!target || !cursorEnabled()) return;
+      try {
+        const opened = window.open(target, '_blank', 'noopener');
+        if (!opened) window.location.assign(target);
+      } catch (_) {
+        window.location.assign(target);
+      }
     }
     async function openCursorWithActivity(serverId, project, url) {
-      await touchProjectActivity(serverId, project);
-      if(enabled(serverId,'cursor'))openCursor(url);
+      if (!cursorEnabledFor(serverId)) return;
+      const projectName = decodeURIComponent(project);
+      const folder = folderFor(serverId, projectName);
+      if (folder?.running) {
+        await touchProjectActivity(serverId, project);
+        openCursor(url || projectAgentUrl(serverId, projectName) || folder.agent_url);
+        return;
+      }
+      await startWorker(serverId, project);
     }
 
     async function waitReady(serverId, project) {
       const start = Date.now();
       while (Date.now() - start < 60000) {
-        if (!enabled(serverId,'cursor')) throw Error('Cursor disabled');
+        if (!cursorEnabledFor(serverId)) throw Error('Cursor disabled');
         const res = await api(`/api/fleet/${serverId}/ready/${project}`);
         const data = await res.json();
         if (!data.running) throw new Error('stopped');
@@ -2323,7 +2918,11 @@
     }
 
     async function startWorker(serverId, project) {
-      if (busy) return;
+      if (busy) {
+        const msg = document.getElementById('start-msg');
+        if (msg) msg.textContent = 'Another action is running — try again.';
+        return;
+      }
       const startKey = actionKey('start', serverId, project);
       const projectName = decodeURIComponent(project);
       busy = true;
@@ -2345,14 +2944,14 @@
         const ready = await waitReady(serverId, project);
         setStartStep('connect', 'done');
         setStartStep('redirect', 'active');
-        if(!enabled(serverId,'cursor')||field('start-modal').classList.contains('hidden'))return;
+        if(!cursorEnabledFor(serverId)||field('start-modal').classList.contains('hidden'))return;
         pendingAgentUrl = ready.agent_url || data.agent_url;
         msgEl.textContent = 'Worker connected — opening Cursor…';
         setStartStep('redirect', 'done');
         document.getElementById('start-close').classList.remove('hidden');
         await refreshServer(serverId, false);
         if (pendingAgentUrl) {
-          const url=pendingAgentUrl;setTimeout(()=>{if(enabled(serverId,'cursor')&&pendingAgentUrl===url)window.location.href=url;},600);
+          const url=pendingAgentUrl;setTimeout(()=>{if(cursorEnabledFor(serverId)&&pendingAgentUrl===url)openCursor(url);},600);
         }
       } catch (e) {
         if (e.message === 'stopped') {
@@ -2391,7 +2990,7 @@
         setStartStep('launch', 'done');
         setStartStep('connect', 'active');
         const ready = await waitReady(serverId, project);
-        if(!enabled(serverId,'cursor')||field('start-modal').classList.contains('hidden'))return;
+        if(!cursorEnabledFor(serverId)||field('start-modal').classList.contains('hidden'))return;
         pendingAgentUrl = ready.agent_url || data.agent_url;
         setStartStep('connect', 'done');
         setStartStep('redirect', 'done');
@@ -2486,7 +3085,7 @@
         output.append(button);
         jobTimer = setTimeout(() => { if (seq === jobSeq) watchRollout(job.id); }, 15000);
       } else {
-        if (localStorage.rollout === job.id) localStorage.removeItem('rollout');
+        if (getRolloutId() === job.id) setRolloutId('');
         const retryable = results.filter(t => ['failed','rolled_back'].includes(t.stage)).map(t => t.server_id);
         if (job.kind === 'rollout' && retryable.length) {
           const retry = document.createElement('button');
@@ -2508,7 +3107,7 @@
               const r = await api('/api/fleet/update-all', { method: 'POST', body: JSON.stringify(payload) });
               const data = await r.json().catch(() => ({}));
               if (!r.ok || data.error) throw new Error(data.error || 'Retry failed');
-              localStorage.rollout = data.id;
+              setRolloutId(data.id);
               watchRollout(data.id);
             } catch (e) {
               output.textContent = e.message || 'Retry failed';
@@ -2532,7 +3131,7 @@
         if (seq !== jobSeq) return;
         if (!r.ok) {
           if (r.status === 404) {
-            if (localStorage.rollout === id) localStorage.removeItem('rollout');
+            if (getRolloutId() === id) setRolloutId('');
             output.textContent = 'This operation was not found or has expired.';
             const retry = document.createElement('button');
             retry.className = 'btn btn-ghost btn-sm';
@@ -2569,7 +3168,7 @@
       const readiness = state.readiness || {};
       const targets = readiness.servers || [];
       const eligible = targets.filter(s => s.eligible);
-      const active = Boolean(localStorage.rollout);
+      const active = Boolean(getRolloutId());
       const info = document.getElementById('rollout-readiness');
       const prereqs = document.getElementById('rollout-prereqs');
       const list = document.getElementById('rollout-targets');
@@ -2644,7 +3243,7 @@
         document.getElementById('rollout-err').textContent = e.message || 'Readiness check failed';
       }
       renderRolloutReadiness();
-      if (localStorage.rollout) watchRollout(localStorage.rollout);
+      if (getRolloutId()) watchRollout(getRolloutId());
     }
 
     async function updateAllPanels() {
@@ -2671,7 +3270,7 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.error) throw new Error(data.error || 'Could not start rollout');
-        localStorage.rollout = data.id;
+        setRolloutId(data.id);
         state.loading = false;
         closeRolloutModal();
         document.getElementById('rollout-modal').querySelector('.modal-close-x')?.removeAttribute('disabled');
@@ -2747,11 +3346,17 @@
     initialized: false,
     loading: false,
     view: 'open',
+    expanded: false,
+    filtersOpen: false,
     items: [],
+    projects: [],
     counts: {},
+    requestSeq: 0,
+    lastQuery: '',
     nextCursor: null,
     changeCursor: 0,
     serverFilter: '',
+    projectFilter: '',
     stateFilter: '',
     search: '',
     searchTimer: null,
@@ -2826,25 +3431,79 @@
       ['all', 'All', ''],
     ];
     el.innerHTML = defs.map(([value, label, count]) =>
-      `<button type="button" class="inbox-tab ${inboxState.view === value ? 'active' : ''}" data-inbox-view="${value}">${inboxEsc(label)}${count !== '' ? ` <span>${inboxEsc(count)}</span>` : ''}</button>`
+      `<button type="button" class="inbox-tab ${inboxState.view === value ? 'active' : ''}" data-inbox-view="${value}" role="tab" aria-selected="${inboxState.view === value}">${inboxEsc(label)}${count !== '' ? ` <span>${inboxEsc(count)}</span>` : ''}</button>`
     ).join('');
     el.querySelectorAll('[data-inbox-view]').forEach((btn) => {
-      btn.addEventListener('click', () => { inboxState.view = btn.dataset.inboxView; inboxState.nextCursor = null; refreshInbox(); });
+      btn.addEventListener('click', () => {
+        const value = btn.dataset.inboxView;
+        inboxState.view = value;
+        inboxState.expanded = value !== 'open';
+        inboxState.nextCursor = null;
+        refreshInbox();
+      });
     });
+    renderInboxFilterControls();
+  }
+
+  function renderInboxFilterControls() {
+    const panel = document.getElementById('inbox-filter-panel');
+    const toggle = document.getElementById('inbox-filter-toggle');
+    const countEl = document.getElementById('inbox-filter-count');
+    const show = inboxState.expanded || inboxState.filtersOpen;
+    if (panel) panel.classList.toggle('hidden', !show);
+    if (toggle) toggle.setAttribute('aria-expanded', show ? 'true' : 'false');
+    const active = [inboxState.search, inboxState.serverFilter, inboxState.projectFilter, inboxState.stateFilter].filter(Boolean).length;
+    if (countEl) {
+      countEl.textContent = String(active);
+      countEl.classList.toggle('hidden', active === 0);
+    }
+    const search = document.getElementById('inbox-search');
+    if (search && document.activeElement !== search && search.value !== inboxState.search) search.value = inboxState.search;
+    const state = document.getElementById('inbox-state-filter');
+    if (state && state.value !== inboxState.stateFilter) state.value = inboxState.stateFilter;
+  }
+
+  function renderInboxProjectFilter() {
+    const select = document.getElementById('inbox-project-filter');
+    if (!select) return;
+    const names = new Set();
+    const serverId = inboxState.serverFilter;
+    for (const ref of (inboxState.projects || [])) if (ref) names.add(ref);
+    for (const item of (inboxState.items || [])) if (item.projectRef && (!serverId || item.serverId === serverId)) names.add(item.projectRef);
+    const opts = ['<option value="">All projects</option>'];
+    for (const name of [...names].sort()) opts.push(`<option value="${inboxEsc(name)}">${inboxEsc(name)}</option>`);
+    select.innerHTML = opts.join('');
+    select.value = names.has(inboxState.projectFilter) || !inboxState.projectFilter ? inboxState.projectFilter : '';
+    if (!names.has(inboxState.projectFilter) && inboxState.projectFilter) {
+      select.insertAdjacentHTML('beforeend', `<option value="${inboxEsc(inboxState.projectFilter)}">${inboxEsc(inboxState.projectFilter)}</option>`);
+      select.value = inboxState.projectFilter;
+    }
   }
 
   function inboxServerName(serverId) {
-    const found = (inboxState.servers || []).find((s) => (s.id || s.serverId) === serverId);
+    const found = (inboxState.servers || []).find((s) => (s.id || s.serverId) === serverId)
+      || (lastSnapshot?.servers || []).find((s) => s.id === serverId);
     return found?.name || found?.serverName || serverId || 'server';
+  }
+
+  function renderInboxExpandButton() {
+    const expand = document.getElementById('inbox-expand-btn');
+    if (!expand) return;
+    const total = Number(inboxState.counts?.open || 0);
+    const compact = inboxState.view === 'open' && !inboxState.expanded;
+    const more = inboxState.expanded ? true : (total > 2 || inboxState.items.length > 2 || Boolean(inboxState.nextCursor));
+    expand.classList.toggle('hidden', !(inboxState.view === 'open' && more));
+    expand.textContent = inboxState.expanded ? 'Show less' : `Show all ${total || inboxState.items.length || 0} tasks`;
+    const moreBtn = document.getElementById('inbox-more-btn');
+    if (moreBtn) moreBtn.classList.toggle('hidden', compact || !inboxState.nextCursor);
   }
 
   function renderInboxCards() {
     const list = document.getElementById('inbox-list');
-    const more = document.getElementById('inbox-more-btn');
     if (!list) return;
     if (!inboxState.items.length) {
       list.innerHTML = '<div class="inbox-empty">No tasks in this view. Try another filter or refresh.</div>';
-      if (more) more.classList.add('hidden');
+      renderInboxExpandButton();
       return;
     }
     list.innerHTML = inboxState.items.map((item) => {
@@ -2886,7 +3545,7 @@
         <div class="inbox-actions">${actions.join('')}</div>
       </article>`;
     }).join('');
-    if (more) more.classList.toggle('hidden', !inboxState.nextCursor);
+    renderInboxExpandButton();
   }
 
   function updateInboxBadgeMetrics() {
@@ -2896,10 +3555,6 @@
       const n = Number(counts.open || 0);
       nav.textContent = String(n);
       nav.classList.toggle('hidden', n <= 0);
-    }
-    const summary = document.getElementById('inbox-summary');
-    if (summary) {
-      summary.textContent = `${counts.open || 0} open · ${counts.unread || 0} unread · ${counts.running || 0} running`;
     }
     const running = Number(counts.running || 0);
     const open = Number(counts.open || 0);
@@ -2919,7 +3574,7 @@
   function renderInboxServerFilter() {
     const select = document.getElementById('inbox-server-filter');
     if (!select) return;
-    const current = select.value;
+    const current = inboxState.serverFilter;
     const servers = inboxState.servers.length ? inboxState.servers : (lastSnapshot?.servers || []);
     const opts = ['<option value="">All servers</option>'];
     for (const s of servers) {
@@ -2929,40 +3584,56 @@
         opts.push(`<option value="${inboxEsc(id)}">${inboxEsc(s.name || s.serverName || id)}</option>`);
       }
     }
-    if (inboxState.serverFilter && !opts.some(o => o.includes(`value="${inboxEsc(inboxState.serverFilter)}"`))) {
-      opts.push(`<option value="${inboxEsc(inboxState.serverFilter)}">${inboxEsc(inboxState.serverFilter)}</option>`);
+    if (current && !opts.some(o => o.includes(`value="${inboxEsc(current)}"`))) {
+      opts.push(`<option value="${inboxEsc(current)}">${inboxEsc(current)}</option>`);
     }
     select.innerHTML = opts.join('');
-    select.value = current || inboxState.serverFilter || '';
+    select.value = current || '';
+    renderInboxProjectFilter();
+    renderInboxFilterControls();
+  }
+
+  function inboxQueryParams() {
+    const compact = inboxState.view === 'open' && !inboxState.expanded;
+    const params = new URLSearchParams();
+    params.set('view', inboxState.view);
+    params.set('limit', compact ? '2' : '50');
+    params.set('compact', compact ? '1' : '0');
+    if (inboxState.serverFilter) params.set('server', inboxState.serverFilter);
+    if (inboxState.projectFilter) params.set('project', inboxState.projectFilter);
+    if (inboxState.stateFilter) params.set('state', inboxState.stateFilter);
+    if (inboxState.search) params.set('q', inboxState.search);
+    return params;
   }
 
   async function refreshInbox() {
-    if (inboxState.loading || !inboxIsRunning()) return;
+    if (!inboxIsRunning()) return;
+    const seq = ++inboxState.requestSeq;
+    const params = inboxQueryParams();
+    inboxState.lastQuery = params.toString();
     inboxState.loading = true;
     inboxShowError('');
     try {
-      const params = new URLSearchParams();
-      params.set('view', inboxState.view);
-      params.set('limit', '50');
-      if (inboxState.serverFilter) params.set('server', inboxState.serverFilter);
-      if (inboxState.stateFilter) params.set('state', inboxState.stateFilter);
-      if (inboxState.search) params.set('q', inboxState.search);
       const res = await api('/api/fleet/inbox/tasks?' + params.toString());
       const data = await res.json().catch(() => ({}));
+      if (seq !== inboxState.requestSeq) return;
       if (!res.ok) throw new Error(data.error || 'Inbox unavailable');
       inboxState.items = data.items || [];
       inboxState.counts = data.counts || {};
+      inboxState.projects = data.projects || inboxState.projects || [];
       inboxState.nextCursor = data.nextCursor || null;
       inboxState.changeCursor = data.changeCursor || 0;
       renderInboxFilters();
-      renderInboxCards();
       renderInboxServerFilter();
+      renderInboxProjectFilter();
+      renderInboxCards();
+      renderInboxFilterControls();
       updateInboxBadgeMetrics();
       if (data.serverTime) updateInboxServerTime(data.serverTime);
     } catch (e) {
-      if (e.message !== 'unauthorized') inboxShowError(e.message || 'Could not load inbox');
+      if (seq === inboxState.requestSeq && e.message !== 'unauthorized') inboxShowError(e.message || 'Could not load inbox');
     } finally {
-      inboxState.loading = false;
+      if (seq === inboxState.requestSeq) inboxState.loading = false;
     }
   }
 
@@ -2970,14 +3641,14 @@
 
   async function loadMoreInbox() {
     if (!inboxState.nextCursor || inboxState.loading) return;
+    const seq = ++inboxState.requestSeq;
     inboxState.loading = true;
     try {
-      const params = new URLSearchParams({ view: inboxState.view, limit: '50', cursor: inboxState.nextCursor });
-      if (inboxState.serverFilter) params.set('server', inboxState.serverFilter);
-      if (inboxState.stateFilter) params.set('state', inboxState.stateFilter);
-      if (inboxState.search) params.set('q', inboxState.search);
+      const params = new URLSearchParams(inboxState.lastQuery || inboxQueryParams().toString());
+      params.set('cursor', inboxState.nextCursor);
       const res = await api('/api/fleet/inbox/tasks?' + params.toString());
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (seq !== inboxState.requestSeq) return;
       if (!res.ok) throw new Error(data.error || 'Inbox unavailable');
       const seen = new Set(inboxState.items.map((i) => i.id));
       inboxState.items.push(...(data.items || []).filter((i) => !seen.has(i.id)));
@@ -2985,16 +3656,65 @@
       inboxState.counts = data.counts || inboxState.counts;
       renderInboxCards();
       renderInboxFilters();
+      renderInboxFilterControls();
       updateInboxBadgeMetrics();
-    } catch (e) { inboxShowError(e.message); }
-    finally { inboxState.loading = false; }
+    } catch (e) { if (seq === inboxState.requestSeq) inboxShowError(e.message); }
+    finally { if (seq === inboxState.requestSeq) inboxState.loading = false; }
   }
+
+  window.toggleInboxExpanded = function () {
+    inboxState.expanded = !inboxState.expanded;
+    inboxState.nextCursor = null;
+    refreshInbox();
+  };
+
+  window.toggleInboxFilters = function () {
+    inboxState.filtersOpen = !inboxState.filtersOpen;
+    renderInboxFilterControls();
+  };
+
+  window.clearInboxFilters = function () {
+    inboxState.search = '';
+    inboxState.serverFilter = '';
+    inboxState.projectFilter = '';
+    inboxState.stateFilter = '';
+    const search = document.getElementById('inbox-search');
+    if (search) search.value = '';
+    const state = document.getElementById('inbox-state-filter');
+    if (state) state.value = '';
+    renderInboxFilterControls();
+    refreshInbox();
+  };
 
   window.onInboxSearch = function () {
     const el = document.getElementById('inbox-search');
     inboxState.search = el ? el.value.trim() : '';
+    renderInboxFilterControls();
     clearTimeout(inboxState.searchTimer);
     inboxState.searchTimer = setTimeout(() => refreshInbox(), 280);
+  };
+
+  window.onInboxServerFilter = function () {
+    const el = document.getElementById('inbox-server-filter');
+    inboxState.serverFilter = el ? el.value : '';
+    inboxState.projectFilter = '';
+    renderInboxProjectFilter();
+    renderInboxFilterControls();
+    refreshInbox();
+  };
+
+  window.onInboxProjectFilter = function () {
+    const el = document.getElementById('inbox-project-filter');
+    inboxState.projectFilter = el ? el.value : '';
+    renderInboxFilterControls();
+    refreshInbox();
+  };
+
+  window.onInboxStateFilter = function () {
+    const el = document.getElementById('inbox-state-filter');
+    inboxState.stateFilter = el ? el.value : '';
+    renderInboxFilterControls();
+    refreshInbox();
   };
 
   function findInboxItem(id) { return inboxState.items.find((i) => i.id === id); }
@@ -3342,6 +4062,7 @@
     }
     let card = Array.from(document.querySelectorAll('.inbox-card')).find((el) => el.dataset.inboxId === id);
     if (!card) {
+      inboxState.expanded = true;
       await refreshInbox();
       card = Array.from(document.querySelectorAll('.inbox-card')).find((el) => el.dataset.inboxId === id);
     }
@@ -3402,6 +4123,7 @@
     }
     renderInboxFilters();
     renderInboxServerFilter();
+    renderInboxFilterControls();
     await refreshInbox();
     await consumeInboxDeepLink();
   };
@@ -4073,11 +4795,23 @@
       try {
         const statusRes = await fetch('/api/setup/status');
         const status = await statusRes.json();
+        fleetMultiUser = Boolean(status.multiuser);
         if (status.needs_password) { showSetup(); return; }
+        const inviteToken = new URLSearchParams(location.search).get('invite');
+        if (fleetMultiUser && inviteToken && typeof openInviteModal === 'function') {
+          openInviteModal(inviteToken);
+          return;
+        }
       } catch (_) {}
       try {
-        const res = await api('/api/servers');
-        if (!res.ok) { showLogin(); return; }
+        if (fleetMultiUser) {
+          const ok = await loadCurrentUser();
+          if (!ok) { showLogin(); return; }
+        } else {
+          const res = await api('/api/servers');
+          if (!res.ok) { showLogin(); return; }
+        }
+        if (typeof loadFleetConfig === 'function') await loadFleetConfig();
         showApp();
         const local = loadLocalCache();
         if (local) renderSnapshot(local, true);

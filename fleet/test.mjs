@@ -1,12 +1,14 @@
 import {build} from 'esbuild';
+import {createHmac} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-const bundle=await build({stdin:{resolveDir:process.cwd(),contents:['registry','settings','health','notify','jobs'].map(m=>`export * from './src/${m}'`).join(';')+"; export {default as worker} from './src/index'"},bundle:true,platform:'node',format:'esm',write:false});
+const bundle=await build({stdin:{resolveDir:process.cwd(),contents:['registry','settings','health','notify','jobs','identity','totp','multi_http'].map(m=>`export * from './src/${m}'`).join(';')+"; export {default as worker} from './src/index'"},bundle:true,platform:'node',format:'esm',write:false});
 const ac=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 function fixture(){
  const db=new DatabaseSync(':memory:');db.exec(readFileSync('migrations/0001_registry.sql','utf8'));
+ for(const file of ['migrations/0002_rollout_guard.sql','migrations/0003_multiuser.sql']){try{db.exec(readFileSync(file,'utf8'));}catch(e){if(!String(e).includes('no such file'))throw e;}}
  const DB={prepare(sql){const q=db.prepare(sql);return {bind(...args){this.args=args;return this},first(){return q.get(...this.args||[])},all(){return {results:q.all(...this.args||[])}},run(){return {meta:q.run(...this.args||[])}}}},batch(stmts){db.exec('BEGIN');try{const result=stmts.map(q=>q.run());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};
  const KV=new Map();KV.put=KV.set;return {KV,DB,FLEET_ENC_KEY:Buffer.alloc(32,3).toString('base64'),REGISTRY:'freeze'};
 }
@@ -444,4 +446,115 @@ test('rollout readiness, explicit targets, immutable SHA, overlap and retry subs
  // Detail is never leaked by jobStatus.
  const detailJob=env.DB.prepare('SELECT id FROM jobs WHERE id=?').bind(started.id).first();
  assert(!JSON.stringify(await (await ac.jobStatus(env,detailJob.id)).json()).includes('detail'));
+});
+
+test('Fleet cursor config gates Cursor routes and redacts snapshots',async()=>{
+ const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
+ env.KV.set('servers',JSON.stringify({servers:[server('a')]}));
+ const auth={'X-Fleet-Password':'fixture','Content-Type':'application/json'};
+ const getConfig=async()=>await (await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/config',{headers:auth}),env)).json();
+ assert.deepEqual(await getConfig(),{config:{cursorEnabled:false}});
+ assert.equal((await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/config',{method:'POST',headers:{...auth,Origin:'https://evil.invalid'},body:JSON.stringify({cursorEnabled:true})}),env)).status,403);
+ assert.equal((await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/config',{method:'POST',headers:{...auth,Origin:'https://fleet.invalid'},body:JSON.stringify({cursorEnabled:'yes'})}),env)).status,400);
+ let upstream=[];
+ global.fetch=async(url,init)=>{
+   const u=new URL(url);upstream.push({path:u.pathname,method:init?.method||'GET'});
+   if(u.pathname==='/api/fleet/bundle')return Response.json({
+     system:{cpu:{percent:10},memory:{percent:20},disk_root:{percent:30,used_human:'30 GB',free_human:'70 GB',total_human:'100 GB'},panel:{running_workers:1,project_count:1},hostname:'a'},
+     features:{cursor_enabled:true,opencode_enabled:true},
+     folders:[{name:'p',running:true,worker_id:'worker-1',agent_url:'https://cursor.com/agents#workerId=worker-1',touched_at:1}],
+     version:{version:'1.0.0'},proxy:{enabled:false},health:{status:'critical',checks:[{key:'workers',status:'critical'}]},
+     opencode:{healthy:true,version:'1',pinned:'1',web_version:'1'},agent:{version:'1'},
+   });
+   return Response.json({ok:true});
+ };
+ const snapshotOff=await (await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/snapshot',{headers:auth}),env)).json();
+ assert(!JSON.stringify(snapshotOff).includes('worker-1'));
+ assert(!JSON.stringify(snapshotOff).includes('cursor.com'));
+ assert.equal(snapshotOff.servers[0].summary.workers,null);
+ assert.equal(snapshotOff.servers[0].summary.disk_free,'70 GB');
+ assert.equal(Boolean(snapshotOff.servers[0].folders[0]?.running),false);
+ const denied=await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/a/start/p',{method:'POST',headers:{...auth,Origin:'https://fleet.invalid'},body:'{}'}),env);
+ assert.equal(denied.status,409);assert.equal((await denied.json()).code,'integration_disabled');
+ assert.equal((await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/a/ready/p',{headers:auth}),env)).status,409);
+ assert.equal((await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/a/stop/p',{method:'POST',headers:{...auth,Origin:'https://fleet.invalid'},body:'{}'}),env)).status,409);
+ assert.equal((await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/a/restart/p',{method:'POST',headers:{...auth,Origin:'https://fleet.invalid'},body:'{}'}),env)).status,409);
+ assert.equal((await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/a/touch/p',{method:'POST',headers:{...auth,Origin:'https://fleet.invalid'},body:'{}'}),env)).status,409);
+ upstream=[];
+ const touched=await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/a/touch/p',{method:'POST',headers:{...auth,Origin:'https://fleet.invalid'},body:JSON.stringify({purpose:'opencode'})}),env);
+ assert.equal(touched.status,200);assert(upstream.some(c=>c.path==='/api/projects/touch/p'));
+ const saved=await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/config',{method:'POST',headers:{...auth,Origin:'https://fleet.invalid'},body:JSON.stringify({cursorEnabled:true})}),env);
+ assert.equal(saved.status,200);assert.equal((await getConfig()).config.cursorEnabled,true);
+ assert(JSON.parse(env.KV.get('fleet_config_audit')).length>=1);
+ const started=await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/a/start/p',{method:'POST',headers:{...auth,Origin:'https://fleet.invalid'},body:'{}'}),env);
+ assert.equal(started.status,200);assert(upstream.some(c=>c.path==='/api/start/p'));
+ const snapshotOn=await (await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/snapshot',{headers:auth}),env)).json();
+ assert(JSON.stringify(snapshotOn).includes('worker-1'));
+});
+
+function b32decode(value){const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';let bits=0,val=0,out=[];for(const ch of value.toUpperCase().replace(/[^A-Z2-7]/g,'')){val=(val<<5)|alphabet.indexOf(ch);bits+=5;if(bits>=8){out.push((val>>>(bits-8))&255);bits-=8;}}return Buffer.from(out);}
+function totpFor(secret,now=Date.now()){const counter=Math.floor(now/1000/30);const buf=Buffer.alloc(8);buf.writeBigUInt64BE(BigInt(counter));const mac=createHmac('sha1',b32decode(secret)).update(buf).digest();const off=mac[mac.length-1]&15;const bin=((mac[off]&127)<<24)|((mac[off+1]&255)<<16)|((mac[off+2]&255)<<8)|(mac[off+3]&255);return String(bin%1000000).padStart(6,'0');}
+const origin='https://fleet.invalid';
+const jsonHeaders={'Content-Type':'application/json','Origin':origin};
+
+test('multi-user auth, roles, grants, fail-closed and audit',async()=>{
+ const env=fixture();env.MULTIUSER='1';env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
+ const secret='JBSWY3DPEHPK3PXP';
+ const owner=await ac.createUser(env,{login:'Owner@Example.com',password:'Password1!',displayName:'Owner',role:'owner',totpSecret:secret});
+ assert.equal(owner.ok,true);assert.equal(owner.user.status,'active');
+ const login=await ac.worker.fetch(new Request(origin+'/api/login',{method:'POST',headers:jsonHeaders,body:JSON.stringify({username:' owner@example.com ',password:'Password1!'})}),env);
+ assert.equal(login.status,200);assert.equal(login.headers.get('set-cookie'),null);
+ const challenge=await login.json();assert(challenge.totp_required&&challenge.login_token);
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/login',{method:'POST',headers:jsonHeaders,body:JSON.stringify({username:'owner@example.com',password:'wrong'})}),env)).status,401);
+ const code=totpFor(secret);
+ const totpRes=await ac.worker.fetch(new Request(origin+'/api/login/totp',{method:'POST',headers:jsonHeaders,body:JSON.stringify({login_token:challenge.login_token,totp:code})}),env);
+ assert.equal(totpRes.status,200);
+ const ownerCookie=totpRes.headers.getSetCookie().find(c=>c.startsWith('fleet_session=')).split(';')[0];
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/login/totp',{method:'POST',headers:jsonHeaders,body:JSON.stringify({login_token:challenge.login_token,totp:code})}),env)).status,401);
+ const me=await (await ac.worker.fetch(new Request(origin+'/api/me',{headers:{Cookie:ownerCookie}}),env)).json();
+ assert.equal(me.role,'owner');assert.equal(me.actor.userId,owner.user.id);assert(me.capabilities.includes('manage_people'));
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/setup',{method:'POST',headers:jsonHeaders,body:JSON.stringify({password:'newpassword'})}),env)).status,403);
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/auth/password',{method:'POST',headers:{...jsonHeaders,Cookie:ownerCookie},body:'{}'}),env)).status,403);
+ const missingDb=await ac.worker.fetch(new Request(origin+'/api/me',{headers:{Cookie:ownerCookie}}),{...env,DB:undefined});
+ assert.equal(missingDb.status,503);
+ // Two servers; Member gets one project on S1 only.
+ env.KV.set('servers',JSON.stringify({servers:[server('a'),server('b')]}));
+ const member=await ac.createUser(env,{login:'member@example.com',password:'Password1!',role:'member',totpSecret:secret});
+ assert.equal(member.ok,true);
+ await ac.setGrants(env,member.user.id,[{serverId:'a',allProjects:false,projectIds:['p1']}]);
+ const memberSession=await ac.createSession(env,new Request(origin+'/'),member.user);
+ const memberCookie=memberSession.cookie.split(';')[0];
+ const servers=await (await ac.worker.fetch(new Request(origin+'/api/servers',{headers:{Cookie:memberCookie}}),env)).json();
+ assert.deepEqual(servers.servers.map(s=>s.id),['a']);
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/fleet/users',{headers:{Cookie:memberCookie}}),env)).status,403);
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/fleet/config',{method:'POST',headers:{...jsonHeaders,Cookie:memberCookie},body:'{"cursorEnabled":true}'}),env)).status,403);
+ // Snapshot filtering before aggregation and grant checks on project launches.
+ global.fetch=async(url)=>{
+   const u=new URL(url);
+   if(u.pathname==='/api/fleet/bundle')return Response.json({system:{cpu:{percent:10},memory:{percent:20},disk_root:{percent:30},panel:{running_workers:1,project_count:2},hostname:u.hostname},features:{cursor_enabled:true,opencode_enabled:true},folders:[{name:'p1',path:'/p1',touched_at:2},{name:'p2',path:'/p2',touched_at:1}],version:{version:'1.0.0'},proxy:{enabled:false},health:{status:'ok',checks:[{key:'disk',status:'ok',value:20}]},opencode:{healthy:true},agent:{version:'1'}});
+   if(u.pathname==='/api/fleet/scoped-launch/issue')return Response.json({ok:true,launch_path:'/api/fleet/scoped-launch/redeem?token=one'});
+   return Response.json({ok:true});
+ };
+ const msnap=await (await ac.worker.fetch(new Request(origin+'/api/fleet/snapshot',{headers:{Cookie:memberCookie}}),env)).json();
+ assert.deepEqual(msnap.servers.map(s=>s.id),['a']);
+ assert.deepEqual(msnap.servers[0].folders.map(f=>f.name),['p1']);
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/fleet/a/opencode/p2',{method:'POST',headers:{...jsonHeaders,Cookie:memberCookie},body:'{}'}),env)).status,404);
+ const launch=await ac.worker.fetch(new Request(origin+'/api/fleet/a/opencode/p1',{method:'POST',headers:{...jsonHeaders,Cookie:memberCookie},body:'{}'}),env);
+ assert.equal(launch.status,200);const launchData=await launch.json();assert(launchData.scoped);assert(launchData.fleet_opencode_url.includes('/api/fleet/scoped-launch/redeem'));
+ // Owner can manage Members; only a Member can be invited; sole Owner cannot be disabled.
+ const invited=await ac.worker.fetch(new Request(origin+'/api/fleet/users',{method:'POST',headers:{...jsonHeaders,Cookie:ownerCookie},body:JSON.stringify({login:'b@example.com',displayName:'B',role:'member'})}),env);
+ assert.equal(invited.status,201);const invitedData=await invited.json();assert(invitedData.invite_token);assert.equal(invitedData.user.role,'member');
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/fleet/users',{method:'POST',headers:{...jsonHeaders,Cookie:ownerCookie},body:JSON.stringify({login:'c@example.com',role:'owner'})}),env)).status,400);
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/fleet/users/'+owner.user.id+'/disable',{method:'POST',headers:{...jsonHeaders,Cookie:ownerCookie},body:'{}'}),env)).status,409);
+ const disabled=await ac.worker.fetch(new Request(origin+'/api/fleet/users/'+member.user.id+'/disable',{method:'POST',headers:{...jsonHeaders,Cookie:ownerCookie},body:'{}'}),env);
+ assert.equal(disabled.status,200);
+ assert.equal((await ac.worker.fetch(new Request(origin+'/api/me',{headers:{Cookie:memberCookie}}),env)).status,401);
+ const audit=await ac.worker.fetch(new Request(origin+'/api/fleet/audit',{headers:{Cookie:ownerCookie}}),env);
+ assert.equal(audit.status,200);assert((await audit.json()).events.length>0);
+ const csv=ac.auditCsv([{action:'=cmd|1',actor_id:'x'}]);assert(csv.includes("'=cmd|1"));
+ // Invited Member sets password + verifies own TOTP before normal access.
+ const invite=await (await ac.worker.fetch(new Request(origin+'/api/invite',{method:'POST',headers:jsonHeaders,body:JSON.stringify({token:invitedData.invite_token,password:'Password2!'})}),env)).json();
+ assert(invite.totp_secret);
+ const enroll=await ac.worker.fetch(new Request(origin+'/api/invite/totp',{method:'POST',headers:jsonHeaders,body:JSON.stringify({enrollment_token:invite.enrollment_token,totp:totpFor(invite.totp_secret),recovery_code:''})}),env);
+ assert.equal(enroll.status,200);
 });

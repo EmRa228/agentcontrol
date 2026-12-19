@@ -5,11 +5,23 @@
       try {
         const statusRes = await fetch('/api/setup/status');
         const status = await statusRes.json();
+        fleetMultiUser = Boolean(status.multiuser);
         if (status.needs_password) { showSetup(); return; }
+        const inviteToken = new URLSearchParams(location.search).get('invite');
+        if (fleetMultiUser && inviteToken && typeof openInviteModal === 'function') {
+          openInviteModal(inviteToken);
+          return;
+        }
       } catch (_) {}
       try {
-        const res = await api('/api/servers');
-        if (!res.ok) { showLogin(); return; }
+        if (fleetMultiUser) {
+          const ok = await loadCurrentUser();
+          if (!ok) { showLogin(); return; }
+        } else {
+          const res = await api('/api/servers');
+          if (!res.ok) { showLogin(); return; }
+        }
+        if (typeof loadFleetConfig === 'function') await loadFleetConfig();
         showApp();
         const local = loadLocalCache();
         if (local) renderSnapshot(local, true);

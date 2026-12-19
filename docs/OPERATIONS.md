@@ -447,3 +447,116 @@ not force an upgrade. OpenCode intentionally persists unsent per-session drafts
 (text and attachments) in browser storage; once the composer toolbar is visible
 they can be sent or removed, and notification deep links open that same session
 with its existing timeline and draft.
+
+## Multi-user Fleet (phase 3, opt-in)
+
+Multi-user Fleet is **off by default**. Enable it only after the registry D1
+database (`DB`), migration `0003_multiuser.sql`, a verified Owner, and updated
+paired panels are in place; set the server-side Worker variable
+`MULTIUSER=1` (or `MULTIUSER_ENABLED=1`). Missing `DB`, schema, a verified
+session, a policy row or a panel scoped-launch capability fails closed; legacy
+single-factor/password-only Fleet sessions are not accepted while enabled.
+
+- Roles are exactly **Owner** and **Member** (panel roles are independent). One
+  active Owner is enforced in D1 and API; promotion to Owner is not offered.
+  Members only receive explicit server/project grants (`all_projects` includes
+  future projects; empty/no grant denies). Personal Inbox, devices, notification
+  channels, preferences, recent projects and security are private to each user,
+  including from the Owner. The Owner can manage infrastructure, users, grants,
+  Cursor, global alerts, copy/settings and audit; never read another user's
+  private Inbox or act as them.
+- Login is two-step: `POST /api/login {username,password}` validates the password
+  and returns only a short-lived purpose-bound challenge; `POST /api/login/totp`
+  validates the mandatory TOTP (single-use time-step replay protection) or one
+  recovery code and issues an opaque HttpOnly session cookie (rotated on login).
+  Legacy setup/password/TOTP/remembered-device bypass paths and the legacy login
+  headers are rejected in multi-user mode. Sessions are revoked immediately on
+  password/TOTP reset, disable, logout or scope/epoch change.
+- Panel access uses a scoped launch: Fleet creates a short-lived grant bound to
+  the user, Fleet session, epoch/scope version, server, canonical project and
+  optional exact OpenCode session; the paired panel issues a one-time ≤60s
+  ticket, redeems it into a distinct `ac_scoped` HttpOnly cookie (never a panel
+  admin session), and limits it to the OpenCode/bridge routes for that project
+  and owned session. Admin and scoped cookies may not share a browser context
+  for scoped access; use a separate browser context for a direct panel login.
+  Every panel request (including SSE) revalidates the local scoped session and
+  ownership; revocation closes active scoped sessions.
+- OpenCode session ownership is panel-local and immutable (session and run IDs,
+  project, parent, creation evidence). Creating/listing/opening/forking sessions
+  and event streams are authorized against the scoped actor; foreign session
+  content is never forwarded. Shared OpenCode is a trusted-teammate model, not
+  OS isolation: files, tools and service credentials remain shared at the
+  process level.
+- Inbox storage adds additive per-user columns/`unassigned_events` via
+  `ensureInboxSchema` (existing SQLite DO and optional Inbox D1); legacy rows are
+  backfilled to the initial Owner only by an explicit migration. Signed events
+  with missing/conflicting ownership are quarantined as minimal metadata and
+  advance the legitimate source sequence; they never trigger personal push.
+  Every read/action/open/change/presence/preference/device/push/channel route is
+  actor-scoped; cross-user IDs return 404 with no side effect.
+- Notifications resolve recipients by task owner and current grant before fan-out,
+  recheck at dispatch/retry, keep owner-specific channels/preferences and delayed
+  Telegram/ntfy fallback cancelled only by the owner's read/open/done or relevant
+  state change. Old devices/subscriptions require re-verification; revocation
+  disables subscriptions and cancels pending deliveries.
+- Audit logs are Owner-only (`GET /api/fleet/audit`, `?format=csv`) with keyset
+  pagination and configurable retention (default 90 days); payloads contain
+  allowlisted action/result/correlation fields, never prompts, credentials,
+  cookies or full URLs. CSV values that begin with spreadsheet formula
+  characters are neutralized.
+
+### Multi-user migration and rollback rehearsal
+
+Run rehearsal locally/against a staging D1 first; never expose migration routes
+publicly. Use `fleet/scripts/migrate-multiuser.mjs` (inventory/dry-run/verify/
+resume checkpoints + lock) and the manual checkpoints:
+
+1. **Freeze:** stop Fleet/panel mutations and notification delivery; drain
+   in-flight jobs; buffer watcher events in the durable outbox; record source
+   watermarks and back up registry D1, KV, Inbox DO/D1, panel `panel.db`,
+   sessions, auth/TOTP, devices, channels and ownership metadata (encrypted
+   backups, verify decryptability).
+2. **Verify:** run `migrate-multiuser.mjs --mode dry-run` / `--mode verify` and
+   compare sanitized counts, IDs, FKs and grant ownership; run schema dry-run on
+   a copy (`0003_multiuser.sql`, `migrations/inbox/0002_multiuser.sql`). Existing
+   owner login/TOTP/reset path must be verified before disabling legacy auth.
+3. **Apply/resume:** apply additive schemas with one stable operation ID; assign
+   legacy accounts/tasks/recents/preferences/channels and confirmed existing
+   sessions once to the initial verified Owner; preserve task IDs, pairing,
+   event order and drafts; expire old device/action tokens and pending legacy
+   sends; require Owner re-verification. A rerun with the same operation ID must
+   not create a second Owner or duplicate notifications; resume from each store
+   checkpoint and reconcile discrepancies before unlock.
+4. **Enable/verify:** set `MULTIUSER=1` only after verified Owner access and
+   scoped panel capability; test Member A/B isolation, exact-session open,
+   revocation, Inbox quarantine and notification ownership. Disable legacy CI
+   paths that cannot perform mandatory TOTP; use documented manual Owner canary.
+5. **Rollback:** before any personal writes, restore snapshots if needed. After
+   personal writes, **never** revert to shared-auth software or flatten users;
+   enter fail-closed maintenance, retain new events/ownership data, and restore
+   a compatible build. Record the chosen rollback point and verify `/api/version`,
+   `/health`, process SHA and `update.log` when rolling back.
+
+## Dashboard, Cursor and compact Inbox
+
+- The Fleet dashboard uses a 40/60 desktop grid (projects / Inbox+health) with
+  Servers full-width below 1200px, compact Inbox showing two prioritized tasks
+  until **Show all N tasks** is expanded. Recent projects show five newest by
+  activity; project search covers every allowed project/folder (not just the
+  recent ten). Filters/search/expansion survive live refreshes; deep links open
+  exact tasks directly.
+- Fleet-level **Cursor integration** is stored server-side (`GET/POST
+  /api/fleet/config`), audited, and defaults to **OFF**. Effective Cursor access
+  requires the Fleet flag, panel integration and role; when OFF no Cursor
+  controls/URLs/worker counts/Cursor-only warnings are projected, and all
+  Cursor-specific server routes return `integration_disabled`. Changing the flag
+  never terminates workers or changes panel flags. To restore: set
+  `{"cursorEnabled":true}` via the authenticated Settings toggle or API; to
+  retire again set it to `false` (independent panel settings remain unchanged).
+- CPU/RAM/Disk use accessible donut rings with numeric centers; missing/paused
+  values show `—`, and disk thresholds defer to panel warning/critical checks
+  when present. Settings groups General (Appearance/Integrations), OpenCode
+  (Copy), Administration (My account/Security/Operation history/Users/Audit),
+  Network and System. Copy preview selects all available items by default,
+  shows Merge/Replace labels and `N of M`, never auto-selects destinations or
+  restart, and preserves hidden target selections.

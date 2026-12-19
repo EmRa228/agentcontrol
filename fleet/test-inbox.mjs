@@ -406,3 +406,86 @@ test('web push encryption and VAPID request are valid', async () => {
   assert.equal(decoded.title, 'hi');
   assert.equal(decoded.body, 'سلام');
 });
+
+test('Inbox compact projection ranks before pagination and keeps full cursor semantics', async () => {
+  const env = fixture();
+  const db = env.INBOX_DB;
+  const now = 1797600000000;
+  const add = async (id, opts) => {
+    const o = { server_id: 'srv-a', provider: 'opencode', session_id: 'ses-' + id, project_ref: 'p_1', title: id, state: 'ready', revision: 1, attention_rev: 1, seen_rev: 0, done_rev: 0, pinned: 0, changed_at: now, ...opts };
+    await db.prepare(
+      `INSERT INTO tasks(id,server_id,provider,session_id,project_ref,location_ref,title,state,run_id,revision,attention_rev,seen_rev,done_rev,pinned,snooze_until,snoozed_at,muted,parent_task_id,started_at,changed_at,last_progress_at,reason_code,reason,last_request_id,created_at,updated_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(
+      id, o.server_id, o.provider, o.session_id, o.project_ref, '', o.title, o.state, 'run', o.revision,
+      o.attention_rev, o.seen_rev, o.done_rev, o.pinned, null, null, 0, null, now, o.changed_at, o.changed_at,
+      o.state, '', '', now, now,
+    ).run();
+  };
+  // Pinned is deliberately oldest and would be on a later full-view page.
+  await add('t_pin', { pinned: 1, changed_at: 100, state: 'ready' });
+  await add('t_perm', { changed_at: 500, state: 'permission' });
+  await add('t_unread', { changed_at: 400, state: 'ready' });
+  await add('t_ready', { changed_at: 300, state: 'ready', attention_rev: 1, seen_rev: 1 });
+  await add('t_run', { changed_at: 600, state: 'running', attention_rev: 0 });
+  await add('t_other', { server_id: 'srv-b', project_ref: 'p_2', changed_at: 200, state: 'ready' });
+  const compact = await (await ac.listTasks(env, new URL('https://fleet.example.com/api/fleet/inbox/tasks?view=all&compact=1'))).json();
+  assert.equal(compact.compact, true);
+  assert.deepEqual(compact.items.map(i => i.id), ['t_pin', 't_perm']);
+  assert.equal(compact.nextCursor, null);
+  assert.deepEqual(compact.projects.sort(), ['p_1', 'p_2']);
+  const first = await (await ac.listTasks(env, new URL('https://fleet.example.com/api/fleet/inbox/tasks?view=all&limit=2'))).json();
+  assert.equal(first.compact, false);
+  assert.deepEqual(first.items.map(i => i.id), ['t_pin', 't_run']);
+  assert(first.nextCursor);
+  const second = await (await ac.listTasks(env, new URL('https://fleet.example.com/api/fleet/inbox/tasks?view=all&limit=2&cursor=' + encodeURIComponent(first.nextCursor)))).json();
+  assert(!second.items.some(i => first.items.some(j => j.id === i.id)));
+  assert.deepEqual(second.items.map(i => i.id), ['t_perm', 't_unread']);
+  const filtered = await (await ac.listTasks(env, new URL('https://fleet.example.com/api/fleet/inbox/tasks?view=all&state=permission&project=p_1'))).json();
+  assert.deepEqual(filtered.items.map(i => i.id), ['t_perm']);
+});
+
+test('multi-user Inbox isolates tasks, actions, changes, preferences and quarantines unattributed events', async () => {
+  const env = fixture();
+  env.MULTIUSER = '1';
+  const secret = await pairSource(env, 'server-mu');
+  const ingest = async (seq, extra = {}) => {
+    const body = JSON.stringify({ v: 1, sourceId: 'src_test', generation: 1, events: [event(seq, 'ready', extra)] });
+    return ac.worker.fetch(new Request('https://fleet.example.com/api/agent-inbox/v1/events', { method: 'POST', headers: await signedHeaders(secret, body), body }), env);
+  };
+  assert.equal((await ingest(1, { sessionId: 'ses_a', owner_user_id: 'user-a', title: 'A private' })).status, 200);
+  assert.equal((await ingest(2, { sessionId: 'ses_b', owner_user_id: 'user-b', title: 'B private' })).status, 200);
+  assert.equal((await ingest(3, { sessionId: 'ses_unknown', owner_user_id: 'user-b', title: 'conflict' })).status, 200); // new session owner-b is valid
+  assert.equal((await ingest(4, { sessionId: 'ses_a', owner_user_id: 'user-b', title: 'hijack' })).status, 200); // conflicting owner quarantined
+  assert.equal((await ingest(5, { sessionId: 'ses_c', title: 'no owner' })).status, 200); // unknown owner quarantined
+  const actorA = { userId: 'user-a', role: 'member', sessionId: 'sa', authEpoch: 1, scopeVersion: 1 };
+  const actorB = { userId: 'user-b', role: 'member', sessionId: 'sb', authEpoch: 1, scopeVersion: 1 };
+  const listFor = async (actor) => await (await ac.listTasks(env, new URL('https://fleet.example.com/api/fleet/inbox/tasks?view=all'), actor)).json();
+  const a = await listFor(actorA), b = await listFor(actorB);
+  assert.deepEqual(a.items.map(i => i.title), ['A private']);
+  assert.deepEqual(b.items.map(i => i.title), ['conflict', 'B private']);
+  assert.equal((await ac.changes(env, new URL('https://fleet.example.com/api/fleet/inbox/changes?after=0'), actorA)).status, 200);
+  const changesA = await (await ac.changes(env, new URL('https://fleet.example.com/api/fleet/inbox/changes?after=0'), actorA)).json();
+  assert(changesA.changed.every(i => i.serverId));
+  assert.equal((await ac.getTask(env, a.items[0].id, new URL('https://fleet.example.com/api/fleet/inbox/tasks/x'), actorB)).status, 404);
+  const actionB = await ac.taskAction(env, a.items[0].id, new Request('https://fleet.example.com/api/fleet/inbox/tasks/x/action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://fleet.example.com' }, body: JSON.stringify({ action: 'done' }),
+  }), actorB);
+  assert.equal(actionB.status, 404);
+  const actionA = await ac.taskAction(env, a.items[0].id, new Request('https://fleet.example.com/api/fleet/inbox/tasks/x/action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://fleet.example.com' }, body: JSON.stringify({ action: 'read' }),
+  }), actorA);
+  assert.equal(actionA.status, 200);
+  const prefReq = async (owner, scopeId) => ac.preferences(env, new Request('https://fleet.example.com/api/fleet/inbox/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: 'https://fleet.example.com' },
+    body: JSON.stringify({ scope: 'global', scopeId: '', channel: 'global', settings: { privacy: scopeId } }),
+  }), new URL('https://fleet.example.com/api/fleet/inbox/preferences'), owner);
+  assert.equal((await prefReq(actorA, 'chat')).status, 200);
+  const prefA = await (await ac.preferences(env, new Request('https://fleet.example.com/api/fleet/inbox/preferences?scope=global&scopeId='), new URL('https://fleet.example.com/api/fleet/inbox/preferences'), actorA)).json();
+  const prefB = await (await ac.preferences(env, new Request('https://fleet.example.com/api/fleet/inbox/preferences?scope=global&scopeId='), new URL('https://fleet.example.com/api/fleet/inbox/preferences'), actorB)).json();
+  assert.equal(prefA.preferences.length, 1);
+  assert.equal(prefB.preferences.length, 0);
+  const unassigned = await env.INBOX_DB.prepare('SELECT * FROM unassigned_events ORDER BY seq').all();
+  assert.deepEqual(unassigned.results.map(r => r.reason), ['owner_conflict', 'unknown_owner']);
+  assert.equal((await env.INBOX_DB.prepare('SELECT last_seq FROM sources WHERE source_id=?').bind('src_test').first()).last_seq, 5);
+});

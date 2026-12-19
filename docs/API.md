@@ -297,3 +297,33 @@ Device login: `POST /api/login` (or `/api/login/totp`) with
 /api/auth/device/refresh` (same-origin) rotates the pair; replay outside the grace
 window revokes the family/device. `POST /api/auth/device/logout` revokes the
 current device; `GET /api/auth/device/status` reports remembered-device state.
+
+
+## Multi-user and scoped launch (phase 3)
+
+- Multi-user is gated server-side (`MULTIUSER=1` / `MULTIUSER_ENABLED=1`) and
+  requires registry D1 `DB` with `0003_multiuser.sql`; missing storage/schema or
+  session validation fails closed. Roles are only `owner` and `member`; one active
+  Owner; grants are `all_projects` or explicit server-bound project IDs.
+- Fleet snapshot/cache/single-refresh/health routes filter by the actor's grants
+  before counts/recents/alerts and hide unauthorized servers/projects. Owner
+  infrastructure access does not grant access to another user's private Inbox.
+- Signed source endpoint `POST /api/agent-inbox/v1/validate-grant` validates
+  `{grantId,serverId,projectId,sessionId}` against `launch_grants`, current
+  user/session epoch/scope and grants; it returns `{ok,valid,reason?}` and never
+  returns credentials or raw grant records.
+- `POST /api/fleet/:server/opencode/:project` in multi-user mode creates a
+  `launch_grant` and calls the paired panel's
+  `/api/fleet/scoped-launch/issue`; unsupported panels return
+  `409 scoped_launch_unsupported`, never a raw admin/fallback URL for Members.
+- Panel scoped endpoints: `GET /api/fleet/scoped-launch/capabilities`,
+  `POST /api/fleet/scoped-launch/issue` (Fleet-authenticated), one-time
+  `GET /api/fleet/scoped-launch/redeem?token=…` (sets distinct `ac_scoped`
+  HttpOnly cookie), and `POST /api/fleet/scoped-launch/revoke`. Scoped cookies
+  only access `/oc/` (and bridge presence), cannot mix with an admin panel cookie
+  for scoped access, and are revalidated on every request/SSE block.
+- Inbox `tasks`, changes, actions, open, presence, preferences, devices, push,
+  channels and dispatches are actor-scoped. Signed ingest events carry an
+  `owner_user_id`; missing/conflicting ownership is quarantined in
+  `unassigned_events` without notification while the ordered source sequence
+  advances. `GET /api/fleet/audit` is Owner-only with bounded filters/CSV export.

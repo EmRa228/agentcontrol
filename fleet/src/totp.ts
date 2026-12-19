@@ -43,29 +43,35 @@ export function messageForStep(step: number): Uint8Array {
   return message;
 }
 
-/** Verify a 6-digit code against the secret within ±1 time step (30 s each). */
-export async function verifyTotpCode(secret: string, code: string, now = Date.now()): Promise<boolean> {
+/** Verify a code and return the matched time step (for replay protection). */
+export async function verifyTotpStep(secret: string, code: string, now = Date.now()): Promise<number | null> {
   const cleaned = (code || "").replace(/\D/g, "");
-  if (!secret || cleaned.length !== 6) return false;
+  if (!secret || cleaned.length !== 6) return null;
   let keyBytes: Uint8Array;
   try {
     keyBytes = base32Decode(secret);
   } catch {
-    return false;
+    return null;
   }
-  if (!keyBytes.length) return false;
+  if (!keyBytes.length) return null;
   const step = Math.floor(now / 1000 / 30);
   for (const delta of [0, -1, 1]) {
-    const mac = await hmacSha1(keyBytes, messageForStep(step + delta));
+    const current = step + delta;
+    const mac = await hmacSha1(keyBytes, messageForStep(current));
     const offset = mac[mac.length - 1] & 0x0f;
     const binary =
       ((mac[offset] & 0x7f) << 24) |
       ((mac[offset + 1] & 0xff) << 16) |
       ((mac[offset + 2] & 0xff) << 8) |
       (mac[offset + 3] & 0xff);
-    if (String(binary % 1_000_000).padStart(6, "0") === cleaned) return true;
+    if (String(binary % 1_000_000).padStart(6, "0") === cleaned) return current;
   }
-  return false;
+  return null;
+}
+
+/** Verify a 6-digit code against the secret within ±1 time step (30 s each). */
+export async function verifyTotpCode(secret: string, code: string, now = Date.now()): Promise<boolean> {
+  return (await verifyTotpStep(secret, code, now)) !== null;
 }
 
 export function generateTotpSecret(): string {

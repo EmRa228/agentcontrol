@@ -70,6 +70,7 @@ from panel import audit as audit_log
 from panel import releases, updates
 from panel.system_info import samples
 from panel import workers as processes
+from panel import ownership
 from panel import health as health_mod
 from panel import backup_config as backup_mod
 from panel import metrics as metrics_mod
@@ -743,6 +744,7 @@ def require_panel_auth():
         "api_setup_status",
         "api_setup_password",
         "api_fleet_sso",
+        "api_fleet_scoped_redeem",
         "api_caddy_allow",
     }
     g.actor_name = "anonymous"
@@ -752,6 +754,17 @@ def require_panel_auth():
     endpoint = (request.endpoint or "").split(".")[-1]
     if endpoint in open_endpoints:
         return None
+    if request.cookies.get("ac_scoped") and not (request.path == "/oc" or request.path.startswith("/oc/")):
+        if request.path == "/api/agent-inbox/bridge/presence":
+            scoped = ownership.get_scoped_session(str(Path(STATE_DIR) / "panel.db"), request.cookies.get("ac_scoped", ""))
+            if scoped is None:
+                return jsonify({"error": "scoped session expired", "code": "unauthorized"}), 401
+            g.scoped_session = scoped
+            g.actor_name = "scoped"
+            g.actor_role = security_mod.ROLE_OPS
+            g.actor_source = "scoped"
+            return None
+        return jsonify({"error": "scoped sessions may only access OpenCode", "code": "scoped_denied"}), 403
     if update_internal_status_allowed():
         g.actor_name = "panel-updater"
         g.actor_role = "internal"
@@ -2194,7 +2207,16 @@ def serve_password_for_panel() -> str:
 
 
 def opencode_proxy_access():
-    if not panel_session_ok():
+    scoped_token = request.cookies.get("ac_scoped", "")
+    if scoped_token:
+        if request.cookies.get(SESSION_COOKIE):
+            return Response("Conflicting admin and scoped sessions; use a separate browser context.", status=403)
+        scoped = ownership.get_scoped_session(str(Path(STATE_DIR) / "panel.db"), scoped_token)
+        if scoped is None:
+            return Response("Scoped OpenCode session expired. Open the project from Fleet again.", status=401)
+        g.scoped_session = scoped
+        g.scoped_token = scoped_token
+    elif not panel_session_ok():
         return Response("Sign in to AgentControl first, then open OpenCode.", status=401)
     origin = request.headers.get("Origin")
     scheme = {"ws": "http", "wss": "https"}.get(request.scheme, request.scheme)
@@ -2209,6 +2231,8 @@ def opencode_terminal_proxy_for(terminal: str, prefix: str):
     denied = opencode_proxy_access()
     if denied is not None:
         return denied
+    if getattr(g, "scoped_session", None) is not None:
+        return Response("Terminal is unavailable for scoped sessions.", status=403)
     if not re.fullmatch(r"pty_[A-Za-z0-9]+", terminal):
         return Response(status=404)
     status = opencode_panel.proxy_terminal(
@@ -2373,6 +2397,7 @@ from panel.routes import inbox as _routes_inbox  # noqa: E402
 from panel.routes import opencode as _routes_opencode  # noqa: E402
 from panel.routes import ops as _routes_ops  # noqa: E402
 from panel.routes import proxy as _routes_proxy  # noqa: E402
+from panel.routes import scoped as _routes_scoped  # noqa: E402
 from panel.routes import settings as _routes_settings  # noqa: E402
 from panel.routes import system as _routes_system  # noqa: E402
 from panel.routes import workers as _routes_workers  # noqa: E402
@@ -2386,6 +2411,7 @@ for _routes in (
     _routes_proxy,
     _routes_settings,
     _routes_system,
+    _routes_scoped,
     _routes_ops,
 ):
     _routes.install(sys.modules[__name__])

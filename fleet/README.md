@@ -121,6 +121,18 @@ per-item and per-target selection:
   deleted automatically. Large selections use encrypted D1 jobs when enabled. Only
   confirmed failed/partial targets stay selected for retry; unknown outcomes
   require verification first.
+- **Multi-user Fleet (opt-in):** set Worker variable `MULTIUSER=1` only after
+  applying `migrations/0003_multiuser.sql` and verifying an Owner/scoped panel
+  capability. Roles are exactly Owner and Member; personal Inbox/devices/
+  preferences/security are private, grants are explicit, login requires password
+  + mandatory TOTP, and OpenCode opens through short-lived scoped launches.
+  Missing DB/schema/session/policy fails closed. See `docs/OPERATIONS.md` for
+  migration rehearsal and rollback rules.
+- **Dashboard / Cursor:** Cursor is controlled by the audited Fleet setting
+  (`GET/POST /api/fleet/config`), default **OFF**; OFF removes Cursor controls,
+  URLs and worker counts without terminating workers or changing panel flags.
+  Servers show CPU/RAM/Disk donuts and sort/filter controls; the compact Inbox
+  shows two prioritized tasks until expanded.
 - **Large operations / updates:** durable D1 jobs and canary rollouts live in
   `fleet/migrations/`; see [CLOUDFLARE.md](CLOUDFLARE.md) and the operator
   migration steps. **Update all panels** in the Servers header first checks

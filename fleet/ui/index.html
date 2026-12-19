@@ -110,6 +110,21 @@
     .reason-servers { display:flex; gap:8px; flex-wrap:wrap; }
     .reason-server { background:transparent; border:0; cursor:pointer; padding:0; font:inherit; }
     .health-reasons { display:inline-flex; flex-wrap:wrap; gap:4px; }
+    .metric-ring{display:inline-flex;align-items:center;justify-content:center;min-width:48px;vertical-align:middle}
+    .ring-graphic{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;position:relative;background:conic-gradient(var(--ring-color,var(--accent)) calc(var(--ring-pct,0)*1%),rgba(139,147,167,.25) 0);}
+    .ring-graphic::before{content:'';position:absolute;inset:5px;border-radius:50%;background:var(--surface);}
+    .ring-center{position:relative;font-size:.64rem;font-weight:750;line-height:1}
+    .metric-ring.missing .ring-graphic{background:transparent;border:1px dashed var(--border);}
+    .metric-ring:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:50%}
+    .row-menu{display:inline-block;position:relative}
+    .row-menu summary{list-style:none;cursor:pointer;border:1px solid var(--border);border-radius:6px;padding:4px 8px;color:var(--text)}
+    .row-menu summary::-webkit-details-marker{display:none}
+    .row-menu .menu-items{position:absolute;right:0;top:100%;z-index:20;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:6px;display:grid;gap:4px;min-width:150px;box-shadow:0 8px 20px rgba(0,0,0,.3)}
+    .server-row.critical td{background:rgba(240,113,120,.06)}
+    .badge.info{background:rgba(91,140,255,.12);color:var(--accent)}
+    .shared-master{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 6px;flex-wrap:wrap}
+    .shared-master label{margin:0}
+    .cursor-only.hidden{display:none!important}
     #panel-update-results { text-align:left; display:flex; flex-direction:column; gap:6px; }
     #panel-update-results .job-target { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
     .rollout-target-row { display:flex; align-items:flex-start; gap:8px; padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--surface); }
@@ -118,6 +133,27 @@
     .server-head-actions { justify-content:flex-end; }
     .server-head-actions select { width:auto; min-width:150px; }
     .table-wrap{overflow-x:auto;max-width:100%}.section,.proj-list{min-width:0}
+    .fleet-header{align-items:center}
+    .dashboard-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;align-items:start}
+    .dashboard-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
+    .dashboard-stack .section{margin-bottom:0}
+    .servers-section{grid-column:1 / -1;min-width:0}
+    .section-foot{display:flex;justify-content:center;margin-top:10px}
+    .recent-projects-table td{vertical-align:top}
+    .project-sub{font-size:.72rem;color:var(--muted);margin-top:3px}
+    @media (min-width:1200px) and (max-width:1439px){.dashboard-grid{grid-template-columns:minmax(0,42fr) minmax(0,58fr)}}
+    @media (max-width:1199px){
+      .dashboard-grid{grid-template-columns:minmax(0,1fr)}
+      .dashboard-stack,.servers-section{grid-column:1}
+      .projects-stack{order:1}.side-stack{order:2}.servers-section{order:3}
+    }
+    @media (max-width:640px){
+      .fleet-header .header-tools{width:100%}
+      .section-head{align-items:flex-start}
+      .server-head-actions{width:100%;justify-content:flex-start}
+      .server-head-actions select{min-width:0;flex:1 1 140px}
+      .overview{grid-template-columns:repeat(2,minmax(0,1fr))}
+    }
     .projects-table, .servers-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
     .projects-table th, .servers-table th { text-align: left; color: var(--muted); font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
     .projects-table td, .servers-table td { padding: 10px; border-bottom: 1px solid rgba(37,43,56,.6); vertical-align: middle; }
@@ -233,114 +269,159 @@
   <div id="login" class="gate hidden">
     <div class="panel">
       <h1>AgentControl Fleet</h1>
-      <p class="sub">Enter the fleet password. The session is stored in a secure cookie on this device.</p>
-      <label>Fleet password</label>
+      <p class="sub" id="login-subtitle">Enter the fleet password. The session is stored in a secure cookie on this device.</p>
+      <div id="login-username-row" class="hidden">
+        <label>Username or email</label>
+        <input id="login-username" autocomplete="username" maxlength="254">
+      </div>
+      <label id="login-password-label">Fleet password</label>
       <input id="login-pw" type="password" autocomplete="current-password">
       <div id="login-totp-row" class="hidden">
         <label>Authenticator code</label>
         <input id="login-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+        <label class="sub" style="display:flex;align-items:center;gap:6px;margin-top:8px"><input id="login-use-recovery" type="checkbox" style="width:auto" onchange="toggleLoginRecovery()"> Use a single-use recovery code</label>
+        <div id="login-recovery-row" class="hidden"><label>Recovery code</label><input id="login-recovery" autocomplete="off" maxlength="64"></div>
       </div>
-      <label style="display:flex;align-items:center;gap:8px;color:var(--text);margin-top:10px"><input id="login-remember" type="checkbox" style="width:auto"> Remember this device (trusted device, revocable in Settings)</label>
+      <div id="login-remember-row">
+        <label style="display:flex;align-items:center;gap:8px;color:var(--text);margin-top:10px"><input id="login-remember" type="checkbox" style="width:auto"> Remember this device (trusted device, revocable in Settings)</label>
       <label>Device name (optional)</label>
       <input id="login-device-label" placeholder="Phone / Desktop" maxlength="120">
+      </div>
       <button class="btn btn-primary" type="button" id="login-btn" style="width:100%;margin-top:12px" onclick="doLogin()">Sign in</button>
       <p id="login-err" class="err"></p>
     </div>
   </div>
 
   <div id="app" class="wrap hidden">
-    <header>
+    <header class="fleet-header">
       <div>
-        <h1>AgentControl Fleet</h1>
-        <p class="sub">Multi-server overview · <span id="app-version">v…</span></p>
+        <h1>Fleet</h1>
+        <p class="sub">AgentControl · <span id="app-version">v…</span></p>
       </div>
       <div class="header-tools">
-        <button class="btn btn-primary btn-sm" type="button" id="inbox-nav-btn" onclick="focusInbox()">Inbox <span id="inbox-nav-count" class="badge run hidden">0</span></button>
         <div class="live" id="live">● connecting…</div>
+        <button class="btn btn-primary btn-sm" type="button" id="inbox-nav-btn" onclick="focusInbox()">Inbox <span id="inbox-nav-count" class="badge run hidden">0</span></button>
+        <details id="fleet-settings"><summary class="btn btn-ghost btn-sm">Settings</summary><div class="options">
+          <strong>General</strong>
+          <span class="sub">Appearance</span>
+          <select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
+            <option value="midnight">Theme: Midnight</option>
+            <option value="light">Theme: Light</option>
+            <option value="nord">Theme: Nord</option>
+            <option value="dracula">Theme: Dracula</option>
+            <option value="solarized">Theme: Solarized</option>
+            <option value="github">Theme: GitHub</option>
+            <option value="rose">Theme: Rosé Pine</option>
+          </select>
+          <strong>Integrations</strong>
+          <label class="inbox-check" style="margin-top:6px"><input type="checkbox" id="fleet-cursor-enabled" onchange="toggleFleetCursor(this.checked)"> Enable Cursor integration in Fleet</label>
+          <strong>OpenCode</strong>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Copy OpenCode settings</button>
+          <strong>Administration</strong>
+          <button class="btn btn-ghost btn-sm" type="button" id="account-settings-btn" onclick="openAccountModal()">My account</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="users-settings-btn" onclick="openUsersModal()">Users &amp; permissions</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="audit-settings-btn" onclick="openAuditModal()">Audit logs</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="fleetMultiUser ? openAccountModal() : openSecurityModal()">Security</button>
+          <button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button>
+          <strong>Network</strong>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>
+          <strong>System</strong>
+          <span class="sub" id="settings-version">Fleet version v…</span>
+        </div></details>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
       </div>
     </header>
     <p id="update-banner" class="update-banner hidden"></p>
-    <div class="toolbar">
-      <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Copy OpenCode settings</button>
-      <details id="fleet-settings"><summary class="btn btn-ghost">Settings</summary><div class="options">
-      <strong>Operations</strong>      <button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>      <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button><strong>Network distribution</strong>      <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button><strong>Appearance</strong><select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
-          <option value="midnight">Theme: Midnight</option>
-          <option value="light">Theme: Light</option>
-          <option value="nord">Theme: Nord</option>
-          <option value="dracula">Theme: Dracula</option>
-          <option value="solarized">Theme: Solarized</option>
-          <option value="github">Theme: GitHub</option>
-          <option value="rose">Theme: Rosé Pine</option>
-        </select></div></details>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
-    </div>
     <div id="panel-update-results" class="update-banner hidden" role="status"></div>
 
-    <section class="section" id="inbox-section" aria-label="Agent Inbox">
-      <div class="section-head">
-        <div>
-          <div class="section-title">Agent Inbox</div>
-          <span class="search-hint" id="inbox-summary">All servers · loading…</span>
+    <div class="dashboard-grid">
+      <div class="dashboard-stack projects-stack">
+        <div class="toolbar">
+          <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
         </div>
-        <div class="btn-group">
-          <button class="btn btn-ghost btn-sm" type="button" onclick="openInboxSettings()">Inbox settings</button>
-          <button class="btn btn-ghost btn-sm" type="button" id="inbox-install-btn" onclick="promptPwaInstall()">Install app</button>
-          <button class="btn btn-ghost btn-sm" type="button" onclick="refreshInbox(true)">Refresh</button>
-        </div>
+        <section class="section" id="recent-section" aria-label="Recent projects">
+          <div class="section-head">
+            <div>
+              <div class="section-title" id="projects-section-title">Recent projects</div>
+              <span class="search-hint" id="project-search-hint"></span>
+            </div>
+          </div>
+          <div class="table-wrap"><table class="projects-table recent-projects-table">
+            <thead><tr><th>Project</th><th data-cursor-col>Status</th></tr></thead>
+            <tbody id="recent-projects"></tbody>
+          </table></div>
+          <div class="section-foot"><button class="btn btn-ghost btn-sm" type="button" id="toggle-all-projects" onclick="toggleAllProjects()">All projects</button></div>
+        </section>
       </div>
-      <div class="inbox-toolbar" id="inbox-filters" role="tablist" aria-label="Inbox filters"></div>
-      <div class="inbox-toolbar">
-        <input id="inbox-search" class="search-input" type="search" placeholder="Search tasks…" oninput="onInboxSearch()" aria-label="Search tasks">
-        <select id="inbox-server-filter" class="search-input" onchange="refreshInbox()" aria-label="Filter by server"></select>
-        <select id="inbox-state-filter" class="search-input" onchange="refreshInbox()" aria-label="Filter by state">
-          <option value="">All states</option><option value="ready">Ready</option><option value="failed">Failed</option>
-          <option value="permission">Permission</option><option value="question">Question</option>
-          <option value="interrupted">Interrupted</option><option value="stalled">Stalled</option>
-          <option value="unknown">Needs review</option><option value="running">Running</option>
-        </select>
-      </div>
-      <div id="inbox-list" class="inbox-list" aria-live="polite"></div>
-      <div class="inbox-pager"><button class="btn btn-ghost btn-sm hidden" id="inbox-more-btn" type="button" onclick="loadMoreInbox()">Load more</button></div>
-      <p id="inbox-msg" class="err"></p>
-      <div id="inbox-toasts" class="inbox-toasts" aria-live="polite"></div>
-    </section>
 
-    <section class="section" id="overview-section">
-      <div class="section-head"><div class="section-title">Server health</div><select id="health-reason-filter" class="search-input" aria-label="Filter health by reason" onchange="focusHealthReason(this.value)"></select></div>
-      <div class="overview" id="overview-stats"></div>
-      <div class="alerts" id="overview-alerts"></div>
-    </section>
+      <div class="dashboard-stack side-stack">
+        <section class="section" id="inbox-section" aria-label="Agent Inbox">
+          <div class="section-head">
+            <div class="section-title">Agent Inbox</div>
+            <div class="btn-group">
+              <button class="btn btn-ghost btn-sm" type="button" onclick="openInboxSettings()">Inbox settings</button>
+              <button class="btn btn-ghost btn-sm" type="button" id="inbox-install-btn" onclick="promptPwaInstall()">Install app</button>
+              <button class="btn btn-ghost btn-sm" type="button" onclick="refreshInbox()">Refresh</button>
+            </div>
+          </div>
+          <span class="search-hint hidden" id="inbox-summary"></span>
+          <div class="inbox-toolbar" id="inbox-filters" role="tablist" aria-label="Inbox filters"></div>
+          <div class="inbox-toolbar inbox-filter-bar">
+            <button class="btn btn-ghost btn-sm" type="button" id="inbox-filter-toggle" aria-expanded="false" aria-controls="inbox-filter-panel" onclick="toggleInboxFilters()">Filter <span id="inbox-filter-count" class="badge run hidden">0</span></button>
+            <button class="btn btn-ghost btn-sm" type="button" id="inbox-filter-clear" onclick="clearInboxFilters()">Clear</button>
+          </div>
+          <div class="inbox-toolbar hidden" id="inbox-filter-panel">
+            <input id="inbox-search" class="search-input" type="search" placeholder="Search tasks…" oninput="onInboxSearch()" aria-label="Search tasks">
+            <select id="inbox-server-filter" class="search-input" onchange="onInboxServerFilter()" aria-label="Filter by server"></select>
+            <select id="inbox-project-filter" class="search-input" onchange="onInboxProjectFilter()" aria-label="Filter by project"></select>
+            <select id="inbox-state-filter" class="search-input" onchange="onInboxStateFilter()" aria-label="Filter by state">
+              <option value="">All states</option><option value="ready">Ready</option><option value="failed">Failed</option>
+              <option value="permission">Permission</option><option value="question">Question</option>
+              <option value="interrupted">Interrupted</option><option value="stalled">Stalled</option>
+              <option value="unknown">Needs review</option><option value="running">Running</option>
+            </select>
+          </div>
+          <div id="inbox-list" class="inbox-list" aria-live="polite"></div>
+          <div class="inbox-pager">
+            <button class="btn btn-ghost btn-sm hidden" id="inbox-expand-btn" type="button" onclick="toggleInboxExpanded()">Show all tasks</button>
+            <button class="btn btn-ghost btn-sm hidden" id="inbox-more-btn" type="button" onclick="loadMoreInbox()">Load more</button>
+          </div>
+          <p id="inbox-msg" class="err"></p>
+          <div id="inbox-toasts" class="inbox-toasts" aria-live="polite"></div>
+        </section>
 
-    <section class="section">
-      <div class="section-head">
-        <div class="section-title">Servers</div>
-        <div class="btn-group server-head-actions">
-          <select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
-          <button class="btn btn-primary btn-sm" type="button" id="update-all-panels-btn" onclick="updateAllPanels()">Update all panels</button>
-          <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
-          <button class="btn btn-ghost btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
-        </div>
+        <section class="section" id="overview-section" aria-label="Server health">
+          <div class="section-head"><div class="section-title">Server health</div><select id="health-reason-filter" class="search-input" aria-label="Filter health by reason" onchange="focusHealthReason(this.value)"></select></div>
+          <div class="overview" id="overview-stats"></div>
+          <div class="alerts" id="overview-alerts"></div>
+        </section>
       </div>
-      <div class="table-wrap"><table class="servers-table">
-        <thead><tr><th>Name</th><th>Host / IP</th><th>Version</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Disk IO</th><th>Workers</th><th>Proxy</th><th>Actions</th></tr></thead>
-        <tbody id="servers-table"></tbody>
-      </table></div>
-    </section>
-    <section class="section" id="recent-section"><details open><summary>Project activity</summary>
-      <div class="section-head">
-        <div>
-          <div class="section-title" id="projects-section-title">Recent projects</div>
-          <span class="search-hint" id="project-search-hint"></span>
-        </div>
-        <button class="btn btn-ghost btn-sm" type="button" id="toggle-all-projects" onclick="toggleAllProjects()">All projects</button>
-      </div>
-      <div class="table-wrap"><table class="projects-table">
-        <thead><tr><th>Project</th><th>Server</th><th>Last activity</th><th>Status</th></tr></thead>
-        <tbody id="recent-projects"></tbody>
-      </table></div></details>
-    </section>
 
+      <section class="section servers-section" id="servers-section" aria-label="Servers">
+        <div class="section-head">
+          <div class="section-title">Servers</div>
+          <div class="btn-group server-head-actions">
+            <select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
+            <select aria-label="Sort servers" id="server-sort" onchange="setServerSort(this.value)">
+              <option value="name">Sort: Name</option>
+              <option value="cpu">Sort: CPU</option>
+              <option value="ram">Sort: RAM</option>
+              <option value="disk">Sort: Disk</option>
+              <option value="health">Sort: Health</option>
+            </select>
+            <button class="btn btn-primary btn-sm" type="button" id="update-all-panels-btn" onclick="updateAllPanels()">Update all panels</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
+          </div>
+        </div>
+        <div class="table-wrap"><table class="servers-table">
+          <thead><tr><th>Name</th><th>Host / IP</th><th>Version</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Disk IO</th><th data-cursor-col>Workers</th><th>Proxy</th><th>Actions</th></tr></thead>
+          <tbody id="servers-table"></tbody>
+        </table></div>
+      </section>
+    </div>
 
     <p id="msg"></p>
   </div>
@@ -493,11 +574,13 @@
       <div class="modal-header"><h2>Copy OpenCode settings</h2><button type="button" class="modal-close-x" onclick="closeSharedModal()" aria-label="Close">×</button></div>
       <fieldset id="copy-form" style="border:0" onchange="reviewCopy()">
         <label for="shared-source-server">1 · From</label><select id="shared-source-server" onchange="sharedLoadSource()"></select>
-        <label>2 · What to copy</label><div id="shared-source-items" class="shared-items"></div>
+        <label>2 · What to copy</label>
+        <div class="shared-master"><label class="shared-server-row"><input type="checkbox" id="shared-source-master" style="width:auto" onchange="sharedToggleAllItems(this.checked)"> Select all</label> <span id="shared-source-count" class="sub">0 of 0 selected</span></div>
+        <div id="shared-source-items" class="shared-items"></div>
         <p class="sub">Keys and accounts merge. Config (may contain secrets) and model preferences replace the selected files.</p>
         <label for="copy-search">3 · To</label><input type="search" id="copy-search" placeholder="Filter destinations" oninput="reviewCopy()">
-        <button class="btn btn-ghost" onclick="selectTargets(true)">Select visible eligible</button>
-        <button class="btn btn-ghost" onclick="selectTargets(false)">Clear all</button>
+        <button class="btn btn-ghost" type="button" onclick="selectTargets(true)">Select all eligible</button>
+        <button class="btn btn-ghost" type="button" onclick="selectTargets(false)">Clear selection</button>
         <div id="shared-target-servers" class="shared-servers"></div>
         <label><input type="checkbox" id="shared-copy-restart" style="width:auto"> Restart after copy (interrupts sessions)</label>
       </fieldset>
@@ -527,6 +610,6 @@
   </div>
 
   <script>
-<!-- include:core.js --><!-- include:projects.js --><!-- include:dashboard.js --><!-- include:settings.js --><!-- include:copy.js --><!-- include:distribution.js --><!-- include:workers.js --><!-- include:operations.js --><!-- include:inbox.js --><!-- include:pwa.js --><!-- include:boot.js -->  </script>
+<!-- include:core.js --><!-- include:projects.js --><!-- include:dashboard.js --><!-- include:users.js --><!-- include:settings.js --><!-- include:copy.js --><!-- include:distribution.js --><!-- include:workers.js --><!-- include:operations.js --><!-- include:inbox.js --><!-- include:pwa.js --><!-- include:boot.js -->  </script>
 </body>
 </html>

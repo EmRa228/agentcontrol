@@ -275,3 +275,19 @@ OpenCode serve (loopback)
 - Trusted devices use short Inbox sessions plus rotating refresh families; regular
   browser sessions remain KV-backed for compatibility. Password/TOTP changes
   revoke both KV sessions and trusted devices/subscriptions.
+
+
+## Multi-user Fleet and scoped OpenCode (phase 3)
+
+Fleet supports an opted-in multi-user mode with D1 registry tables for users,
+opaque sessions, challenges, recovery codes, grants, recent projects, audit and
+launch grants (`fleet/migrations/0003_multiuser.sql`). Login is password then
+mandatory TOTP, with single-use recovery codes. The server resolves an
+`Actor = {userId, role, sessionId, authEpoch, scopeVersion}` on every request;
+routes use a default-deny policy and personal resources always require the
+acting user's ID. Panel OpenCode access uses short-lived scoped launch grants
+and a distinct panel `ac_scoped` cookie restricted to owned sessions/project
+streams; it is not a panel admin session. Panel-local ownership and scoped
+sessions live in `panel.db`; Inbox storage remains the existing DO or optional
+Inbox D1 with additive per-user ownership columns and an unassigned quarantine.
+Shared OpenCode remains a trusted-teammate boundary, not OS isolation.

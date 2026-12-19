@@ -240,12 +240,17 @@ Rules enforced by the Fleet backend:
 
 UI (`Copy OpenCode settings` in `fleet/ui/index.html` and `fleet/ui/copy.js`):
 
-1. **From / What / To / Review / Result** on one form: choose a source, tick
-   components and individual accounts, select target servers and wait for live
-   preflight checks. Changing the source aborts stale preview/preflight requests,
-   clears item/target selections and prior results, and reloads metadata. No target
-   or secret is preselected. Each item shows whether apply merges or replaces.
-   Restart is off by default and explained.
+1. **From / What / To / Review / Result** on one form: choose a source; after a
+   successful fresh preview all available components and accounts are selected
+   automatically with a Select all/none master, indeterminate state and `N of M`
+   count. Items show Merge/Replace tags. Changing the source aborts stale
+   preview/preflight requests, clears target selections, results and restart, and
+   reloads metadata. No target or secret is preselected and restart remains off
+   by default. Destination rows support search, **Select all eligible** (visible
+   eligible rows only) and **Clear selection** (including hidden rows); checked
+   counts include hidden selections and survive metadata refreshes. The review
+   line shows total items, selected names, replacement risk and restart
+   interruption before explicit submit.
 2. Target checks run only when selection changes (not on server polling). Pending
    and failed checks are shown next to each target with short corrective text, HTTP
    status and a **Check again** action; HTTP 401 offers **Reconnect** through the

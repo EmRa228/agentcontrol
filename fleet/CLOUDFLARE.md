@@ -116,8 +116,9 @@ Operator D1 rollout (run only with writes frozen):
 ```bash
 cd fleet
 npx wrangler d1 execute agentcontrol-fleet --file migrations/0001_registry.sql --remote
-# apply both idempotent registry migrations (adds one-active-rollout constraint)
+# apply all idempotent registry migrations (rollout constraint + multi-user tables)
 npx wrangler d1 execute agentcontrol-fleet --file migrations/0002_rollout_guard.sql --remote
+npx wrangler d1 execute agentcontrol-fleet --file migrations/0003_multiuser.sql --remote
 # set REGISTRY=freeze and REGISTRY_OPERATION=verify, trigger cron, inspect count/IDs/decryptability
 # set REGISTRY_OPERATION=apply and REGISTRY_OPERATION_ID=<unique-id>, trigger cron; verify, then set REGISTRY=d1
 # rollback after new writes: freeze, REGISTRY_OPERATION=export-verify then
@@ -131,7 +132,10 @@ is a separate Durable Object and is not the registry database. For CI/deploy,
 set the secret `CLOUDFLARE_D1_DATABASE_ID` (optional `CLOUDFLARE_D1_DATABASE_NAME`,
 default `agentcontrol-fleet`); `scripts/configure-d1.mjs` injects the binding in
 the deployment workspace without committing the ID, and the deploy workflow
-applies both idempotent SQL files. Never point `REGISTRY=d1` at a missing/empty
+applies all idempotent SQL files (0001–0003). Multi-user additionally requires
+`MULTIUSER=1` and is denied closed without the registry schema; Inbox additive
+columns are applied idempotently (`0002_multiuser.sql` or Worker schema check).
+Never point `REGISTRY=d1` at a missing/empty
 database or replace the key without the rotation steps in `docs/OPERATIONS.md`. The migration backups are encrypted
 and preserve existing ciphertext; key rotation updates `key_version` after a
 verified read. `fleet_shared_settings` is legacy-only and safely left untouched.

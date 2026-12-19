@@ -5,11 +5,17 @@
     initialized: false,
     loading: false,
     view: 'open',
+    expanded: false,
+    filtersOpen: false,
     items: [],
+    projects: [],
     counts: {},
+    requestSeq: 0,
+    lastQuery: '',
     nextCursor: null,
     changeCursor: 0,
     serverFilter: '',
+    projectFilter: '',
     stateFilter: '',
     search: '',
     searchTimer: null,
@@ -84,25 +90,79 @@
       ['all', 'All', ''],
     ];
     el.innerHTML = defs.map(([value, label, count]) =>
-      `<button type="button" class="inbox-tab ${inboxState.view === value ? 'active' : ''}" data-inbox-view="${value}">${inboxEsc(label)}${count !== '' ? ` <span>${inboxEsc(count)}</span>` : ''}</button>`
+      `<button type="button" class="inbox-tab ${inboxState.view === value ? 'active' : ''}" data-inbox-view="${value}" role="tab" aria-selected="${inboxState.view === value}">${inboxEsc(label)}${count !== '' ? ` <span>${inboxEsc(count)}</span>` : ''}</button>`
     ).join('');
     el.querySelectorAll('[data-inbox-view]').forEach((btn) => {
-      btn.addEventListener('click', () => { inboxState.view = btn.dataset.inboxView; inboxState.nextCursor = null; refreshInbox(); });
+      btn.addEventListener('click', () => {
+        const value = btn.dataset.inboxView;
+        inboxState.view = value;
+        inboxState.expanded = value !== 'open';
+        inboxState.nextCursor = null;
+        refreshInbox();
+      });
     });
+    renderInboxFilterControls();
+  }
+
+  function renderInboxFilterControls() {
+    const panel = document.getElementById('inbox-filter-panel');
+    const toggle = document.getElementById('inbox-filter-toggle');
+    const countEl = document.getElementById('inbox-filter-count');
+    const show = inboxState.expanded || inboxState.filtersOpen;
+    if (panel) panel.classList.toggle('hidden', !show);
+    if (toggle) toggle.setAttribute('aria-expanded', show ? 'true' : 'false');
+    const active = [inboxState.search, inboxState.serverFilter, inboxState.projectFilter, inboxState.stateFilter].filter(Boolean).length;
+    if (countEl) {
+      countEl.textContent = String(active);
+      countEl.classList.toggle('hidden', active === 0);
+    }
+    const search = document.getElementById('inbox-search');
+    if (search && document.activeElement !== search && search.value !== inboxState.search) search.value = inboxState.search;
+    const state = document.getElementById('inbox-state-filter');
+    if (state && state.value !== inboxState.stateFilter) state.value = inboxState.stateFilter;
+  }
+
+  function renderInboxProjectFilter() {
+    const select = document.getElementById('inbox-project-filter');
+    if (!select) return;
+    const names = new Set();
+    const serverId = inboxState.serverFilter;
+    for (const ref of (inboxState.projects || [])) if (ref) names.add(ref);
+    for (const item of (inboxState.items || [])) if (item.projectRef && (!serverId || item.serverId === serverId)) names.add(item.projectRef);
+    const opts = ['<option value="">All projects</option>'];
+    for (const name of [...names].sort()) opts.push(`<option value="${inboxEsc(name)}">${inboxEsc(name)}</option>`);
+    select.innerHTML = opts.join('');
+    select.value = names.has(inboxState.projectFilter) || !inboxState.projectFilter ? inboxState.projectFilter : '';
+    if (!names.has(inboxState.projectFilter) && inboxState.projectFilter) {
+      select.insertAdjacentHTML('beforeend', `<option value="${inboxEsc(inboxState.projectFilter)}">${inboxEsc(inboxState.projectFilter)}</option>`);
+      select.value = inboxState.projectFilter;
+    }
   }
 
   function inboxServerName(serverId) {
-    const found = (inboxState.servers || []).find((s) => (s.id || s.serverId) === serverId);
+    const found = (inboxState.servers || []).find((s) => (s.id || s.serverId) === serverId)
+      || (lastSnapshot?.servers || []).find((s) => s.id === serverId);
     return found?.name || found?.serverName || serverId || 'server';
+  }
+
+  function renderInboxExpandButton() {
+    const expand = document.getElementById('inbox-expand-btn');
+    if (!expand) return;
+    const total = Number(inboxState.counts?.open || 0);
+    const compact = inboxState.view === 'open' && !inboxState.expanded;
+    const more = inboxState.expanded ? true : (total > 2 || inboxState.items.length > 2 || Boolean(inboxState.nextCursor));
+    expand.classList.toggle('hidden', !(inboxState.view === 'open' && more));
+    expand.textContent = inboxState.expanded ? 'Show less' : `Show all ${total || inboxState.items.length || 0} tasks`;
+    const moreBtn = document.getElementById('inbox-more-btn');
+    if (moreBtn) moreBtn.classList.toggle('hidden', compact || !inboxState.nextCursor);
   }
 
   function renderInboxCards() {
     const list = document.getElementById('inbox-list');
-    const more = document.getElementById('inbox-more-btn');
     if (!list) return;
     if (!inboxState.items.length) {
       list.innerHTML = '<div class="inbox-empty">No tasks in this view. Try another filter or refresh.</div>';
-      if (more) more.classList.add('hidden');
+      renderInboxExpandButton();
       return;
     }
     list.innerHTML = inboxState.items.map((item) => {
@@ -144,7 +204,7 @@
         <div class="inbox-actions">${actions.join('')}</div>
       </article>`;
     }).join('');
-    if (more) more.classList.toggle('hidden', !inboxState.nextCursor);
+    renderInboxExpandButton();
   }
 
   function updateInboxBadgeMetrics() {
@@ -154,10 +214,6 @@
       const n = Number(counts.open || 0);
       nav.textContent = String(n);
       nav.classList.toggle('hidden', n <= 0);
-    }
-    const summary = document.getElementById('inbox-summary');
-    if (summary) {
-      summary.textContent = `${counts.open || 0} open · ${counts.unread || 0} unread · ${counts.running || 0} running`;
     }
     const running = Number(counts.running || 0);
     const open = Number(counts.open || 0);
@@ -177,7 +233,7 @@
   function renderInboxServerFilter() {
     const select = document.getElementById('inbox-server-filter');
     if (!select) return;
-    const current = select.value;
+    const current = inboxState.serverFilter;
     const servers = inboxState.servers.length ? inboxState.servers : (lastSnapshot?.servers || []);
     const opts = ['<option value="">All servers</option>'];
     for (const s of servers) {
@@ -187,40 +243,56 @@
         opts.push(`<option value="${inboxEsc(id)}">${inboxEsc(s.name || s.serverName || id)}</option>`);
       }
     }
-    if (inboxState.serverFilter && !opts.some(o => o.includes(`value="${inboxEsc(inboxState.serverFilter)}"`))) {
-      opts.push(`<option value="${inboxEsc(inboxState.serverFilter)}">${inboxEsc(inboxState.serverFilter)}</option>`);
+    if (current && !opts.some(o => o.includes(`value="${inboxEsc(current)}"`))) {
+      opts.push(`<option value="${inboxEsc(current)}">${inboxEsc(current)}</option>`);
     }
     select.innerHTML = opts.join('');
-    select.value = current || inboxState.serverFilter || '';
+    select.value = current || '';
+    renderInboxProjectFilter();
+    renderInboxFilterControls();
+  }
+
+  function inboxQueryParams() {
+    const compact = inboxState.view === 'open' && !inboxState.expanded;
+    const params = new URLSearchParams();
+    params.set('view', inboxState.view);
+    params.set('limit', compact ? '2' : '50');
+    params.set('compact', compact ? '1' : '0');
+    if (inboxState.serverFilter) params.set('server', inboxState.serverFilter);
+    if (inboxState.projectFilter) params.set('project', inboxState.projectFilter);
+    if (inboxState.stateFilter) params.set('state', inboxState.stateFilter);
+    if (inboxState.search) params.set('q', inboxState.search);
+    return params;
   }
 
   async function refreshInbox() {
-    if (inboxState.loading || !inboxIsRunning()) return;
+    if (!inboxIsRunning()) return;
+    const seq = ++inboxState.requestSeq;
+    const params = inboxQueryParams();
+    inboxState.lastQuery = params.toString();
     inboxState.loading = true;
     inboxShowError('');
     try {
-      const params = new URLSearchParams();
-      params.set('view', inboxState.view);
-      params.set('limit', '50');
-      if (inboxState.serverFilter) params.set('server', inboxState.serverFilter);
-      if (inboxState.stateFilter) params.set('state', inboxState.stateFilter);
-      if (inboxState.search) params.set('q', inboxState.search);
       const res = await api('/api/fleet/inbox/tasks?' + params.toString());
       const data = await res.json().catch(() => ({}));
+      if (seq !== inboxState.requestSeq) return;
       if (!res.ok) throw new Error(data.error || 'Inbox unavailable');
       inboxState.items = data.items || [];
       inboxState.counts = data.counts || {};
+      inboxState.projects = data.projects || inboxState.projects || [];
       inboxState.nextCursor = data.nextCursor || null;
       inboxState.changeCursor = data.changeCursor || 0;
       renderInboxFilters();
-      renderInboxCards();
       renderInboxServerFilter();
+      renderInboxProjectFilter();
+      renderInboxCards();
+      renderInboxFilterControls();
       updateInboxBadgeMetrics();
       if (data.serverTime) updateInboxServerTime(data.serverTime);
     } catch (e) {
-      if (e.message !== 'unauthorized') inboxShowError(e.message || 'Could not load inbox');
+      if (seq === inboxState.requestSeq && e.message !== 'unauthorized') inboxShowError(e.message || 'Could not load inbox');
     } finally {
-      inboxState.loading = false;
+      if (seq === inboxState.requestSeq) inboxState.loading = false;
     }
   }
 
@@ -228,14 +300,14 @@
 
   async function loadMoreInbox() {
     if (!inboxState.nextCursor || inboxState.loading) return;
+    const seq = ++inboxState.requestSeq;
     inboxState.loading = true;
     try {
-      const params = new URLSearchParams({ view: inboxState.view, limit: '50', cursor: inboxState.nextCursor });
-      if (inboxState.serverFilter) params.set('server', inboxState.serverFilter);
-      if (inboxState.stateFilter) params.set('state', inboxState.stateFilter);
-      if (inboxState.search) params.set('q', inboxState.search);
+      const params = new URLSearchParams(inboxState.lastQuery || inboxQueryParams().toString());
+      params.set('cursor', inboxState.nextCursor);
       const res = await api('/api/fleet/inbox/tasks?' + params.toString());
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (seq !== inboxState.requestSeq) return;
       if (!res.ok) throw new Error(data.error || 'Inbox unavailable');
       const seen = new Set(inboxState.items.map((i) => i.id));
       inboxState.items.push(...(data.items || []).filter((i) => !seen.has(i.id)));
@@ -243,16 +315,65 @@
       inboxState.counts = data.counts || inboxState.counts;
       renderInboxCards();
       renderInboxFilters();
+      renderInboxFilterControls();
       updateInboxBadgeMetrics();
-    } catch (e) { inboxShowError(e.message); }
-    finally { inboxState.loading = false; }
+    } catch (e) { if (seq === inboxState.requestSeq) inboxShowError(e.message); }
+    finally { if (seq === inboxState.requestSeq) inboxState.loading = false; }
   }
+
+  window.toggleInboxExpanded = function () {
+    inboxState.expanded = !inboxState.expanded;
+    inboxState.nextCursor = null;
+    refreshInbox();
+  };
+
+  window.toggleInboxFilters = function () {
+    inboxState.filtersOpen = !inboxState.filtersOpen;
+    renderInboxFilterControls();
+  };
+
+  window.clearInboxFilters = function () {
+    inboxState.search = '';
+    inboxState.serverFilter = '';
+    inboxState.projectFilter = '';
+    inboxState.stateFilter = '';
+    const search = document.getElementById('inbox-search');
+    if (search) search.value = '';
+    const state = document.getElementById('inbox-state-filter');
+    if (state) state.value = '';
+    renderInboxFilterControls();
+    refreshInbox();
+  };
 
   window.onInboxSearch = function () {
     const el = document.getElementById('inbox-search');
     inboxState.search = el ? el.value.trim() : '';
+    renderInboxFilterControls();
     clearTimeout(inboxState.searchTimer);
     inboxState.searchTimer = setTimeout(() => refreshInbox(), 280);
+  };
+
+  window.onInboxServerFilter = function () {
+    const el = document.getElementById('inbox-server-filter');
+    inboxState.serverFilter = el ? el.value : '';
+    inboxState.projectFilter = '';
+    renderInboxProjectFilter();
+    renderInboxFilterControls();
+    refreshInbox();
+  };
+
+  window.onInboxProjectFilter = function () {
+    const el = document.getElementById('inbox-project-filter');
+    inboxState.projectFilter = el ? el.value : '';
+    renderInboxFilterControls();
+    refreshInbox();
+  };
+
+  window.onInboxStateFilter = function () {
+    const el = document.getElementById('inbox-state-filter');
+    inboxState.stateFilter = el ? el.value : '';
+    renderInboxFilterControls();
+    refreshInbox();
   };
 
   function findInboxItem(id) { return inboxState.items.find((i) => i.id === id); }
@@ -600,6 +721,7 @@
     }
     let card = Array.from(document.querySelectorAll('.inbox-card')).find((el) => el.dataset.inboxId === id);
     if (!card) {
+      inboxState.expanded = true;
       await refreshInbox();
       card = Array.from(document.querySelectorAll('.inbox-card')).find((el) => el.dataset.inboxId === id);
     }
@@ -660,6 +782,7 @@
     }
     renderInboxFilters();
     renderInboxServerFilter();
+    renderInboxFilterControls();
     await refreshInbox();
     await consumeInboxDeepLink();
   };

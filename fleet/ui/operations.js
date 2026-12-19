@@ -63,7 +63,7 @@
         output.append(button);
         jobTimer = setTimeout(() => { if (seq === jobSeq) watchRollout(job.id); }, 15000);
       } else {
-        if (localStorage.rollout === job.id) localStorage.removeItem('rollout');
+        if (getRolloutId() === job.id) setRolloutId('');
         const retryable = results.filter(t => ['failed','rolled_back'].includes(t.stage)).map(t => t.server_id);
         if (job.kind === 'rollout' && retryable.length) {
           const retry = document.createElement('button');
@@ -85,7 +85,7 @@
               const r = await api('/api/fleet/update-all', { method: 'POST', body: JSON.stringify(payload) });
               const data = await r.json().catch(() => ({}));
               if (!r.ok || data.error) throw new Error(data.error || 'Retry failed');
-              localStorage.rollout = data.id;
+              setRolloutId(data.id);
               watchRollout(data.id);
             } catch (e) {
               output.textContent = e.message || 'Retry failed';
@@ -109,7 +109,7 @@
         if (seq !== jobSeq) return;
         if (!r.ok) {
           if (r.status === 404) {
-            if (localStorage.rollout === id) localStorage.removeItem('rollout');
+            if (getRolloutId() === id) setRolloutId('');
             output.textContent = 'This operation was not found or has expired.';
             const retry = document.createElement('button');
             retry.className = 'btn btn-ghost btn-sm';
@@ -146,7 +146,7 @@
       const readiness = state.readiness || {};
       const targets = readiness.servers || [];
       const eligible = targets.filter(s => s.eligible);
-      const active = Boolean(localStorage.rollout);
+      const active = Boolean(getRolloutId());
       const info = document.getElementById('rollout-readiness');
       const prereqs = document.getElementById('rollout-prereqs');
       const list = document.getElementById('rollout-targets');
@@ -221,7 +221,7 @@
         document.getElementById('rollout-err').textContent = e.message || 'Readiness check failed';
       }
       renderRolloutReadiness();
-      if (localStorage.rollout) watchRollout(localStorage.rollout);
+      if (getRolloutId()) watchRollout(getRolloutId());
     }
 
     async function updateAllPanels() {
@@ -248,7 +248,7 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.error) throw new Error(data.error || 'Could not start rollout');
-        localStorage.rollout = data.id;
+        setRolloutId(data.id);
         state.loading = false;
         closeRolloutModal();
         document.getElementById('rollout-modal').querySelector('.modal-close-x')?.removeAttribute('disabled');

@@ -28,13 +28,43 @@ export class InboxStore {
 
   private initialize(): void {
     const sql = this.ctx.storage.sql;
+    let exists = false;
     try {
       const rows = sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").toArray();
-      if (rows.length > 0) return;
+      exists = rows.length > 0;
     } catch { /* fresh database */ }
-    for (const statement of INBOX_SCHEMA) {
-      sql.exec(statement);
+    if (!exists) {
+      for (const statement of INBOX_SCHEMA) {
+        sql.exec(statement);
+      }
     }
+    this.ensureLocalColumns(sql);
+  }
+
+  private ensureLocalColumns(sql: any): void {
+    const columns = (table: string) => {
+      try { return new Set((sql.exec(`PRAGMA table_info(${table})`).toArray() as any[]).map((r) => String(r.name))); }
+      catch { return new Set<string>(); }
+    };
+    const ensure = (table: string, column: string, ddl: string) => {
+      const cols = columns(table);
+      if (cols.size && !cols.has(column)) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+    };
+    for (const table of ['tasks','task_runs','task_changes','deliveries','devices','device_sessions','refresh_tokens','presence','subscriptions','action_tokens']) {
+      ensure(table, 'owner_user_id', "owner_user_id TEXT NOT NULL DEFAULT ''");
+    }
+    ensure('events', 'owner_user_id', "owner_user_id TEXT NOT NULL DEFAULT ''");
+    const prefCols = columns('preferences');
+    if (prefCols.size && !prefCols.has('owner_user_id')) {
+      sql.exec('ALTER TABLE preferences RENAME TO preferences_old');
+      sql.exec("CREATE TABLE preferences (owner_user_id TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL, scope_id TEXT NOT NULL DEFAULT '', channel TEXT NOT NULL DEFAULT 'global', settings_json TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL, PRIMARY KEY(owner_user_id, scope, scope_id, channel))");
+      sql.exec("INSERT OR IGNORE INTO preferences(owner_user_id,scope,scope_id,channel,settings_json,revision,updated_at) SELECT '',scope,scope_id,channel,settings_json,revision,updated_at FROM preferences_old");
+      sql.exec('DROP TABLE preferences_old');
+    }
+    try {
+      sql.exec("CREATE TABLE IF NOT EXISTS unassigned_events (id INTEGER PRIMARY KEY AUTOINCREMENT,source_id TEXT NOT NULL,generation INTEGER NOT NULL,seq INTEGER NOT NULL,event_id TEXT NOT NULL,session_id TEXT NOT NULL DEFAULT '',kind TEXT NOT NULL DEFAULT '',reason TEXT NOT NULL DEFAULT '',safe_json TEXT NOT NULL DEFAULT '{}',received_at INTEGER NOT NULL,resolved_at INTEGER,UNIQUE(source_id,generation,seq))");
+      sql.exec("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version','2')");
+    } catch { /* older DO stores may have no meta yet */ }
   }
 
   private execOne(statement: InboxStatement): { rows: Record<string, any>[]; changes: number } {
@@ -134,4 +164,35 @@ export function databaseFor(env: Env): D1Database | null {
   if (env.INBOX_DB) return env.INBOX_DB;
   if (env.INBOX_STORE) return new RemoteD1(env.INBOX_STORE) as unknown as D1Database;
   return null;
+}
+
+
+/** Idempotent upgrade for existing D1 or RemoteD1 Inbox stores. */
+export async function ensureInboxSchema(db: D1Database): Promise<void> {
+  const columns = async (table: string): Promise<Set<string>> => {
+    try {
+      const { results } = await db.prepare(`PRAGMA table_info(${table})`).all<any>();
+      return new Set((results || []).map((r: any) => String(r.name)));
+    } catch { return new Set(); }
+  };
+  for (const table of ['tasks','task_runs','task_changes','deliveries','devices','device_sessions','refresh_tokens','presence','subscriptions','action_tokens','events']) {
+    const cols = await columns(table);
+    if (!cols.size || cols.has('owner_user_id')) continue;
+    try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT ''`).run(); } catch { /* raced or unsupported */ }
+  }
+  const prefCols = await columns('preferences');
+  if (prefCols.size && !prefCols.has('owner_user_id')) {
+    try {
+      await db.batch([
+        db.prepare('ALTER TABLE preferences RENAME TO preferences_old'),
+        db.prepare("CREATE TABLE preferences (owner_user_id TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL, scope_id TEXT NOT NULL DEFAULT '', channel TEXT NOT NULL DEFAULT 'global', settings_json TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL, PRIMARY KEY(owner_user_id, scope, scope_id, channel))"),
+        db.prepare("INSERT OR IGNORE INTO preferences(owner_user_id,scope,scope_id,channel,settings_json,revision,updated_at) SELECT '',scope,scope_id,channel,settings_json,revision,updated_at FROM preferences_old"),
+        db.prepare('DROP TABLE preferences_old'),
+      ]);
+    } catch { /* leave readable old table if a concurrent upgrade owns it */ }
+  }
+  try {
+    await db.prepare("CREATE TABLE IF NOT EXISTS unassigned_events (id INTEGER PRIMARY KEY AUTOINCREMENT,source_id TEXT NOT NULL,generation INTEGER NOT NULL,seq INTEGER NOT NULL,event_id TEXT NOT NULL,session_id TEXT NOT NULL DEFAULT '',kind TEXT NOT NULL DEFAULT '',reason TEXT NOT NULL DEFAULT '',safe_json TEXT NOT NULL DEFAULT '{}',received_at INTEGER NOT NULL,resolved_at INTEGER,UNIQUE(source_id,generation,seq))").run();
+    await db.prepare("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version','2')").run();
+  } catch { /* legacy tests may provide a minimal schema */ }
 }

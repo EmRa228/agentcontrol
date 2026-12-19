@@ -1,14 +1,78 @@
+    let fleetConfig = { cursorEnabled: false };
+    let fleetMultiUser = false;
+    let currentUser = null;
+    async function loadCurrentUser() {
+      try {
+        const res = await api('/api/me');
+        if (!res.ok) { currentUser = null; updateSettingsVisibility(); return false; }
+        currentUser = await res.json();
+        updateActorStorageKeys();
+        updateSettingsVisibility();
+        return true;
+      } catch (_) { currentUser = null; updateActorStorageKeys(); updateSettingsVisibility(); return false; }
+    }
+    function updateSettingsVisibility() {
+      const owner = Boolean(currentUser && currentUser.role === 'owner');
+      const usersBtn = document.getElementById('users-settings-btn');
+      const auditBtn = document.getElementById('audit-settings-btn');
+      const accountBtn = document.getElementById('account-settings-btn');
+      if (usersBtn) usersBtn.classList.toggle('hidden', !(fleetMultiUser && owner));
+      if (auditBtn) auditBtn.classList.toggle('hidden', !(fleetMultiUser && owner));
+      if (accountBtn) accountBtn.classList.toggle('hidden', !fleetMultiUser);
+      const cursorToggle = document.getElementById('fleet-cursor-enabled');
+      if (cursorToggle) cursorToggle.closest('label')?.classList.toggle('hidden', Boolean(currentUser && currentUser.role !== 'owner'));
+    }
+    function toggleLoginRecovery() {
+      const use = document.getElementById('login-use-recovery')?.checked;
+      document.getElementById('login-recovery-row')?.classList.toggle('hidden', !use);
+      const totp = document.getElementById('login-totp');
+      if (totp) totp.parentElement.querySelector('input')?.focus?.();
+    }
+    async function loadFleetConfig() {
+      try {
+        const res = await api('/api/fleet/config');
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        const config = data?.config || data || {};
+        fleetConfig = { cursorEnabled: config?.cursorEnabled === true };
+      } catch (_) { fleetConfig = { cursorEnabled: false }; }
+      const toggle = document.getElementById('fleet-cursor-enabled');
+      if (toggle) toggle.checked = fleetConfig.cursorEnabled;
+    }
+    function cursorEnabled() { return fleetConfig.cursorEnabled === true && (!currentUser || currentUser.role === 'owner'); }
+    function cursorEnabledFor(serverId) {
+      const s = (lastSnapshot?.servers || []).find(x => x.id === serverId);
+      return cursorEnabled() && s?.online && !s.paused && s.features?.cursor_enabled !== false;
+    }
+    async function toggleFleetCursor(enabled) {
+      const toggle = document.getElementById('fleet-cursor-enabled');
+      try {
+        const res = await api('/api/fleet/config', { method: 'POST', body: JSON.stringify({ cursorEnabled: Boolean(enabled) }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not save Fleet settings');
+        const config = data.config || data;
+        fleetConfig = { cursorEnabled: config?.cursorEnabled === true };
+        if (toggle) toggle.checked = fleetConfig.cursorEnabled;
+        if (lastSnapshot) renderSnapshot(lastSnapshot);
+      } catch (e) {
+        if (toggle) toggle.checked = !Boolean(enabled);
+        const msg = document.getElementById('msg');
+        if (msg) msg.textContent = e.message || 'Could not save Fleet settings';
+      }
+    }
     function folderFor(serverId, project) {
       const s = (lastSnapshot?.servers || []).find(x => x.id === serverId);
       return (s?.folders || []).find(f => f.name === project) || null;
     }
     function projectAgentUrl(serverId, project) {
-      return folderFor(serverId, project)?.agent_url || null;
+      const folder = folderFor(serverId, project);
+      if (folder?.agent_url) return folder.agent_url;
+      if (folder?.worker_id) return `https://cursor.com/agents#workerId=${encodeURIComponent(folder.worker_id)}`;
+      return null;
     }
     function cursorBtn(serverId, project, agentUrl) {
-      if (!agentUrl) return '';
-      const encUrl = encodeURIComponent(agentUrl);
-      const encProj = encodeURIComponent(project);
+      const encUrl = encodeURIComponent(agentUrl || '');
+      const encProj = encodeURIComponent(project).replace(/'/g, '%27');
       return `<button class="btn btn-primary btn-sm" type="button" onclick="openCursorWithActivity('${esc(serverId)}','${encProj}',decodeURIComponent('${encUrl}'))">Cursor</button>`;
     }
     function fleetOpencodeUrl(serverId, folder) {
@@ -75,31 +139,14 @@
       return s?.online && !s.paused && (!s.features || s.features[name+'_enabled'] === true);
     }
     function renderProjectActions(serverId, folder) {
-      const enc = encodeURIComponent(folder.name).replace(/'/g,'%27');
-      const stopKey = actionKey('stop', serverId, folder.name);
-      const startKey = actionKey('start', serverId, folder.name);
-      const restartKey = actionKey('restart', serverId, folder.name);
       const parts = [];
-      if (enabled(serverId,'cursor') && folder.running) {
-        const agentUrl = folder.agent_url || projectAgentUrl(serverId, folder.name);
-        if (agentUrl) parts.push(cursorBtn(serverId, folder.name, agentUrl));
+      const folderName = folder?.name || '';
+      if (cursorEnabledFor(serverId)) {
+        const agentUrl = folder?.agent_url || projectAgentUrl(serverId, folderName);
+        parts.push(cursorBtn(serverId, folderName, agentUrl));
       }
-      if (enabled(serverId,'opencode')) parts.push(opencodeBtn(serverId, folder.name, folder));
-      if (!enabled(serverId,'cursor')) {
-        const server=lastSnapshot?.servers.find(s=>s.id===serverId);
-        if(!parts.length&&server?.online&&!server.paused)parts.push(`<a class="btn btn-ghost" href="${esc(server.url)}/#settings/integrations">Enable integrations</a>`);
-        return parts.join('');
-      }
-      parts.push(isLoading(startKey)
-        ? loadingBtn('Start', 'btn-primary')
-        : `<button class="btn btn-primary btn-sm" type="button" onclick="startWorker('${esc(serverId)}','${enc}')">Start</button>`);
-      parts.push(isLoading(stopKey)
-        ? loadingBtn('Stop', 'btn-danger')
-        : `<button class="btn btn-danger btn-sm" type="button" onclick="stopWorker('${esc(serverId)}','${enc}')">Stop</button>`);
-      parts.push(isLoading(restartKey)
-        ? loadingBtn('Restart', 'btn-warn')
-        : `<button class="btn btn-sm restart" type="button" onclick="restartWorker('${esc(serverId)}','${enc}')">Restart</button>`);
-      return `<span class="btn-group">${parts.filter(Boolean).join('')}</span>`;
+      if (enabled(serverId, 'opencode')) parts.push(opencodeBtn(serverId, folderName, folder));
+      return parts.length ? `<span class="btn-group">${parts.filter(Boolean).join('')}</span>` : '';
     }
     function refreshActionButtons() {
       if (!lastSnapshot) return;
@@ -127,7 +174,6 @@
       return hay.includes(q);
     }
     function onProjectSearchInput() {
-      field('recent-section').querySelector('details').open=true;
       projectSearch = document.getElementById('project-search').value;
       if (lastSnapshot) renderRecentProjects(lastSnapshot);
     }
@@ -155,13 +201,23 @@
       document.getElementById('login').classList.remove('hidden');
       document.getElementById('setup').classList.add('hidden');
       document.getElementById('app').classList.add('hidden');
+      const userRow = document.getElementById('login-username-row');
+      if (userRow) userRow.classList.toggle('hidden', !fleetMultiUser);
+      const rememberRow = document.getElementById('login-remember-row');
+      if (rememberRow) rememberRow.classList.toggle('hidden', fleetMultiUser);
+      const subtitle = document.getElementById('login-subtitle');
+      if (subtitle) subtitle.textContent = fleetMultiUser ? 'Sign in with your account. Password and authenticator code are both required.' : 'Enter the fleet password. The session is stored in a secure cookie on this device.';
+      const passwordLabel = document.getElementById('login-password-label');
+      if (passwordLabel) passwordLabel.textContent = fleetMultiUser ? 'Password' : 'Fleet password';
       stopPoll();
       if (typeof stopInbox === 'function') stopInbox();
+      if (typeof window.setFleetBadge === 'function') window.setFleetBadge(0);
     }
     function showApp() {
       document.getElementById('login').classList.add('hidden');
       document.getElementById('setup').classList.add('hidden');
       document.getElementById('app').classList.remove('hidden');
+      updateSettingsVisibility();
       startPoll();
       if (typeof initPwa === 'function') initPwa();
       if (typeof initInbox === 'function') initInbox();
@@ -189,58 +245,70 @@
     async function doLogin() {
       const btn = document.getElementById('login-btn');
       const p = document.getElementById('login-pw').value;
+      const username = document.getElementById('login-username')?.value.trim() || '';
       const totpEl = document.getElementById('login-totp');
       const totpRow = document.getElementById('login-totp-row');
+      const recoveryEl = document.getElementById('login-recovery');
+      const useRecovery = Boolean(document.getElementById('login-use-recovery')?.checked);
       document.getElementById('login-err').textContent = '';
       await withButtonLoading(btn, async () => {
         try {
-          const body = { password: p };
-          const rememberEl = document.getElementById('login-remember');
-          const deviceLabelEl = document.getElementById('login-device-label');
-          body.remember_device = Boolean(rememberEl && rememberEl.checked);
-          body.device_label = deviceLabelEl ? deviceLabelEl.value.trim() : '';
+          const body = {};
           if (pendingLoginToken) {
             body.login_token = pendingLoginToken;
-            body.totp = totpEl.value.trim();
+            if (useRecovery) body.recovery_code = recoveryEl ? recoveryEl.value.trim() : '';
+            else body.totp = totpEl.value.trim();
+          } else {
+            body.password = p;
+            if (fleetMultiUser) body.username = username;
+            const rememberEl = document.getElementById('login-remember');
+            const deviceLabelEl = document.getElementById('login-device-label');
+            body.remember_device = !fleetMultiUser && Boolean(rememberEl && rememberEl.checked);
+            body.device_label = deviceLabelEl ? deviceLabelEl.value.trim() : '';
           }
-          let res = await fetch(pendingLoginToken ? '/api/login/totp' : '/api/login', {
+          const res = await fetch(pendingLoginToken ? '/api/login/totp' : '/api/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           });
-          let data = await res.json().catch(() => ({}));
-          if (!res.ok && data.totp_required && data.login_token && !pendingLoginToken) {
+          const data = await res.json().catch(() => ({}));
+          if (data.totp_required && data.login_token && !pendingLoginToken) {
             pendingLoginToken = data.login_token;
             totpRow.classList.remove('hidden');
             totpEl.focus();
-            document.getElementById('login-err').textContent = 'Enter the authenticator code';
-            return;
-          }
-          if (!res.ok && data.totp_required && pendingLoginToken) {
-            document.getElementById('login-err').textContent = data.error || 'Invalid authenticator code';
+            document.getElementById('login-err').textContent = data.error || 'Enter the authenticator code';
             return;
           }
           if (!res.ok) {
-            pendingLoginToken = '';
-            totpRow.classList.add('hidden');
-            document.getElementById('login-err').textContent = data.error || 'Wrong password';
+            if (data.totp_required && pendingLoginToken) {
+              document.getElementById('login-err').textContent = data.error || 'Invalid authenticator code';
+              return;
+            }
+            if (!data.totp_required) {
+              pendingLoginToken = '';
+              totpRow.classList.add('hidden');
+            }
+            document.getElementById('login-err').textContent = data.error || (fleetMultiUser ? 'Invalid credentials' : 'Wrong password');
             return;
           }
           pendingLoginToken = '';
-          totpEl.value = '';
+          if (totpEl) totpEl.value = '';
+          if (recoveryEl) recoveryEl.value = '';
           totpRow.classList.add('hidden');
           document.getElementById('login-pw').value = '';
+          if (fleetMultiUser) await loadCurrentUser();
           if (data.remembered && typeof showInboxToast === 'function') showInboxToast('Trusted device', 'This device will stay signed in until you sign out or revoke it.');
           showApp();
           await checkFleetUpdate(false);
           await pollFleet();
-          setInterval(() => checkFleetUpdate(false), 300000);
         } catch (e) { document.getElementById('login-err').textContent = e.message; }
       });
     }
-
     async function logout() {
       try { await api('/api/logout', { method: 'POST' }); } catch (_) {}
+      try { localStorage.removeItem(CACHE_KEY); } catch (_) {}
+      currentUser = null;
+      updateActorStorageKeys();
       if ('caches' in window) {
         try { for (const key of await caches.keys()) if (key.startsWith('fleet-')) await caches.delete(key); } catch (_) {}
       }

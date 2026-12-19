@@ -64,6 +64,7 @@ import {
   handleInboxDiagnostics,
   handleInboxApi,
   handlePresenceIngest,
+  handleGrantValidation,
   pruneInbox,
   scheduleNextAlarm,
 } from "./inbox";
@@ -74,12 +75,71 @@ import {
   refreshDeviceSession,
   revokeCurrentDevice,
 } from "./device";
+import {
+  multiLogin,
+  multiLoginTotp,
+  multiLogout,
+  multiMe,
+  multiChangePassword,
+  multiUsersApi,
+  multiInvite,
+  multiInviteTotp,
+  multiMeSessions,
+  multiMeRevokeSession,
+  multiTotpBegin,
+  multiTotpEnable,
+  bootstrapOwner,
+} from "./multi_http";
+import {
+  actionForRoute,
+  actorSummary,
+  authorizeAction,
+  auditCsv,
+  bumpAuthEpoch,
+  bumpScopeVersion,
+  capabilitiesFor,
+  checkRateLimit,
+  clearSessionCookie,
+  consumeLoginChallenge,
+  createLoginChallenge,
+  createSession as createMultiSession,
+  createUser as createMultiUser,
+  createLaunchGrant,
+  canAccessProject,
+  canAccessServer,
+  getGrants,
+  getUserByLogin,
+  issueRecoveryCodes,
+  listAudit,
+  listUsers,
+  multiUserEnabled,
+  normalizeLogin,
+  publicUser,
+  pruneAudit,
+  readRecentProjectsForUser,
+  recordAudit,
+  recordRateFailure,
+  resetRateLimit,
+  resolveActor,
+  revokeSessionByRequest,
+  roleGuide,
+  setGrants,
+  touchRecentProjectForUser,
+  userById,
+  verifyPasswordRecord,
+  verifyRecoveryCode,
+  verifyUserTotp,
+  type Actor,
+  type UserRecord,
+} from "./identity";
 
 export interface Env {
   DB?: D1Database;
   REGISTRY?: 'd1'|'freeze'|'kv'|'rotate';
   REGISTRY_OPERATION?:'verify'|'apply'|'export-verify'|'export-apply';
   REGISTRY_OPERATION_ID?:string;
+  MULTIUSER?: string;
+  MULTIUSER_ENABLED?: string;
   KEY_VERSION?:string;
   PREVIOUS_ENC_KEY?:string;
   KV: KVNamespace;
@@ -93,6 +153,7 @@ export interface Env {
   INBOX_STORE?: DurableObjectNamespace;
   /** Alarm/WebSocket coordinator; the store remains the durable queue. */
   INBOX_SCHEDULER?: DurableObjectNamespace;
+  FLEET_BOOTSTRAP_TOKEN?: string;
   INBOX_PUBLIC_ORIGIN?: string;
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
@@ -137,6 +198,8 @@ const KV_KEY = "servers";
 const KV_UI_HTML = "fleet_ui_html";
 const KV_UI_VERSION = "fleet_ui_version";
 const KV_RECENT = "recent_projects";
+const KV_CONFIG = "fleet_config";
+const KV_CONFIG_AUDIT = "fleet_config_audit";
 const KV_SNAPSHOT = "fleet_snapshot_cache";
 const KV_HEALTH_STATE = "fleet_health_state";
 const KV_HEALTH_PREFIX = "fleet_health:";
@@ -244,7 +307,81 @@ function normalizeUrl(raw: string): string {
 
 const loginAttempts = new Map<string, { count: number; first: number }>();
 
-async function readRecentProjects(kv: KVNamespace): Promise<RecentProject[]> {
+interface FleetConfig { cursorEnabled: boolean; }
+async function readFleetConfig(env: Env): Promise<FleetConfig> {
+  if (!env?.KV) return { cursorEnabled: false };
+  try {
+    const raw = await env.KV.get(KV_CONFIG);
+    if (!raw) return { cursorEnabled: false };
+    const value = JSON.parse(raw) as Partial<FleetConfig>;
+    return { cursorEnabled: value?.cursorEnabled === true };
+  } catch { return { cursorEnabled: false }; }
+}
+async function writeFleetConfig(env: Env, config: FleetConfig, actor: string): Promise<void> {
+  const previous = await readFleetConfig(env);
+  await env.KV.put(KV_CONFIG, JSON.stringify({ cursorEnabled: config.cursorEnabled }));
+  try {
+    const raw = await env.KV.get(KV_CONFIG_AUDIT);
+    const entries = raw ? JSON.parse(raw) as Array<Record<string, unknown>> : [];
+    entries.push({ at: Date.now(), actor, action: "fleet.config.update", previous: previous.cursorEnabled, cursorEnabled: config.cursorEnabled });
+    await env.KV.put(KV_CONFIG_AUDIT, JSON.stringify(entries.slice(-100)));
+  } catch { /* config change itself is authoritative */ }
+}
+function redactCursorSnapshot(snapshot: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = { ...snapshot };
+  if (out.features) out.features = { ...out.features, cursor_enabled: false };
+  if (out.summary && typeof out.summary === "object") out.summary = { ...out.summary, workers: null };
+  if (Array.isArray(out.folders)) out.folders = out.folders.map((folder: Record<string, any>) => {
+    const { agent_url, worker_id, running, ready, ...rest } = folder;
+    void agent_url; void worker_id; void running; void ready;
+    return rest;
+  });
+  if (out.health && typeof out.health === "object") {
+    out.health = {
+      ...out.health,
+      reasons: (out.health.reasons || []).filter((r: any) => r?.code !== "workers_unavailable"),
+      checks: (out.health.checks || []).filter((c: any) => c?.key !== "workers"),
+    };
+  }
+  return out;
+}
+function redactCursorPayload(payload: Record<string, any>, cursorEnabled: boolean): Record<string, any> {
+  if (cursorEnabled || !payload || typeof payload !== "object") return payload;
+  const servers = Array.isArray(payload.servers) ? payload.servers.map(redactCursorSnapshot) : payload.servers;
+  const overview = payload.overview && typeof payload.overview === "object" ? {
+    ...payload.overview,
+    workers: null,
+    reasons: (payload.overview.reasons || []).filter((group: any) => group?.code !== "workers_unavailable").map((group: any) => ({
+      ...group,
+      servers: (group.servers || []).filter((s: any) => s?.id),
+    })),
+    alerts: (payload.overview.alerts || []).filter((a: any) => a?.code !== "workers_unavailable"),
+    serverStates: (payload.overview.serverStates || []).map((state: any) => ({
+      ...state,
+      reasons: (state.reasons || []).filter((r: any) => r?.code !== "workers_unavailable"),
+    })),
+  } : payload.overview;
+  const recent = (list: any) => Array.isArray(list) ? list.map((item: any) => {
+    const { agent_url, running, ...rest } = item || {};
+    void agent_url; void running;
+    return rest;
+  }) : list;
+  return { ...payload, servers, overview, recentProjects: recent(payload.recentProjects), recentProjectsAll: recent(payload.recentProjectsAll) };
+}
+
+async function readRecentProjects(kv: KVNamespace, env?: Env, actor?: Actor | null): Promise<RecentProject[]> {
+  if (actor && env && multiUserEnabled(env)) {
+    const rows = await readRecentProjectsForUser(env, actor.userId);
+    let servers: StoredServer[] = [];
+    try { servers = await readServers(kv, env); } catch { servers = []; }
+    return rows.map((row) => {
+      const server = servers.find((item) => item.id === row.serverId);
+      return {
+        serverId: row.serverId, serverName: server?.name || row.serverId, serverUrl: server?.url || '',
+        project: row.project, touchedAt: row.touchedAt,
+      };
+    });
+  }
   const raw = await kv.get(KV_RECENT);
   if (!raw) return [];
   try {
@@ -263,8 +400,14 @@ async function touchRecentProject(
   server: StoredServer,
   project: string,
   running?: boolean,
+  actor?: Actor | null,
+  env?: Env,
 ): Promise<void> {
-  await updateRecentProject(kv, server, project, { bumpActivity: true, running });
+  if (actor && env && multiUserEnabled(env)) {
+    await touchRecentProjectForUser(env, actor.userId, server.id, project, Date.now());
+    return;
+  }
+  await updateRecentProject(kv, server, project, { bumpActivity: true, running }, actor, env);
 }
 
 async function updateRecentProject(
@@ -272,8 +415,14 @@ async function updateRecentProject(
   server: StoredServer,
   project: string,
   opts: { bumpActivity?: boolean; running?: boolean } = {},
+  actor?: Actor | null,
+  env?: Env,
 ): Promise<void> {
-  const items = await readRecentProjects(kv);
+  if (actor && env && multiUserEnabled(env)) {
+    await touchRecentProjectForUser(env, actor.userId, server.id, project, Date.now());
+    return;
+  }
+  const items = await readRecentProjects(kv, env, actor);
   const now = Date.now();
   const existing = items.find((i) => i.serverId === server.id && i.project === project);
   const filtered = items.filter((i) => !(i.serverId === server.id && i.project === project));
@@ -341,6 +490,7 @@ async function proxyAgent(
     method,
     headers: {
       ...authHeadersFor(await unlock(server,env)),
+      "X-AgentControl-Fleet": "1",
       Accept: "application/json",
     },
     // Handle the panel's HTTP -> HTTPS redirect ourselves so the auth header
@@ -795,6 +945,32 @@ function normalizeHealthEntry<T extends Record<string, any>>(entry: T): T {
     },
   } as T;
 }
+async function filterSnapshotForActor(payload: Record<string, any>, actor: Actor | null | undefined, env?: Env): Promise<Record<string, any>> {
+  if (!actor || actor.role === 'owner' || !env || !multiUserEnabled(env)) return payload;
+  const grants = await getGrants(env, actor.userId);
+  const servers = (Array.isArray(payload.servers) ? payload.servers : [])
+    .filter((server: any) => canAccessServer(grants, String(server.id)))
+    .map((server: any) => ({
+      ...server,
+      folders: (Array.isArray(server.folders) ? server.folders : []).filter((folder: any) =>
+        canAccessProject(grants, String(server.id), String(folder?.name || ''), String(folder?.path || '')),
+      ),
+    }));
+  const recentProjects = (Array.isArray(payload.recentProjects) ? payload.recentProjects : []).filter((item: any) =>
+    canAccessProject(grants, String(item.serverId), String(item.project || '')),
+  );
+  const recentProjectsAll = (Array.isArray(payload.recentProjectsAll) ? payload.recentProjectsAll : []).filter((item: any) =>
+    canAccessProject(grants, String(item.serverId), String(item.project || '')),
+  );
+  return {
+    ...payload,
+    servers,
+    recentProjects,
+    recentProjectsAll,
+    overview: buildOverview(servers),
+  };
+}
+
 async function snapshotOneServer(server: StoredServer, env?: Env) {
   const base = {
     id: server.id,
@@ -873,12 +1049,13 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
         disk: disk?.percent ?? null,
         disk_used: disk?.used_human ?? null,
         disk_total: disk?.total_human ?? null,
+        disk_free: (disk as {free_human?: string} | undefined)?.free_human ?? null,
         disk_io: diskIo?.busy_percent ?? null,
         workers: panel?.running_workers ?? 0,
         projects: panel?.project_count ?? folders.length,
       },
       system:{cpu:{percent:cpu?.percent},memory:{percent:memory?.percent},disk_root:{percent:disk?.percent}},
-      folders:folders.map(f=>({name:String(f.name),running:f.running===true,ready:f.ready===true,mtime:f.mtime,touched_at:f.touched_at,touched_relative:f.touched_relative,mtime_relative:f.mtime_relative,worker_id:f.worker_id})),
+      folders:folders.map(f=>({name:String(f.name),path:typeof f.path==='string'?f.path:undefined,running:f.running===true,ready:f.ready===true,mtime:f.mtime,touched_at:f.touched_at,touched_relative:f.touched_relative,mtime_relative:f.mtime_relative,worker_id:f.worker_id,opencode_path:typeof f.opencode_path==='string'?f.opencode_path:undefined})),
       history:[],
     };
   } catch (e) {
@@ -886,11 +1063,11 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
   }
 }
 
-async function buildFleetSnapshot(kv: KVNamespace, env?: Env) {
+async function buildFleetSnapshot(kv: KVNamespace, env?: Env, actor?: Actor | null) {
   const servers = await readServers(kv, env);
   const snapshots = (await batch(servers, server => snapshotOneServer(server,env))).map((entry) => normalizeHealthEntry(entry as Record<string, any>));
   const sorted = sortSnapshotsByRecent(snapshots as Array<Record<string, any> & { id: string; lastAccessedAt?: number }>);
-  const recentKv = await readRecentProjects(kv);
+  const recentKv = await readRecentProjects(kv, env, actor);
   const recentProjects = aggregateRecentProjects(sorted, recentKv, 10);
   const overview = buildOverview(sorted);
   const payload = {
@@ -900,8 +1077,10 @@ async function buildFleetSnapshot(kv: KVNamespace, env?: Env) {
     overview,
     at: Date.now(),
   };
-  await kv.put(KV_SNAPSHOT, JSON.stringify(payload));
-  return payload;
+  const memberView = Boolean(actor && env && multiUserEnabled(env) && actor.role !== 'owner');
+  if (!memberView) await kv.put(KV_SNAPSHOT, JSON.stringify(payload));
+  const redacted = redactCursorPayload(payload, env ? (await readFleetConfig(env)).cursorEnabled : false) as typeof payload;
+  return memberView ? await filterSnapshotForActor(redacted, actor, env) as typeof payload : redacted;
 }
 
 async function readCachedSnapshot(kv: KVNamespace): Promise<Record<string, unknown> | null> {
@@ -914,9 +1093,9 @@ async function readCachedSnapshot(kv: KVNamespace): Promise<Record<string, unkno
   }
 }
 
-async function reconcileSnapshotWithRegistry(kv: KVNamespace, cached: Record<string, unknown> | null, env?: Env) {
+async function reconcileSnapshotWithRegistry(kv: KVNamespace, cached: Record<string, unknown> | null, env?: Env, actor?: Actor | null) {
   const registered = await readServers(kv, env);
-  if (!cached) return buildFleetSnapshot(kv, env);
+  if (!cached) return buildFleetSnapshot(kv, env, actor);
 
   const registeredIds = new Set(registered.map((s) => s.id));
   const serverList = ((cached.servers as Array<Record<string, unknown>>) || []).filter((s) =>
@@ -950,19 +1129,22 @@ async function reconcileSnapshotWithRegistry(kv: KVNamespace, cached: Record<str
   }
 
   const sorted = sortSnapshotsByRecent(serverList as Array<{ id: string; lastAccessedAt?: number }>);
-  const recentKv = await readRecentProjects(kv);
-  return {
+  const recentKv = await readRecentProjects(kv, env, actor);
+  const payload = {
     servers: sorted,
     recentProjects: aggregateRecentProjects(sorted, recentKv, 10),
     recentProjectsAll: aggregateRecentProjects(sorted, recentKv, 500),
     overview: buildOverview(sorted),
     at: (cached.at as number) || Date.now(),
   };
+  return filterSnapshotForActor(payload as Record<string, any>, actor, env);
 }
 
-async function buildFleetSnapshotFromCache(kv: KVNamespace, env?: Env) {
+async function buildFleetSnapshotFromCache(kv: KVNamespace, env?: Env, actor?: Actor | null) {
   const cached = await readCachedSnapshot(kv);
-  return reconcileSnapshotWithRegistry(kv, cached, env);
+  const payload = await reconcileSnapshotWithRegistry(kv, cached, env, actor);
+  const config = env ? await readFleetConfig(env) : { cursorEnabled: false };
+  return redactCursorPayload(payload as Record<string, any>, config.cursorEnabled);
 }
 
 async function removeServerFromSnapshot(kv: KVNamespace, serverId: string) {
@@ -984,10 +1166,14 @@ async function removeServerFromSnapshot(kv: KVNamespace, serverId: string) {
 }
 
 
-async function refreshFleetServer(kv: KVNamespace, serverId: string, persist = false, env?: Env) {
+async function refreshFleetServer(kv: KVNamespace, serverId: string, persist = false, env?: Env, actor?: Actor | null) {
   const servers = await readServers(kv, env);
   const server = servers.find((s) => s.id === serverId);
   if (!server) return { error: "server not found" };
+  if (actor && env && multiUserEnabled(env) && actor.role !== 'owner') {
+    const grants = await getGrants(env, actor.userId);
+    if (!canAccessServer(grants, serverId)) return { error: "server not found" };
+  }
 
   const snapshot = server.paused ? pausedServerSnapshot(server) : await snapshotOneServer(server, env);
   const cached = (await readCachedSnapshot(kv)) || {
@@ -1003,7 +1189,7 @@ async function refreshFleetServer(kv: KVNamespace, serverId: string, persist = f
   else serverList.push(normalizeHealthEntry(snapshot));
 
   const sorted = sortSnapshotsByRecent(serverList as Array<{ id: string; lastAccessedAt?: number }>);
-  const recentKv = await readRecentProjects(kv);
+  const recentKv = await readRecentProjects(kv, env, actor);
   const payload = {
     servers: sorted,
     recentProjects: aggregateRecentProjects(sorted, recentKv, 10),
@@ -1011,10 +1197,15 @@ async function refreshFleetServer(kv: KVNamespace, serverId: string, persist = f
     overview: buildOverview(sorted),
     at: Date.now(),
   };
-  if (persist) {
+  const memberView = Boolean(actor && env && multiUserEnabled(env) && actor.role !== 'owner');
+  if (persist && !memberView) {
     await kv.put(KV_SNAPSHOT, JSON.stringify(payload));
   }
-  return { server: snapshot, snapshot: payload };
+  const config = env ? await readFleetConfig(env) : { cursorEnabled: false };
+  let response = redactCursorPayload(payload as Record<string, any>, config.cursorEnabled);
+  if (memberView) response = await filterSnapshotForActor(response, actor, env);
+  const responseServer = (response.servers as Array<Record<string, unknown>> | undefined)?.find((s) => s.id === serverId) || snapshot;
+  return { server: responseServer, snapshot: response };
 }
 
 function writeFailureCode(status: number, data?: Record<string, unknown> | null): { code: string; retryable: boolean } {
@@ -1176,6 +1367,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   if (path === "/api/agent-inbox/v1/events") return handleInboxIngest(request, env, ctx);
   if (path === "/api/agent-inbox/v1/presence") return handlePresenceIngest(request, env);
   if (path === "/api/agent-inbox/v1/diagnostics") return handleInboxDiagnostics(request, env);
+  if (path === "/api/agent-inbox/v1/validate-grant") return handleGrantValidation(request, env);
+
+  if (multiUserEnabled(env) && path.startsWith("/api/auth/device/")) {
+    return json({ error: "Trusted device login is not available in multi-user mode yet", code: "device_auth_unavailable" }, 409);
+  }
 
   // Trusted-device refresh/logout authenticate with dedicated rolling cookies.
   if (path === "/api/auth/device/refresh" && request.method === "POST") {
@@ -1204,6 +1400,60 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   if (path === "/api/version" && request.method === "GET") {
     const version = await getActiveFleetVersion(env.KV);
     return json(version);
+  }
+
+  let actor: Actor | null = null;
+  let actorUser: UserRecord | null = null;
+  if (multiUserEnabled(env)) {
+    if (path === "/api/setup/status" && request.method === "GET") return json({ needs_password: false, multiuser: true });
+    if (path === "/api/setup" && request.method === "POST") return json({ error: "Multi-user bootstrap is operator-controlled", code: "bootstrap_required" }, 403);
+    if (path === "/api/login" && request.method === "POST") {
+      if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+      return multiLogin(request, env, await request.json().catch(() => ({})));
+    }
+    if (path === "/api/login/totp" && request.method === "POST") {
+      if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+      return multiLoginTotp(request, env, await request.json().catch(() => ({})));
+    }
+    if (path === "/api/invite" && request.method === "POST") {
+      if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+      return multiInvite(request, env);
+    }
+    if (path === "/api/invite/totp" && request.method === "POST") {
+      if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+      return multiInviteTotp(request, env, await request.json().catch(() => ({})));
+    }
+    if (path === "/api/bootstrap" && request.method === "POST") {
+      if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+      return bootstrapOwner(env, request);
+    }
+    if (path.startsWith("/api/auth/device/")) return json({ error: "Trusted device login is not available in multi-user mode yet", code: "device_auth_unavailable" }, 409);
+    if (!['GET','HEAD'].includes(request.method) && !sameOriginRequest(request)) return json({error:'cross-origin request rejected'},403);
+    const resolved = await resolveActor(request, env);
+    if ('error' in resolved) return resolved.error;
+    actor = resolved.actor;
+    actorUser = resolved.user;
+    if (path === "/api/me" && request.method === "GET") return multiMe(env, actor, actorUser);
+    if (path === "/api/me/password" && request.method === "POST") return multiChangePassword(request, env, actor, actorUser, await request.json().catch(() => ({})));
+    if (path === "/api/me/sessions" && request.method === "GET") return multiMeSessions(env, actor);
+    const meSessionMatch = path.match(/^\/api\/me\/sessions\/([^/]+)\/revoke$/);
+    if (meSessionMatch && request.method === "POST") return multiMeRevokeSession(env, actor, decodeURIComponent(meSessionMatch[1]));
+    if (path === "/api/me/totp/begin" && request.method === "POST") return multiTotpBegin(env, actor, actorUser, await request.json().catch(() => ({})));
+    if (path === "/api/me/totp/enable" && request.method === "POST") return multiTotpEnable(env, actor, actorUser, await request.json().catch(() => ({})));
+    if (path === "/api/logout" && request.method === "POST") return multiLogout(request, env, actor);
+    if (path === "/api/auth/password" || path === "/api/auth/totp" || path.startsWith("/api/auth/totp/") || path === "/api/setup" || path === "/api/setup/status") {
+      return json({ error: "Legacy authentication is disabled in multi-user mode", code: "legacy_auth_disabled" }, 403);
+    }
+    const action = actionForRoute(request.method, path);
+    if (!authorizeAction(actor, action)) return json({ error: "forbidden", code: "forbidden" }, 403);
+    if (path === "/api/fleet/roles" || path.startsWith("/api/fleet/users") || path === "/api/fleet/audit") {
+      return multiUsersApi(env, request, url, actor, async (userId) => {
+          const servers = await readServers(env.KV, env);
+          await batch(servers, async (server) => {
+            try { await proxyAgent(server, "/api/fleet/scoped-launch/revoke", "POST", { user_id: userId }, env); } catch { /* best effort; local sessions may already be gone */ }
+          });
+        });
+    }
   }
 
   if (path === "/api/update/check" && request.method === "GET") {
@@ -1328,11 +1578,24 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if(!['GET','HEAD'].includes(request.method)&&!sameOriginRequest(request))return json({error:'cross-origin request rejected'},403);
-  const authErr = await requireFleetAuth(request, env);
-  if (authErr) return authErr;
+  if (!multiUserEnabled(env)) {
+    const authErr = await requireFleetAuth(request, env);
+    if (authErr) return authErr;
+  }
+
+  if (path === "/api/fleet/config" && request.method === "GET") {
+    return json({ config: await readFleetConfig(env) });
+  }
+  if (path === "/api/fleet/config" && (request.method === "POST" || request.method === "PUT")) {
+    if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+    const data = (await request.json().catch(() => ({}))) as { cursorEnabled?: unknown };
+    if (typeof data.cursorEnabled !== "boolean") return json({ error: "cursorEnabled must be boolean" }, 400);
+    await writeFleetConfig(env, { cursorEnabled: data.cursorEnabled }, "fleet");
+    return json({ ok: true, config: await readFleetConfig(env) });
+  }
 
   if (path.startsWith("/api/fleet/inbox")) {
-    const response = await handleInboxApi(request, env, url, ctx, { proxyAgent });
+    const response = await handleInboxApi(request, env, url, ctx, { proxyAgent }, actor);
     if (response) return response;
   }
 
@@ -1475,12 +1738,20 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
 
   const healthHistoryMatch = path.match(/^\/api\/fleet\/health\/([^/]+)$/);
   if (healthHistoryMatch && request.method === "GET") {
+    if (actor && multiUserEnabled(env) && actor.role !== 'owner') {
+      const grants = await getGrants(env, actor.userId);
+      if (!canAccessServer(grants, healthHistoryMatch[1])) return json({ error: "not found" }, 404);
+    }
     const raw = await env.KV.get(KV_HEALTH_PREFIX + healthHistoryMatch[1]);
     return json({ points: raw ? JSON.parse(raw) : [] });
   }
 
   if (path === "/api/servers" && request.method === "GET") {
-    const servers = await readServers(env.KV, env);
+    let servers = await readServers(env.KV, env);
+    if (actor && multiUserEnabled(env) && actor.role !== 'owner') {
+      const grants = await getGrants(env, actor.userId);
+      servers = servers.filter((server) => canAccessServer(grants, server.id));
+    }
     return json({ servers: servers.map(publicServer) });
   }
 
@@ -1522,6 +1793,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     }
     servers.push(entry);
     await saveServer(env, servers,entry.id,'create');
+    await recordAudit(env, actor?.userId || "legacy", "server.add", { serverId: entry.id, result: "ok" });
     const refreshed = await refreshFleetServer(env.KV, entry.id, true, env);
     if ("error" in refreshed) {
       return json({ server: publicServer(entry), warning: "saved but snapshot refresh failed" });
@@ -1547,6 +1819,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     server.credentialType = result.credentialType;
     server.authRequired = false;
     await saveServer(env,servers,server.id,'auth');
+    await recordAudit(env, actor?.userId || "legacy", "server.reauth", { serverId: server.id, result: "ok" });
     const refreshed = await refreshFleetServer(env.KV, server.id, true, env);
     if ("error" in refreshed) return json({ ok: true, server: publicServer(server) });
     return json({ ok: true, server: publicServer(server), snapshot: refreshed.snapshot });
@@ -1557,6 +1830,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const id = deleteMatch[1];
     await saveServer(env,await readServers(env.KV,env),id,'delete');
     await removeServerFromSnapshot(env.KV, id);
+    await recordAudit(env, actor?.userId || "legacy", "server.delete", { serverId: id, result: "ok" });
     return json({ ok: true });
   }
 
@@ -1570,6 +1844,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const nextPaused = data.paused !== undefined ? Boolean(data.paused) : !servers[idx].paused;
     servers[idx].paused = nextPaused;
     await saveServer(env,servers,id,'metadata');
+    await recordAudit(env, actor?.userId || "legacy", nextPaused ? "server.pause" : "server.resume", { serverId: id, result: "ok" });
     const refreshed = await refreshFleetServer(env.KV, id, true, env);
     if ("error" in refreshed) {
       return json({ ok: true, server: publicServer(servers[idx]) });
@@ -1586,11 +1861,11 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   }
 
   if (path === "/api/fleet/snapshot" && request.method === "GET") {
-    return json(await buildFleetSnapshot(env.KV, env));
+    return json(await buildFleetSnapshot(env.KV, env, actor));
   }
 
   if (path === "/api/fleet/cache" && request.method === "GET") {
-    const cached = await buildFleetSnapshotFromCache(env.KV, env);
+    const cached = await buildFleetSnapshotFromCache(env.KV, env, actor);
     return json({ ...cached, cached: true });
   }
 
@@ -1598,7 +1873,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   if (serverRefreshMatch && request.method === "GET") {
     const serverId = serverRefreshMatch[1];
     const persist = url.searchParams.get("persist") === "1";
-    const result = await refreshFleetServer(env.KV, serverId, persist, env);
+    const result = await refreshFleetServer(env.KV, serverId, persist, env, actor);
     if ("error" in result) return json(result, 404);
     return json(result);
   }
@@ -1607,7 +1882,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json(await rolloutReadiness(env, proxyAgent));
   }
   if (path === "/api/fleet/update-all" && request.method === "POST") {
-    return enqueue(env,await request.json().catch(()=>({})));
+    const response = await enqueue(env, await request.json().catch(() => ({})));
+    await recordAudit(env, actor?.userId || "legacy", "rollout.create", { result: response.ok ? "ok" : "failed" });
+    return response;
   }
   if(path==='/api/fleet/jobs'&&request.method==='GET')return history(env);
   const job=path.match(/^\/api\/fleet\/jobs\/([a-f0-9]{32})$/);
@@ -1775,10 +2052,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   const startMatch = path.match(/^\/api\/fleet\/([^/]+)\/start\/([^/]+)$/);
   if (startMatch && request.method === "POST") {
     const [, serverId, project] = startMatch;
+    if (!(await readFleetConfig(env)).cursorEnabled) return json({ error: "Cursor is disabled in Fleet", code: "integration_disabled" }, 409);
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
     if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
-    await touchRecentProject(env.KV, server, decodeURIComponent(project), true);
+    await touchRecentProject(env.KV, server, decodeURIComponent(project), true, actor, env);
+    await recordAudit(env, actor?.userId || "legacy", "server.start", { serverId, projectId: decodeURIComponent(project), result: "ok" });
     const res = await proxyAgent(server, `/api/start/${encodeURIComponent(decodeURIComponent(project))}`, "POST", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
@@ -1786,10 +2065,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   const restartMatch = path.match(/^\/api\/fleet\/([^/]+)\/restart\/([^/]+)$/);
   if (restartMatch && request.method === "POST") {
     const [, serverId, project] = restartMatch;
+    if (!(await readFleetConfig(env)).cursorEnabled) return json({ error: "Cursor is disabled in Fleet", code: "integration_disabled" }, 409);
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
     if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
-    await touchRecentProject(env.KV, server, decodeURIComponent(project), true);
+    await touchRecentProject(env.KV, server, decodeURIComponent(project), true, actor, env);
+    await recordAudit(env, actor?.userId || "legacy", "server.restart", { serverId, projectId: decodeURIComponent(project), result: "ok" });
     const res = await proxyAgent(server, `/api/restart/${encodeURIComponent(decodeURIComponent(project))}`, "POST", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
@@ -1797,10 +2078,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   const stopMatch = path.match(/^\/api\/fleet\/([^/]+)\/stop\/([^/]+)$/);
   if (stopMatch && request.method === "POST") {
     const [, serverId, project] = stopMatch;
+    if (!(await readFleetConfig(env)).cursorEnabled) return json({ error: "Cursor is disabled in Fleet", code: "integration_disabled" }, 409);
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
     if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
-    await updateRecentProject(env.KV, server, decodeURIComponent(project), { running: false });
+    await updateRecentProject(env.KV, server, decodeURIComponent(project), { running: false }, actor, env);
+    await recordAudit(env, actor?.userId || "legacy", "server.stop", { serverId, projectId: decodeURIComponent(project), result: "ok" });
     const res = await proxyAgent(server, `/api/stop/${encodeURIComponent(decodeURIComponent(project))}`, "POST", undefined, env);
     return json(await readJsonSafe(res), res.status);
   }
@@ -1808,10 +2091,19 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   const touchMatch = path.match(/^\/api\/fleet\/([^/]+)\/touch\/([^/]+)$/);
   if (touchMatch && request.method === "POST") {
     const [, serverId, project] = touchMatch;
+    const touchData = await request.json().catch(() => ({})) as { purpose?: unknown };
+    const purpose = touchData.purpose === "opencode" ? "opencode" : "cursor";
+    if (actor && multiUserEnabled(env) && actor.role !== 'owner') {
+      if (purpose !== 'opencode') return json({ error: "forbidden" }, 403);
+      const grants = await getGrants(env, actor.userId);
+      const projectName = decodeURIComponent(project);
+      if (!canAccessProject(grants, serverId, projectName)) return json({ error: "not found" }, 404);
+    }
+    if (purpose === "cursor" && !(await readFleetConfig(env)).cursorEnabled) return json({ error: "Cursor is disabled in Fleet", code: "integration_disabled" }, 409);
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
     if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
-    await touchRecentProject(env.KV, server, decodeURIComponent(project));
+    await touchRecentProject(env.KV, server, decodeURIComponent(project), undefined, actor, env);
     await proxyAgent(server, `/api/projects/touch/${encodeURIComponent(decodeURIComponent(project))}`, "POST", undefined, env);
     return json({ ok: true });
   }
@@ -1819,6 +2111,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   const readyMatch = path.match(/^\/api\/fleet\/([^/]+)\/ready\/([^/]+)$/);
   if (readyMatch && request.method === "GET") {
     const [, serverId, project] = readyMatch;
+    if (!(await readFleetConfig(env)).cursorEnabled) return json({ error: "Cursor is disabled in Fleet", code: "integration_disabled" }, 409);
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
     if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     const res = await proxyAgent(server, `/api/ready/${encodeURIComponent(decodeURIComponent(project))}`, "GET", undefined, env);
@@ -1838,10 +2131,42 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
   if (opencodeMatch && request.method === "POST") {
     const [, serverId, projectSegment] = opencodeMatch;
     const project = decodeURIComponent(projectSegment);
+    if (actor && multiUserEnabled(env) && actor.role !== 'owner') {
+      const grants = await getGrants(env, actor.userId);
+      if (!canAccessProject(grants, serverId, project)) return json({ error: "not found", code: "project_not_found" }, 404);
+    }
     const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
     if (!server || server.paused) return json({ error: "server unavailable" }, 409);
     await touchServerAccess(env.KV, serverId, env);
-    await touchRecentProject(env.KV, server, project, true);
+    await touchRecentProject(env.KV, server, project, true, actor, env);
+    if (actor && multiUserEnabled(env)) {
+      const launch = await createLaunchGrant(env, actor, server.id, project);
+      if (!launch) return json({ error: "Launch storage unavailable", code: "auth_unavailable" }, 503);
+      let issued: Response;
+      try {
+        issued = await proxyAgent(server, "/api/fleet/scoped-launch/issue", "POST", {
+          grant_id: launch.id, user_id: actor.userId, project_id: project, project_name: project, expires_at: launch.expiresAt,
+        }, env);
+      } catch {
+        return json({ error: "Panel is unreachable", code: "server_unreachable" }, 502);
+      }
+      const issuedBody = await issued.json().catch(() => ({})) as Record<string, any>;
+      if (issued.status === 404 || issued.status === 409) {
+        await recordAudit(env, actor.userId, 'oc.launch', { serverId, projectId: project, result: 'failed', detailCode: 'scoped_launch_unsupported' });
+        return json({ error: "This panel does not support scoped Fleet launches", code: "scoped_launch_unsupported" }, 409);
+      }
+      if (!issued.ok || typeof issuedBody.launch_path !== 'string') {
+        await recordAudit(env, actor.userId, 'oc.launch', { serverId, projectId: project, result: 'failed', detailCode: 'scoped_launch_failed' });
+        return json({ error: issuedBody.error || "Could not create scoped launch", code: issuedBody.code || 'launch_failed' }, 502);
+      }
+      await recordAudit(env, actor.userId, 'oc.launch', { serverId, projectId: project, result: 'ok' });
+      return json({
+        ok: true, status: 'ready', name: project, path: project, opencode_path: issuedBody.launch_path,
+        opencode_launch_path: issuedBody.launch_path, opencode_url: server.url.replace(/\/$/, '') + issuedBody.launch_path,
+        fleet_opencode_url: server.url.replace(/\/$/, '') + issuedBody.launch_path,
+        public_base: server.url.replace(/\/$/, ''), scoped: true,
+      });
+    }
     const res = await proxyAgent(
       server,
       `/api/opencode/open/${encodeURIComponent(project)}`,
@@ -1973,6 +2298,7 @@ export default {
       // Durable fallback when the scheduler Durable Object alarm is unavailable.
       ctx.waitUntil(dispatchDue(env).then(() => scheduleNextAlarm(env)).catch(() => {}));
       if (Math.random() < 0.05) ctx.waitUntil(pruneInbox(env));
+      if (Math.random() < 0.05) ctx.waitUntil(pruneAudit(env).catch(() => {}));
       if(env.REGISTRY_OPERATION && (env.REGISTRY==='freeze'||env.REGISTRY==='rotate')){
         ctx.waitUntil(executeRegistryOperation(env).then(result=>console.log('registry operation',result)).catch(error=>console.log('registry operation failed',error instanceof Error?error.message:'unknown')));
       }

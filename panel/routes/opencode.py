@@ -1,19 +1,237 @@
 """Route group: opencode."""
 
 import base64
+import json
 import re
+import time
 from pathlib import Path
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, unquote
 
-from flask import Blueprint, redirect
+from flask import Blueprint, Response, g, redirect, request
 
 from . import _live
+from panel import ownership
+from panel.agents.opencode_v2 import project_ref
 
 bp = Blueprint("opencode", __name__)
 
 
 def install(panel_app):
     _live.install(globals(), panel_app)
+
+
+def _panel_db() -> str:
+    return str(Path(STATE_DIR) / "panel.db")
+
+
+def _scoped() -> dict | None:
+    return getattr(g, "scoped_session", None)
+
+
+def _owned(scoped: dict, session_id: str) -> bool:
+    if not session_id:
+        return False
+    if scoped.get("session_id") and str(scoped["session_id"]) != session_id:
+        return False
+    row = ownership.session_owner(_panel_db(), "opencode", session_id)
+    return bool(row and str(row["owner_user_id"]) == str(scoped["user_id"]) and str(row["project_id"]) == str(scoped["project_id"]))
+
+
+def _json_session_id(value) -> str:
+    if isinstance(value, dict):
+        for key in ("id", "sessionId", "sessionID"):
+            if isinstance(value.get(key), str) and value[key]:
+                return value[key]
+        data = value.get("data")
+        if isinstance(data, dict):
+            return _json_session_id(data)
+    return ""
+
+
+def _find_foreign_session_id(value) -> str:
+    if isinstance(value, dict):
+        for key in ("sessionId", "sessionID", "session"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate:
+                return candidate
+        for child in value.values():
+            found = _find_foreign_session_id(child)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _find_foreign_session_id(child)
+            if found:
+                return found
+    return ""
+
+
+def _scoped_path_denied(path: str) -> bool:
+    denied = ("api/settings", "api/config", "api/credential", "api/auth", "api/terminal", "api/pty", "api/experimental", "api/global", "api/proxy", "api/oauth", "api/agent")
+    return any(path == prefix or path.startswith(prefix + "/") or path.startswith(prefix + "?") for prefix in denied)
+
+
+def _scoped_guard(scoped: dict, subpath: str, method: str, body: bytes | None) -> Response | None:
+    path = subpath.split("?", 1)[0]
+    if not path.startswith("api/"):
+        return None
+    if _scoped_path_denied(path):
+        return Response("This provider setting is not available for scoped sessions.", status=403, content_type="text/plain")
+    session_match = re.match(r"^api/session/([^/]+)(?:/|$)", path)
+    if session_match:
+        sid = unquote(session_match.group(1))
+        if not _owned(scoped, sid):
+            return Response("Session is not available for this account.", status=403, content_type="text/plain")
+        if method == "POST" and path.endswith("/fork"):
+            pass
+        return None
+    if path == "api/session":
+        if method == "POST":
+            try:
+                data = json.loads((body or b"{}").decode("utf-8"))
+            except Exception:
+                return Response("Invalid session request.", status=400, content_type="text/plain")
+            directory = data.get("directory") or (data.get("location") or {}).get("directory") if isinstance(data, dict) else ""
+            parent = str(data.get("parentID") or data.get("parentId") or data.get("parent") or "") if isinstance(data, dict) else ""
+            if parent and not _owned(scoped, parent):
+                return Response("Parent session is not available for this account.", status=403, content_type="text/plain")
+            try:
+                root = Path(str(scoped.get("directory") or "")).resolve()
+                target = Path(str(directory or "")).resolve()
+                if target != root and root not in target.parents:
+                    return Response("Directory is outside the granted project.", status=403, content_type="text/plain")
+            except (OSError, RuntimeError):
+                return Response("Invalid project directory.", status=403, content_type="text/plain")
+        return None
+    if path == "api/event" and method == "GET":
+        return None
+    if path.startswith(("api/file", "api/permission", "api/form", "api/question", "api/command", "api/message", "api/share")):
+        return None
+    return Response("This OpenCode endpoint is not available for scoped sessions.", status=403, content_type="text/plain")
+
+
+def _filter_session_list(value, scoped: dict):
+    def keep(item):
+        if not isinstance(item, dict):
+            return False
+        sid = _json_session_id(item)
+        return bool(sid and _owned(scoped, sid))
+    if isinstance(value, list):
+        return [item for item in value if keep(item)]
+    if isinstance(value, dict):
+        out = dict(value)
+        if isinstance(out.get("data"), list):
+            out["data"] = [item for item in out["data"] if keep(item)]
+        elif isinstance(out.get("data"), dict) and isinstance(out["data"].get("sessions"), list):
+            data = dict(out["data"])
+            data["sessions"] = [item for item in data["sessions"] if keep(item)]
+            out["data"] = data
+        elif isinstance(out.get("sessions"), list):
+            out["sessions"] = [item for item in out["sessions"] if keep(item)]
+        return out
+    return value
+
+
+def _read_payload(status, headers, payload, close):
+    chunks = []
+    if isinstance(payload, (bytes, bytearray)):
+        raw = bytes(payload)
+    elif payload is None:
+        raw = b""
+    else:
+        for chunk in payload:
+            chunks.append(chunk if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode("utf-8"))
+        raw = b"".join(chunks)
+    if close is not None:
+        try:
+            close()
+        except Exception:
+            pass
+    return status, headers, raw
+
+
+def _with_json_response(status, headers, raw):
+    out_headers = [(k, v) for k, v in headers if k.lower() not in {"content-length", "content-encoding", "transfer-encoding"}]
+    return Response(raw, status=status, headers=out_headers)
+
+
+def _filter_sse(payload, close, scoped: dict, token: str):
+    buffer = b""
+    def allowed_block(block: bytes) -> bool:
+        for line in block.splitlines():
+            if not line.startswith(b"data:"):
+                continue
+            text = line[5:].strip()
+            if not text:
+                continue
+            try:
+                value = json.loads(text.decode("utf-8"))
+            except Exception:
+                continue
+            sid = _find_foreign_session_id(value)
+            if sid and not _owned(scoped, sid):
+                return False
+        return True
+    try:
+        for chunk in payload:
+            data = chunk if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode("utf-8")
+            buffer += bytes(data)
+            while b"\n\n" in buffer:
+                block, buffer = buffer.split(b"\n\n", 1)
+                if not ownership.get_scoped_session(_panel_db(), token):
+                    return
+                if allowed_block(block):
+                    yield block + b"\n\n"
+        if buffer and allowed_block(buffer):
+            yield buffer + b"\n\n"
+    finally:
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                pass
+
+
+def _proxy_scoped(subpath: str, method: str, body: bytes | None) -> Response:
+    scoped = _scoped()
+    assert scoped is not None
+    token = getattr(g, "scoped_token", "")
+    path = subpath.split("?", 1)[0]
+    result = opencode_panel.proxy_request(
+        CFG, read_panel_password(), subpath, method, request.query_string,
+        dict(request.headers), body,
+    )
+    if path == "api/event" and method == "GET" and result[0] == 200:
+        status, headers, payload, close = result
+        out_headers = [(k, v) for k, v in headers if k.lower() not in {"content-length", "content-encoding", "transfer-encoding"}]
+        return Response(_filter_sse(payload, close, scoped, token), status=status, headers=out_headers, content_type=headers and next((v for k, v in headers if k.lower() == "content-type"), "text/event-stream"))
+    if (path == "api/session" and method in {"GET", "POST"}) or re.match(r"^api/session/[^/]+/fork$", path) or path == "api/session":
+        status, headers, raw = _read_payload(*result)
+        try:
+            parsed = json.loads(raw.decode("utf-8")) if raw else None
+        except Exception:
+            parsed = None
+        if method == "GET" and path == "api/session" and status == 200 and parsed is not None:
+            parsed = _filter_session_list(parsed, scoped)
+            raw = json.dumps(parsed).encode("utf-8")
+        elif method == "POST" and status in {200, 201} and parsed is not None:
+            child = _json_session_id(parsed)
+            if child:
+                parent_match = re.match(r"^api/session/([^/]+)/fork$", path)
+                parent_id = unquote(parent_match.group(1)) if parent_match else ""
+                if parent_id and not _owned(scoped, parent_id):
+                    return Response("Parent session is not available for this account.", status=403, content_type="text/plain")
+                if not ownership.record_session_owner(
+                    _panel_db(), provider="opencode", session_id=child, owner_user_id=str(scoped["user_id"]),
+                    project_id=str(scoped["project_id"]), directory=str(scoped.get("directory") or ""), parent_session_id=parent_id,
+                ):
+                    return Response("Session ownership conflict.", status=409, content_type="text/plain")
+        return _with_json_response(status, headers, raw)
+    status, headers, payload, close = result
+    response = Response(payload, status=status, headers=headers)
+    if close is not None:
+        response.call_on_close(close)
+    return response
 
 
 @bp.get("/api/opencode/status")
@@ -236,12 +454,26 @@ def opencode_proxy(subpath: str):
     denied = opencode_proxy_access()
     if denied is not None:
         return denied
+    scoped = _scoped()
+    body_bytes = request.get_data(cache=True) if request.method not in {"GET", "HEAD", "OPTIONS"} else None
+    if scoped is not None:
+        if not subpath.startswith("api/"):
+            session_route_early = re.fullmatch(r"server/[^/]+/session/([^/]+)(?:/.*)?", subpath)
+            if session_route_early and not _owned(scoped, unquote(session_route_early.group(1))):
+                return Response("Session is not available for this account.", status=403, content_type="text/plain")
+        else:
+            blocked = _scoped_guard(scoped, subpath, request.method, body_bytes)
+            if blocked is not None:
+                return blocked
+            return _proxy_scoped(subpath, request.method, body_bytes)
     # Resolve Inbox deep links on the server so they never depend on cached
     # OpenCode service-worker HTML or app startup timing.
     if request.method in {"GET", "HEAD"} and not subpath:
         query = parse_qs(request.query_string.decode("ascii", errors="ignore"))
         session_id = (query.get("session") or [""])[0].strip()
         if session_id and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", session_id):
+            if scoped is not None and not _owned(scoped, session_id):
+                return Response("Session is not available for this account.", status=403, content_type="text/plain")
             base = request.host_url.rstrip("/") + "/oc"
             key = base64.urlsafe_b64encode(base.encode("utf-8")).decode("ascii").rstrip("=")
             return redirect(f"/oc/server/{key}/session/{quote(session_id, safe='')}", code=302)
@@ -253,7 +485,9 @@ def opencode_proxy(subpath: str):
             response.headers["Service-Worker-Allowed"] = "/oc/"
             return response
         asset = safe_join(str(web_root), subpath)
-        session_route = re.fullmatch(r"server/[^/]+/session/[^/]+", subpath)
+        session_route = re.fullmatch(r"server/[^/]+/session/([^/]+)", subpath)
+        if scoped is not None and session_route and not _owned(scoped, unquote(session_route.group(1))):
+            return Response("Session is not available for this account.", status=403, content_type="text/plain")
         navigation = (
             not subpath
             or subpath == "index.html"
@@ -289,7 +523,7 @@ def opencode_proxy(subpath: str):
             return response
     status, headers, payload, close = opencode_panel.proxy_request(
         CFG, read_panel_password(), subpath, request.method, request.query_string,
-        dict(request.headers), request.get_data(cache=False) or None,
+        dict(request.headers), body_bytes if body_bytes is not None else (request.get_data(cache=False) or None),
     )
     response = Response(payload, status=status, headers=headers)
     if close is not None:

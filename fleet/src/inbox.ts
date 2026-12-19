@@ -2,7 +2,8 @@
 // smart notification dispatch, Web Push, Telegram/ntfy and the Fleet API.
 import type { Env, StoredServer } from "./index";
 import { json } from "./http";
-import { databaseFor } from "./inbox_store";
+import { databaseFor, ensureInboxSchema } from "./inbox_store";
+import { createLaunchGrant, isOwnerEligible, multiUserEnabled, recordAudit, type Actor } from "./identity";
 import { readServers, unlock } from "./registry";
 import {
   protectSecret,
@@ -125,6 +126,7 @@ function inboxUnavailable(): Response {
   return json({ error: "Agent Inbox storage is not configured", code: "inbox_unconfigured" }, 503);
 }
 function safeInt(value: unknown, fallback = 0): number {
+  if (value === null || value === undefined || value === '') return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? Math.trunc(n) : fallback;
 }
@@ -161,7 +163,7 @@ async function hashTextBytes(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes.buffer as ArrayBuffer);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function verifySignedRequest(
+export async function verifySignedRequest(
   request: Request,
   env: Env,
   bodyBytes: Uint8Array,
@@ -236,6 +238,7 @@ export async function pruneInbox(env: Env): Promise<void> {
 export async function handleInboxIngest(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
+  await ensureInboxSchema(db);
   if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
   const contentType = (request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
   if (contentType !== "application/json") return json({ error: "unsupported media type" }, 415);
@@ -317,6 +320,7 @@ async function applyIngestEvent(
   const kind = safeText(event.kind, 40);
   const provider = safeText(event.provider || "opencode", 40);
   const sessionId = safeText(event.sessionId || "", 200);
+  const eventOwner = safeText(event.owner_user_id ?? event.ownerUserId ?? event.owner ?? "", 120);
   const runId = safeText(event.runId || "", 200);
   const at = safeInt(event.at, now);
   if (!eventId || !EVENT_KINDS.has(kind) || !SOURCE_PROVIDERS.has(provider)) {
@@ -339,6 +343,7 @@ async function applyIngestEvent(
     requestId: event.requestId == null ? null : safeText(event.requestId, 200),
     parentId: event.parentId == null ? null : safeText(event.parentId, 200),
     silent: Boolean(event.silent),
+    owner_user_id: eventOwner,
   };
   [eventId, provider, sessionId, runId, kind, at, safeEvent.projectRef, safeEvent.locationRef, safeEvent.title, safeEvent.reason, safeEvent.requestId, safeEvent.parentId]
     .map((v) => (typeof v === "string" ? v.length : 0));
@@ -366,6 +371,36 @@ async function applyIngestEvent(
     .prepare("SELECT * FROM tasks WHERE server_id=? AND provider=? AND session_id=?")
     .bind(serverId, provider, sessionId)
     .first<any>();
+  const isMulti = multiUserEnabled(env);
+  let ownerUserId = isMulti ? String(existing?.owner_user_id || '') : '';
+  const quarantine = async (reason: string) => {
+    const minimal = { v: 1, id: eventId, provider, sessionId, kind, at, quarantined: true, reason };
+    await db.batch([
+      db.prepare("INSERT INTO events(id,source_id,generation,seq,task_id,run_id,kind,occurred_at,safe_json,hash,received_at,owner_user_id) VALUES(?,?,?,?,NULL,?,?,?,?,?,?,?)")
+        .bind(eventId, sourceId, generation, previousSeq + 1, runId, kind, at, JSON.stringify(minimal), eventHash, now, ownerUserId),
+      db.prepare("UPDATE sources SET last_seq=?, last_contact=?, updated_at=?, last_error=? WHERE source_id=? AND last_seq=? AND generation=?")
+        .bind(previousSeq + 1, now, now, reason, sourceId, previousSeq, generation),
+      db.prepare("INSERT OR IGNORE INTO unassigned_events(source_id,generation,seq,event_id,session_id,kind,reason,safe_json,received_at) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(sourceId, generation, previousSeq + 1, eventId, sessionId, kind, reason, JSON.stringify({ sessionId, kind }), now),
+    ]);
+    return { ok: true };
+  };
+  if (isMulti) {
+    if (existing) {
+      if (ownerUserId && eventOwner && ownerUserId !== eventOwner) return quarantine('owner_conflict');
+      if (!ownerUserId && eventOwner) ownerUserId = eventOwner;
+      if (!ownerUserId) return quarantine('unknown_owner');
+    } else {
+      if (!eventOwner) return quarantine('unknown_owner');
+      ownerUserId = eventOwner;
+      if (env.DB) {
+        try {
+          const known = await env.DB.prepare("SELECT id FROM users WHERE id=? AND status='active'").bind(ownerUserId).first<any>();
+          if (!known) return quarantine('invalid_owner');
+        } catch { /* registry table may not be present in synthetic fixtures */ }
+      }
+    }
+  }
   const taskId = existing?.id || uid("task", 18);
   const timestamp = at || now;
   if (kind === "online") {
@@ -392,6 +427,7 @@ async function applyIngestEvent(
   const startedAt = safeInt(event.startedAt, existing?.started_at || timestamp);
   const title = safeEvent.title || existing?.title || "";
   const values = {
+    owner_user_id: ownerUserId,
     project_ref: safeEvent.projectRef || existing?.project_ref || "",
     location_ref: safeEvent.locationRef || existing?.location_ref || "",
     title,
@@ -422,21 +458,21 @@ async function applyIngestEvent(
   const statements: D1PreparedStatement[] = [];
   statements.push(
     db.prepare(
-      `INSERT INTO events(id,source_id,generation,seq,task_id,run_id,kind,occurred_at,safe_json,hash,received_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(eventId, sourceId, generation, previousSeq + 1, taskId, runIdFinal, kind, timestamp, JSON.stringify(safeEvent), eventHash, now),
+      `INSERT INTO events(id,source_id,generation,seq,task_id,run_id,kind,occurred_at,safe_json,hash,received_at,owner_user_id)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(eventId, sourceId, generation, previousSeq + 1, taskId, runIdFinal, kind, timestamp, JSON.stringify(safeEvent), eventHash, now, ownerUserId),
     db.prepare("UPDATE sources SET last_seq=?, last_contact=?, updated_at=?, last_error='' WHERE source_id=? AND last_seq=? AND generation=?")
       .bind(previousSeq + 1, now, now, sourceId, previousSeq, generation),
   );
   if (!existing) {
     statements.push(
       db.prepare(
-        `INSERT INTO tasks(id,server_id,provider,session_id,project_ref,location_ref,title,state,run_id,
+        `INSERT INTO tasks(id,server_id,owner_user_id,provider,session_id,project_ref,location_ref,title,state,run_id,
           revision,attention_rev,seen_rev,done_rev,pinned,snooze_until,snoozed_at,muted,parent_task_id,
           started_at,changed_at,last_progress_at,reason_code,reason,last_request_id,created_at,updated_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       ).bind(
-        taskId, serverId, provider, sessionId, values.project_ref, values.location_ref, values.title, values.state, values.run_id,
+        taskId, serverId, values.owner_user_id, provider, sessionId, values.project_ref, values.location_ref, values.title, values.state, values.run_id,
         values.revision, values.attention_rev, values.seen_rev, values.done_rev, values.pinned, values.snooze_until, values.snoozed_at,
         values.muted, values.parent_task_id, values.started_at, values.changed_at, values.last_progress_at, values.reason_code,
         values.reason, values.last_request_id, now, now,
@@ -445,12 +481,12 @@ async function applyIngestEvent(
   } else {
     statements.push(
       db.prepare(
-        `UPDATE tasks SET project_ref=?, location_ref=?, title=?, state=?, run_id=?, revision=?, attention_rev=?,
+        `UPDATE tasks SET owner_user_id=?, project_ref=?, location_ref=?, title=?, state=?, run_id=?, revision=?, attention_rev=?,
           seen_rev=?, done_rev=?, pinned=?, snooze_until=?, snoozed_at=?, muted=?, parent_task_id=?,
           started_at=?, changed_at=?, last_progress_at=?, reason_code=?, reason=?, last_request_id=?, updated_at=?
          WHERE id=? AND revision=?`,
       ).bind(
-        values.project_ref, values.location_ref, values.title, values.state, values.run_id, values.revision, values.attention_rev,
+        values.owner_user_id, values.project_ref, values.location_ref, values.title, values.state, values.run_id, values.revision, values.attention_rev,
         values.seen_rev, values.done_rev, values.pinned, values.snooze_until, values.snoozed_at, values.muted, values.parent_task_id,
         values.started_at, values.changed_at, values.last_progress_at, values.reason_code, values.reason, values.last_request_id,
         now, taskId, Number(existing.revision || 1),
@@ -459,14 +495,14 @@ async function applyIngestEvent(
   }
   statements.push(
     db.prepare(
-      `INSERT INTO task_runs(task_id,run_id,provider,state,started_at,changed_at,reason_code,reason)
-       VALUES(?,?,?,?,?,?,?,?)
+      `INSERT INTO task_runs(task_id,run_id,owner_user_id,provider,state,started_at,changed_at,reason_code,reason)
+       VALUES(?,?,?,?,?,?,?,?,?)
        ON CONFLICT(task_id,run_id) DO UPDATE SET state=excluded.state, changed_at=excluded.changed_at,
          reason_code=excluded.reason_code, reason=excluded.reason`,
-    ).bind(taskId, runIdFinal, provider, state, startedAt, timestamp, kind, values.reason),
+    ).bind(taskId, runIdFinal, values.owner_user_id, provider, state, startedAt, timestamp, kind, values.reason),
     db.prepare(
-      "INSERT INTO task_changes(task_id,server_id,kind,revision,attention_rev,at) VALUES(?,?,?,?,?,?)",
-    ).bind(taskId, serverId, isNewAttention ? "attention" : "state", revision, attentionRev, now),
+      "INSERT INTO task_changes(task_id,server_id,owner_user_id,kind,revision,attention_rev,at) VALUES(?,?,?,?,?,?,?)",
+    ).bind(taskId, serverId, values.owner_user_id, isNewAttention ? "attention" : "state", revision, attentionRev, now),
     // A newer result supersedes pending follow-up notices for the previous attention.
     ...(isNewAttention
       ? [db.prepare("UPDATE deliveries SET state='cancelled', updated_at=? WHERE task_id=? AND attention_rev<? AND state IN ('queued','sending')").bind(now, taskId, attentionRev)]
@@ -476,6 +512,7 @@ async function applyIngestEvent(
     statements.push(...(await buildDeliveryStatements(env, {
       id: taskId,
       server_id: serverId,
+      owner_user_id: values.owner_user_id,
       provider,
       session_id: sessionId,
       project_ref: values.project_ref,
@@ -507,6 +544,7 @@ async function applyIngestEvent(
 export async function handlePresenceIngest(request: Request, env: Env): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
+  await ensureInboxSchema(db);
   if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
   const bodyBytes = new Uint8Array(await request.arrayBuffer());
   if (bodyBytes.byteLength > 8192) return json({ error: "payload too large" }, 413);
@@ -528,16 +566,22 @@ export async function handlePresenceIngest(request: Request, env: Env): Promise<
   const focused = Boolean(body.focused);
   const lastInteraction = safeInt(body.lastInteractionAt, 0);
   const active = visible && focused && lastInteraction > 0 && now - lastInteraction <= 120_000;
+  const sessionId = safeText(body.sessionId, 200);
+  let owner = safeText(body.owner_user_id || '', 120);
+  if (!owner && sessionId) {
+    const row = await db.prepare("SELECT owner_user_id FROM tasks WHERE server_id=? AND session_id=?").bind(verified.source.server_id, sessionId).first<{ owner_user_id: string }>();
+    owner = String(row?.owner_user_id || '');
+  }
   await db
     .prepare(
-      `INSERT INTO presence(presence_id,task_id,client_id,device_id,visible,focused,visible_until,active_until,last_interaction_at,updated_at)
-       VALUES(?,?,?,NULL,?,?,?,?,?,?)
-       ON CONFLICT(presence_id,task_id) DO UPDATE SET client_id=excluded.client_id, visible=excluded.visible,
+      `INSERT INTO presence(presence_id,owner_user_id,task_id,client_id,device_id,visible,focused,visible_until,active_until,last_interaction_at,updated_at)
+       VALUES(?,?,?,?,NULL,?,?,?,?,?,?)
+       ON CONFLICT(presence_id,task_id) DO UPDATE SET owner_user_id=excluded.owner_user_id, client_id=excluded.client_id, visible=excluded.visible,
          focused=excluded.focused, visible_until=excluded.visible_until, active_until=excluded.active_until,
          last_interaction_at=excluded.last_interaction_at, updated_at=excluded.updated_at`,
     )
     .bind(
-      "panel:" + clientId, safeText(body.sessionId, 200), clientId, visible ? 1 : 0, focused ? 1 : 0,
+      (owner ? owner + ':' : '') + "panel:" + clientId, owner, sessionId, clientId, visible ? 1 : 0, focused ? 1 : 0,
       visible ? now + 45_000 : 0, active ? now + 120_000 : 0, lastInteraction, now,
     )
     .run();
@@ -609,6 +653,7 @@ async function inboxDiagnosticsData(env: Env, serverId?: string) {
 export async function handleInboxDiagnostics(request: Request, env: Env): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
+  await ensureInboxSchema(db);
   if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
   const bodyBytes = new Uint8Array(await request.arrayBuffer());
   if (bodyBytes.byteLength > 8192) return json({ error: "payload too large" }, 413);
@@ -627,7 +672,9 @@ export async function inboxDiagnostics(env: Env, url: URL): Promise<Response> {
 // ---------------------------------------------------------------------------
 // Tasks projection helpers / API
 // ---------------------------------------------------------------------------
-async function countsFor(db: D1Database, now: number): Promise<Record<string, number>> {
+async function countsFor(db: D1Database, now: number, ownerId?: string): Promise<Record<string, number>> {
+  const ownerClause = ownerId !== undefined ? ' WHERE owner_user_id=?' : '';
+  const binds = ownerId !== undefined ? [now, now, now, ownerId] : [now, now, now];
   const row = await db
     .prepare(
       `SELECT
@@ -637,9 +684,9 @@ async function countsFor(db: D1Database, now: number): Promise<Record<string, nu
         SUM(CASE WHEN attention_rev>done_rev AND snooze_until>? THEN 1 ELSE 0 END) AS snoozed,
         SUM(CASE WHEN attention_rev>0 AND done_rev>=attention_rev THEN 1 ELSE 0 END) AS done,
         SUM(CASE WHEN state IN ('running','retrying') THEN 1 ELSE 0 END) AS running
-       FROM tasks`,
+       FROM tasks${ownerClause}`,
     )
-    .bind(now, now, now)
+    .bind(...binds)
     .first<Record<string, number>>();
   return {
     open: Number(row?.open || 0),
@@ -703,7 +750,7 @@ function decodeCursor(value: string): [number, number, string] | null {
   return null;
 }
 
-export async function listTasks(env: Env, url: URL): Promise<Response> {
+export async function listTasks(env: Env, url: URL, actor?: Actor | null): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
   const now = nowMs();
@@ -715,6 +762,8 @@ export async function listTasks(env: Env, url: URL): Promise<Response> {
   const limit = Math.max(1, Math.min(100, safeInt(url.searchParams.get("limit"), 50)));
   const where: string[] = [];
   const params: unknown[] = [];
+  const ownerId = actor && multiUserEnabled(env) ? actor.userId : undefined;
+  if (ownerId !== undefined) { where.push("owner_user_id=?"); params.push(ownerId); }
   if (view === "open") {
     where.push("attention_rev>done_rev AND (snooze_until IS NULL OR snooze_until<=?)");
     params.push(now);
@@ -745,62 +794,82 @@ export async function listTasks(env: Env, url: URL): Promise<Response> {
     const escaped = q.replace(/[\\%_]/g, (ch) => "\\" + ch);
     params.push(`%${escaped}%`, `%${escaped}%`);
   }
-  const cursor = decodeCursor(url.searchParams.get("cursor") || "");
+  const compact = url.searchParams.get("compact") === "1";
+  const cursor = compact ? null : decodeCursor(url.searchParams.get("cursor") || "");
   if (cursor) {
     where.push("(pinned<? OR (pinned=? AND (changed_at<? OR (changed_at=? AND id<?))))");
     params.push(cursor[0], cursor[0], cursor[1], cursor[1], cursor[2]);
   }
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const compactRank = `CASE
+    WHEN pinned=1 THEN 0
+    WHEN state='permission' OR state='question' THEN 1
+    WHEN attention_rev>seen_rev THEN 2
+    WHEN state='ready' THEN 3
+    WHEN state='running' OR state='retrying' THEN 4
+    ELSE 5 END`;
+  const order = compact
+    ? `${compactRank} ASC, changed_at DESC, id DESC`
+    : "pinned DESC, changed_at DESC, id DESC";
+  const queryLimit = compact ? 2 : limit + 1;
   const { results } = await db
     .prepare(
-      `SELECT * FROM tasks ${clause} ORDER BY pinned DESC, changed_at DESC, id DESC LIMIT ?`,
+      `SELECT * FROM tasks ${clause} ORDER BY ${order} LIMIT ?`,
     )
-    .bind(...params, limit + 1)
+    .bind(...params, queryLimit)
     .all<any>();
   const rows = results || [];
-  const hasMore = rows.length > limit;
-  const page = rows.slice(0, limit);
+  const hasMore = compact ? false : rows.length > limit;
+  const page = compact ? rows : rows.slice(0, limit);
   const latest = await db.prepare("SELECT COALESCE(MAX(seq),0) AS c FROM task_changes").first<{ c: number }>();
   const changeCursor = Number(latest?.c || 0);
+  const projectOwnerClause = ownerId !== undefined ? " AND owner_user_id=?" : "";
+  const projectBinds = ownerId !== undefined ? [server, server, ownerId] : [server, server];
+  const projectRows = await db.prepare(`SELECT DISTINCT project_ref FROM tasks WHERE project_ref<>'' AND (?='' OR server_id=?)${projectOwnerClause} ORDER BY project_ref LIMIT 200`).bind(...projectBinds).all<{ project_ref: string }>();
   return json({
     items: page.map((r) => publicTask(r, now)),
-    counts: await countsFor(db, now),
+    counts: await countsFor(db, now, ownerId),
     nextCursor: hasMore ? encodeCursor(page[page.length - 1]) : null,
     changeCursor,
+    compact,
+    projects: (projectRows.results || []).map(r => r.project_ref),
     serverTime: now,
   });
 }
 
-export async function changes(env: Env, url: URL): Promise<Response> {
+export async function changes(env: Env, url: URL, actor?: Actor | null): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
+  const ownerId = actor && multiUserEnabled(env) ? actor.userId : undefined;
   const after = safeInt(url.searchParams.get("after"), 0);
-  const maxRow = await db.prepare("SELECT COALESCE(MAX(seq),0) AS c FROM task_changes").first<{ c: number }>();
+  const scope = ownerId !== undefined ? " WHERE owner_user_id=?" : "";
+  const maxRow = await db.prepare(`SELECT COALESCE(MAX(seq),0) AS c FROM task_changes${scope}`).bind(...(ownerId !== undefined ? [ownerId] : [])).first<{ c: number }>();
   const maxSeq = Number(maxRow?.c || 0);
   if (after > maxSeq) {
-    return json({ reset: true, cursor: maxSeq, changed: [], counts: await countsFor(db, nowMs()), serverTime: nowMs() });
+    return json({ reset: true, cursor: maxSeq, changed: [], counts: await countsFor(db, nowMs(), ownerId), serverTime: nowMs() });
   }
   const { results } = await db
     .prepare(
       `SELECT tc.seq AS change_seq, t.* FROM task_changes tc JOIN tasks t ON t.id=tc.task_id
-       WHERE tc.seq>? ORDER BY tc.seq ASC LIMIT 500`,
+       WHERE tc.seq>?${ownerId !== undefined ? " AND t.owner_user_id=?" : ""} ORDER BY tc.seq ASC LIMIT 500`,
     )
-    .bind(after)
+    .bind(...(ownerId !== undefined ? [after, ownerId] : [after]))
     .all<any>();
   const changed = (results || []).map((r) => ({ ...publicTask(r), changeSeq: r.change_seq }));
   const cursor = changed.length ? Number(changed[changed.length - 1].changeSeq) : after;
-  return json({ reset: false, cursor, changed, counts: await countsFor(db, nowMs()), serverTime: nowMs() });
+  return json({ reset: false, cursor, changed, counts: await countsFor(db, nowMs(), ownerId), serverTime: nowMs() });
 }
 
 async function taskRow(db: D1Database, id: string): Promise<any | null> {
   return db.prepare("SELECT * FROM tasks WHERE id=?").bind(id).first<any>();
 }
 
-export async function getTask(env: Env, id: string, url: URL): Promise<Response> {
+export async function getTask(env: Env, id: string, url: URL, actor?: Actor | null): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
   const row = await taskRow(db, id);
   if (!row) return json({ error: "not found" }, 404);
+  if (actor && multiUserEnabled(env) && String(row.owner_user_id || '') !== actor.userId) return json({ error: "not found" }, 404);
   const limit = Math.max(1, Math.min(100, safeInt(url.searchParams.get("limit"), 50)));
   const offset = Math.max(0, safeInt(url.searchParams.get("offset"), 0));
   const runs = await db
@@ -826,7 +895,7 @@ async function saveIdempotency(db: D1Database, key: string, body: unknown, now: 
     .bind(key, JSON.stringify(body), now).run();
 }
 
-export async function taskAction(env: Env, id: string, request: Request): Promise<Response> {
+export async function taskAction(env: Env, id: string, request: Request, actor?: Actor | null): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
   if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
@@ -835,12 +904,15 @@ export async function taskAction(env: Env, id: string, request: Request): Promis
   const allowed = new Set(["read", "unread", "done", "reopen", "pin", "unpin", "snooze", "unsnooze", "mute", "unmute"]);
   if (!allowed.has(action)) return json({ error: "unknown action" }, 400);
   const requestId = typeof data.requestId === "string" ? data.requestId.slice(0, 200) : "";
-  if (requestId) {
-    const replay = await readIdempotency(db, `action:${id}:${requestId}`);
+  const ownerId = actor && multiUserEnabled(env) ? actor.userId : undefined;
+  const idemKey = requestId ? `action:${ownerId || ''}:${id}:${requestId}` : "";
+  if (idemKey) {
+    const replay = await readIdempotency(db, idemKey);
     if (replay) return replay;
   }
   const row = await taskRow(db, id);
   if (!row) return json({ error: "not found" }, 404);
+  if (ownerId !== undefined && String(row.owner_user_id || '') !== ownerId) return json({ error: "not found" }, 404);
   const now = nowMs();
   const expectedAttention = data.expectedAttentionRev === undefined ? null : Number(data.expectedAttentionRev);
   const expectedRevision = data.expectedRevision === undefined ? null : Number(data.expectedRevision);
@@ -903,7 +975,7 @@ export async function taskAction(env: Env, id: string, request: Request): Promis
     extraStatements.push(
       db.prepare("UPDATE deliveries SET state='cancelled', updated_at=? WHERE task_id=? AND state IN ('queued','sending') AND purpose NOT LIKE 'reminder:%'").bind(now, id),
       ...(await buildDeliveryStatements(env, {
-        id, server_id: row.server_id, provider: row.provider, session_id: row.session_id,
+        id, server_id: row.server_id, owner_user_id: String(row.owner_user_id || ''), provider: row.provider, session_id: row.session_id,
         project_ref: row.project_ref, title: row.title, state: row.state, run_id: row.run_id,
         attention_rev: attentionRev, done_rev: doneRev, seen_rev: seenRev, muted: Number(row.muted || 0),
         started_at: row.started_at, changed_at: now, reason: row.reason,
@@ -922,16 +994,16 @@ export async function taskAction(env: Env, id: string, request: Request): Promis
     return json({ error: "task changed", code: "conflict", task: publicTask(fresh, now) }, 409);
   }
   const statements = [
-    db.prepare("INSERT INTO task_changes(task_id,server_id,kind,revision,attention_rev,at) VALUES(?,?,?,?,?,?)")
-      .bind(id, row.server_id, `action:${action}`, nextRevision, attentionRev, now),
+    db.prepare("INSERT INTO task_changes(task_id,server_id,owner_user_id,kind,revision,attention_rev,at) VALUES(?,?,?,?,?,?,?)")
+      .bind(id, row.server_id, String(row.owner_user_id || ''), `action:${action}`, nextRevision, attentionRev, now),
     db.prepare("INSERT INTO audit(ts,actor,action,target,detail) VALUES(?,?,?,?,?)")
-      .bind(now, "fleet", `inbox.${action}`, id, JSON.stringify({ attentionRev })),
+      .bind(now, actor?.userId || "fleet", `inbox.${action}`, id, JSON.stringify({ attentionRev })),
     ...extraStatements,
   ];
   await db.batch(statements);
   const fresh = await taskRow(db, id);
-  const body = { ok: true, task: publicTask(fresh, now), counts: await countsFor(db, now), serverTime: now };
-  await saveIdempotency(db, requestId ? `action:${id}:${requestId}` : "", body, now);
+  const body = { ok: true, task: publicTask(fresh, now), counts: await countsFor(db, now, ownerId), serverTime: now };
+  await saveIdempotency(db, idemKey, body, now);
   if (action === "done" || action === "snooze" || action === "unsnooze") {
     dispatchDue(env).then(() => scheduleNextAlarm(env)).catch(() => {});
     notifyClients(env).catch(() => {});
@@ -944,6 +1016,7 @@ export async function taskOpen(
   id: string,
   request: Request,
   proxy: (server: StoredServer, path: string, method: string, body: unknown, env: Env) => Promise<Response>,
+  actor?: Actor | null,
 ): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
@@ -951,6 +1024,7 @@ export async function taskOpen(
   const data = (await request.json().catch(() => ({}))) as Record<string, any>;
   const row = await taskRow(db, id);
   if (!row) return json({ error: "not found" }, 404);
+  if (actor && multiUserEnabled(env) && String(row.owner_user_id || '') !== actor.userId) return json({ error: "not found" }, 404);
   const servers = await readServers(env.KV, env);
   const server = servers.find((s) => s.id === row.server_id);
   if (!server) return json({ error: "server is no longer registered", code: "server_missing" }, 409);
@@ -960,25 +1034,46 @@ export async function taskOpen(
     return json({ error: "invalid attention revision", code: "conflict" }, 409);
   }
   let res: Response;
-  try {
-    res = await proxy(server, "/api/agent-inbox/open", "POST", {
-      provider: row.provider,
-      sessionId: row.session_id,
-      projectRef: row.project_ref,
-      locationRef: row.location_ref,
-    }, env);
-  } catch {
-    return json({ ok: false, error: "server is unreachable", code: "server_unreachable" }, 502);
-  }
-  const payload = (await res.json().catch(() => ({}))) as Record<string, any>;
-  if (!res.ok) {
-    if (res.status === 401 || payload.code === "unauthorized" || payload.code === "totp_required") {
-      return json({ ok: false, error: "sign in to this server again", code: "server_auth_required", serverId: server.id }, 401);
+  let payload: Record<string, any> = {};
+  if (actor && multiUserEnabled(env)) {
+    const launch = await createLaunchGrant(env, actor, server.id, row.project_ref || row.location_ref || row.session_id, row.session_id);
+    if (!launch) return json({ error: "Launch storage unavailable", code: "auth_unavailable" }, 503);
+    try {
+      res = await proxy(server, "/api/fleet/scoped-launch/issue", "POST", {
+        grant_id: launch.id, user_id: actor.userId, project_id: row.project_ref || row.location_ref || "",
+        session_id: row.session_id, expires_at: launch.expiresAt,
+      }, env);
+    } catch {
+      return json({ ok: false, error: "server is unreachable", code: "server_unreachable" }, 502);
     }
-    return json(payload, res.status as any);
+    payload = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (!res.ok || typeof payload.launch_path !== "string") {
+      await recordAudit(env, actor.userId, "inbox.open", { serverId: server.id, projectId: row.project_ref, ocSessionId: row.session_id, result: "failed", detailCode: "scoped_launch_failed" });
+      if (res.status === 404 || res.status === 409) return json({ ok: false, error: "This panel does not support scoped Fleet launches", code: "scoped_launch_unsupported" }, 409);
+      return json({ ok: false, error: payload.error || "Could not open scoped session", code: payload.code || "launch_failed" }, res.status >= 500 ? 502 : res.status as any);
+    }
+    await recordAudit(env, actor.userId, "inbox.open", { serverId: server.id, projectId: row.project_ref, ocSessionId: row.session_id, result: "ok" });
+  } else {
+    try {
+      res = await proxy(server, "/api/agent-inbox/open", "POST", {
+        provider: row.provider,
+        sessionId: row.session_id,
+        projectRef: row.project_ref,
+        locationRef: row.location_ref,
+      }, env);
+    } catch {
+      return json({ ok: false, error: "server is unreachable", code: "server_unreachable" }, 502);
+    }
+    payload = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (!res.ok) {
+      if (res.status === 401 || payload.code === "unauthorized" || payload.code === "totp_required") {
+        return json({ ok: false, error: "sign in to this server again", code: "server_auth_required", serverId: server.id }, 401);
+      }
+      return json(payload, res.status as any);
+    }
   }
   const panelBase = String(payload.public_base || server.url).replace(/\/$/, "");
-  const path = payload.launch_path || payload.opencode_path || "";
+  const path = actor && multiUserEnabled(env) ? String(payload.launch_path || "") : (payload.launch_path || payload.opencode_path || "");
   const url = path.startsWith("http") ? path : panelBase + path;
   // A successful explicit handoff marks only the attention revision the user clicked.
   const targetSeen = expectedAttention !== null ? Math.min(expectedAttention, Number(row.attention_rev || 0)) : Number(row.attention_rev || 0);
@@ -987,9 +1082,12 @@ export async function taskOpen(
     await db.prepare("UPDATE tasks SET seen_rev=?, updated_at=? WHERE id=?").bind(targetSeen, now, id).run();
     await db.prepare("UPDATE deliveries SET state='cancelled', updated_at=? WHERE task_id=? AND state='queued' AND purpose IN ('notify','fallback') AND attention_rev<=?")
       .bind(now, id, targetSeen).run();
-    await db.prepare("INSERT INTO task_changes(task_id,server_id,kind,revision,attention_rev,at) VALUES(?,?,?,?,?,?)")
-      .bind(id, row.server_id, "seen:open", row.revision, row.attention_rev, now).run();
+    await db.prepare("INSERT INTO task_changes(task_id,server_id,owner_user_id,kind,revision,attention_rev,at) VALUES(?,?,?,?,?,?,?)")
+      .bind(id, row.server_id, String(row.owner_user_id || ''), "seen:open", row.revision, row.attention_rev, now).run();
     notifyClients(env).catch(() => {});
+  }
+  if (actor && multiUserEnabled(env)) {
+    try { const { touchRecentProjectForUser } = await import("./identity"); await touchRecentProjectForUser(env, actor.userId, String(row.server_id), String(row.project_ref || row.session_id), nowMs()); } catch { /* optional recent hint */ }
   }
   return json({
     ok: true,
@@ -1005,7 +1103,7 @@ export async function taskOpen(
 // ---------------------------------------------------------------------------
 // Presence / preferences / devices / push / sources
 // ---------------------------------------------------------------------------
-export async function savePresence(env: Env, request: Request, device: DeviceContext | null): Promise<Response> {
+export async function savePresence(env: Env, request: Request, device: DeviceContext | null, actor?: Actor | null): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
   const data = (await request.json().catch(() => ({}))) as Record<string, any>;
@@ -1014,34 +1112,40 @@ export async function savePresence(env: Env, request: Request, device: DeviceCon
   const focused = Boolean(data.focused);
   const last = safeInt(data.lastInteractionAt, now);
   const active = visible && focused && now - last <= 120_000;
-  const presenceId = device?.deviceId || "browser";
+  const ownerId = actor && multiUserEnabled(env) ? actor.userId : '';
+  const presenceId = ownerId ? `${ownerId}:${device?.deviceId || "browser"}` : (device?.deviceId || "browser");
   const taskId = safeText(data.taskId, 200);
+  if (taskId && multiUserEnabled(env)) {
+    const row = await taskRow(db, taskId);
+    if (!row || String(row.owner_user_id || '') !== actor?.userId) return json({ error: "not found" }, 404);
+  }
   await db
     .prepare(
-      `INSERT INTO presence(presence_id,task_id,client_id,device_id,visible,focused,visible_until,active_until,last_interaction_at,updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO presence(presence_id,owner_user_id,task_id,client_id,device_id,visible,focused,visible_until,active_until,last_interaction_at,updated_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(presence_id,task_id) DO UPDATE SET visible=excluded.visible, focused=excluded.focused,
          visible_until=excluded.visible_until, active_until=excluded.active_until,
          last_interaction_at=excluded.last_interaction_at, updated_at=excluded.updated_at`,
     )
-    .bind(presenceId, taskId, "", device?.deviceId || null, visible ? 1 : 0, focused ? 1 : 0,
+    .bind(presenceId, ownerId, taskId, "", device?.deviceId || null, visible ? 1 : 0, focused ? 1 : 0,
       visible ? now + 45_000 : 0, active ? now + 120_000 : 0, last, now)
     .run();
   return json({ ok: true });
 }
 
 const PREF_SCOPES = new Set(["global", "server", "provider", "project", "session", "device"]);
-export async function preferences(env: Env, request: Request, url: URL): Promise<Response> {
+export async function preferences(env: Env, request: Request, url: URL, actor?: Actor | null): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
+  const ownerId = actor && multiUserEnabled(env) ? actor.userId : '';
   if (request.method === "GET") {
     const scope = url.searchParams.get("scope") || "";
     const scopeId = url.searchParams.get("scopeId") || "";
     let rows;
     if (scope) {
-      rows = (await db.prepare("SELECT * FROM preferences WHERE scope=? AND scope_id=?").bind(scope, scopeId).all<any>()).results;
+      rows = (await db.prepare("SELECT * FROM preferences WHERE owner_user_id=? AND scope=? AND scope_id=?").bind(ownerId, scope, scopeId).all<any>()).results;
     } else {
-      rows = (await db.prepare("SELECT * FROM preferences ORDER BY scope,scope_id,channel").all<any>()).results;
+      rows = (await db.prepare("SELECT * FROM preferences WHERE owner_user_id=? ORDER BY scope,scope_id,channel").bind(ownerId).all<any>()).results;
     }
     return json({
       preferences: (rows || []).map((r) => ({
@@ -1059,8 +1163,8 @@ export async function preferences(env: Env, request: Request, url: URL): Promise
   if (!PREF_SCOPES.has(scope)) return json({ error: "invalid scope" }, 400);
   if (!data.settings || typeof data.settings !== "object" || Array.isArray(data.settings)) return json({ error: "settings object required" }, 400);
   const now = nowMs();
-  const existing = await db.prepare("SELECT * FROM preferences WHERE scope=? AND scope_id=? AND channel=?")
-    .bind(scope, scopeId, channel).first<any>();
+  const existing = await db.prepare("SELECT * FROM preferences WHERE owner_user_id=? AND scope=? AND scope_id=? AND channel=?")
+    .bind(ownerId, scope, scopeId, channel).first<any>();
   if (data.revision !== undefined && existing && Number(data.revision) !== Number(existing.revision)) {
     return json({ error: "preferences changed", code: "conflict" }, 409);
   }
@@ -1069,28 +1173,29 @@ export async function preferences(env: Env, request: Request, url: URL): Promise
   const revision = existing ? Number(existing.revision || 1) + 1 : 1;
   await db
     .prepare(
-      `INSERT INTO preferences(scope,scope_id,channel,settings_json,revision,updated_at) VALUES(?,?,?,?,?,?)
-       ON CONFLICT(scope,scope_id,channel) DO UPDATE SET settings_json=excluded.settings_json,
+      `INSERT INTO preferences(owner_user_id,scope,scope_id,channel,settings_json,revision,updated_at) VALUES(?,?,?,?,?,?,?)
+       ON CONFLICT(owner_user_id,scope,scope_id,channel) DO UPDATE SET settings_json=excluded.settings_json,
          revision=excluded.revision, updated_at=excluded.updated_at`,
     )
-    .bind(scope, scopeId, channel, JSON.stringify(merged), revision, now)
+    .bind(ownerId, scope, scopeId, channel, JSON.stringify(merged), revision, now)
     .run();
   return json({ ok: true, preference: { scope, scopeId, channel, settings: merged, revision, updatedAt: now } });
 }
 
-export async function devicesApi(env: Env, request: Request, url: URL): Promise<Response> {
+export async function devicesApi(env: Env, request: Request, url: URL, actor?: Actor | null): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
+  const owner = actor && multiUserEnabled(env) ? actor.userId : undefined;
   if (url.pathname === "/api/fleet/inbox/devices" && request.method === "GET") {
-    return json({ devices: await listDevices(env), vapid: rawVapid(env) });
+    return json({ devices: await listDevices(env, owner), vapid: rawVapid(env) });
   }
   const match = url.pathname.match(/^\/api\/fleet\/inbox\/devices\/([^/]+)\/revoke$/);
   if (match && request.method === "POST") {
     if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
-    const ok = await revokeDevice(env, decodeURIComponent(match[1]));
+    const ok = await revokeDevice(env, decodeURIComponent(match[1]), owner);
     if (ok) {
       await db.prepare("INSERT INTO audit(ts,actor,action,target,detail) VALUES(?,?,?,?,?)")
-        .bind(nowMs(), "fleet", "inbox.device_revoke", match[1], "").run();
+        .bind(nowMs(), actor?.userId || "fleet", "inbox.device_revoke", match[1], "").run();
     }
     return json({ ok }, ok ? 200 : 404);
   }
@@ -1105,7 +1210,7 @@ function rawVapid(env: Env): Record<string, unknown> {
   }
 }
 
-export async function pushApi(env: Env, request: Request, url: URL, device: DeviceContext | null): Promise<Response> {
+export async function pushApi(env: Env, request: Request, url: URL, device: DeviceContext | null, actor?: Actor | null): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
   if (url.pathname === "/api/fleet/inbox/push/vapid-public-key" && request.method === "GET") {
@@ -1115,6 +1220,7 @@ export async function pushApi(env: Env, request: Request, url: URL, device: Devi
   if (url.pathname === "/api/fleet/inbox/push/subscribe" && request.method === "POST") {
     if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
     if (!device) return json({ error: "enable remembered device sign-in before enabling push", code: "device_required" }, 409);
+    if (actor && multiUserEnabled(env) && device.ownerUserId !== actor.userId) return json({ error: "device belongs to another account", code: "device_mismatch" }, 403);
     const data = (await request.json().catch(() => ({}))) as Record<string, any>;
     const sub = data.subscription;
     if (!sub || typeof sub.endpoint !== "string" || !sub.keys || typeof sub.keys.p256dh !== "string" || typeof sub.keys.auth !== "string") {
@@ -1134,19 +1240,21 @@ export async function pushApi(env: Env, request: Request, url: URL, device: Devi
     const count = await db.prepare("SELECT COUNT(*) AS n FROM subscriptions WHERE device_id=? AND disabled_at IS NULL AND endpoint_hash<>?")
       .bind(device.deviceId, endpointHash).first<{ n: number }>();
     if (Number(count?.n || 0) >= 10) return json({ error: "too many subscriptions for this device" }, 400);
+    const owner = actor && multiUserEnabled(env) ? actor.userId : (device.ownerUserId || '');
     await db
       .prepare(
-        `INSERT INTO subscriptions(endpoint_hash,device_id,ciphertext,vapid_kid,created_at,updated_at,disabled_at,last_error)
-         VALUES(?,?,?,?,?,?,NULL,'')
-         ON CONFLICT(endpoint_hash) DO UPDATE SET device_id=excluded.device_id, ciphertext=excluded.ciphertext,
+        `INSERT INTO subscriptions(endpoint_hash,owner_user_id,device_id,ciphertext,vapid_kid,created_at,updated_at,disabled_at,last_error)
+         VALUES(?,?,?,?,?,?,?,NULL,'')
+         ON CONFLICT(endpoint_hash) DO UPDATE SET owner_user_id=excluded.owner_user_id, device_id=excluded.device_id, ciphertext=excluded.ciphertext,
            vapid_kid=excluded.vapid_kid, updated_at=excluded.updated_at, disabled_at=NULL, last_error=''`,
       )
-      .bind(endpointHash, device.deviceId, cipher, env.VAPID_KID || "1", now, now)
+      .bind(endpointHash, owner, device.deviceId, cipher, env.VAPID_KID || "1", now, now)
       .run();
     return json({ ok: true, endpointHash });
   }
   if (url.pathname === "/api/fleet/inbox/push/unsubscribe" && request.method === "POST") {
     if (!device) return json({ error: "device required" }, 409);
+    if (actor && multiUserEnabled(env) && device.ownerUserId !== actor.userId) return json({ error: "device belongs to another account", code: "device_mismatch" }, 403);
     const data = (await request.json().catch(() => ({}))) as { endpoint?: string };
     if (typeof data.endpoint === "string" && data.endpoint) {
       const hash = await sha256Hex(data.endpoint);
@@ -1157,6 +1265,7 @@ export async function pushApi(env: Env, request: Request, url: URL, device: Devi
   }
   if (url.pathname === "/api/fleet/inbox/push/test" && request.method === "POST") {
     if (!device) return json({ error: "device required" }, 409);
+    if (actor && multiUserEnabled(env) && device.ownerUserId !== actor.userId) return json({ error: "device belongs to another account", code: "device_mismatch" }, 403);
     const payload = {
       title: "AgentControl Fleet",
       body: "Test notification — Inbox is ready.",
@@ -1222,10 +1331,11 @@ async function sendPushToDevice(
   return { ok: sent > 0, status: sent > 0 ? "delivered" : lastStatus, sent, gone, retryable, detail: lastDetail || undefined };
 }
 
-async function readChannels(env: Env): Promise<Record<string, any>> {
+async function readChannels(env: Env, owner = ''): Promise<Record<string, any>> {
   const db = dbOf(env);
   if (!db) return {};
-  const row = await db.prepare("SELECT value FROM meta WHERE key='channels'").first<{ value: string }>();
+  const key = owner ? `channels:${owner}` : 'channels';
+  const row = await db.prepare("SELECT value FROM meta WHERE key=?").bind(key).first<{ value: string }>();
   if (!row?.value) return {};
   try {
     const plain = row.value.startsWith("enc:") ? await revealSecret(row.value, env) : row.value;
@@ -1234,19 +1344,21 @@ async function readChannels(env: Env): Promise<Record<string, any>> {
     return {};
   }
 }
-async function writeChannels(env: Env, channels: Record<string, any>): Promise<void> {
+async function writeChannels(env: Env, channels: Record<string, any>, owner = ''): Promise<void> {
   const db = dbOf(env)!;
   const raw = JSON.stringify(channels);
   const value = env.FLEET_ENC_KEY ? await protectSecret(raw, env) : raw;
-  await db.prepare("INSERT INTO meta(key,value) VALUES('channels',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-    .bind(value).run();
+  const key = owner ? `channels:${owner}` : 'channels';
+  await db.prepare("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(key, value).run();
 }
 
-export async function channelsApi(env: Env, request: Request, url: URL): Promise<Response> {
+export async function channelsApi(env: Env, request: Request, url: URL, actor?: Actor | null): Promise<Response> {
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
+  const owner = actor && multiUserEnabled(env) ? actor.userId : '';
   if (url.pathname === "/api/fleet/inbox/channels" && request.method === "GET") {
-    const c = await readChannels(env);
+    const c = await readChannels(env, owner);
     return json({
       channels: {
         push: rawVapid(env),
@@ -1260,14 +1372,14 @@ export async function channelsApi(env: Env, request: Request, url: URL): Promise
     if (url.pathname.endsWith("/test")) {
       const body = (await request.json().catch(() => ({}))) as Record<string, any>;
       const channel = String(body.channel || "");
-      const c = await readChannels(env);
+      const c = await readChannels(env, owner);
       const task = { id: "test", title: "AgentControl Fleet test", provider: "system", server_id: "fleet", state: "ready", reason: "" };
       const text = { title: "AgentControl Fleet test", body: "Test notification — Inbox is ready." };
       const result = await sendChannel(env, c, channel, text, task, 0);
       return json({ ok: result.ok, result }, result.ok ? 200 : 502);
     }
     const data = (await request.json().catch(() => ({}))) as Record<string, any>;
-    const current = await readChannels(env);
+    const current = await readChannels(env, owner);
     const next = { ...current };
     for (const name of ["telegram", "ntfy"]) {
       if (!data[name] || typeof data[name] !== "object") continue;
@@ -1286,8 +1398,8 @@ export async function channelsApi(env: Env, request: Request, url: URL): Promise
       if (!/^https:\/\//.test(String(next.ntfy.url || ""))) return json({ error: "ntfy URL must be HTTPS" }, 400);
       if (!next.ntfy.topic) return json({ error: "ntfy topic required" }, 400);
     }
-    await writeChannels(env, next);
-    return channelsApi(env, new Request(url.href), url);
+    await writeChannels(env, next, owner);
+    return channelsApi(env, new Request(url.href), url, actor);
   }
   return json({ error: "not found" }, 404);
 }
@@ -1410,7 +1522,7 @@ export async function sourcesApi(
 // Smart notification engine + delivery
 // ---------------------------------------------------------------------------
 interface TaskLike {
-  id: string; server_id: string; provider: string; session_id: string; project_ref: string;
+  id: string; server_id: string; owner_user_id?: string; provider: string; session_id: string; project_ref: string;
   title: string; state: string; run_id: string; attention_rev: number; done_rev: number; seen_rev: number;
   muted: number; started_at?: number | null; changed_at: number; reason?: string;
 }
@@ -1453,9 +1565,10 @@ async function effectivePrefs(env: Env, task: TaskLike, deviceId?: string): Prom
   ];
   if (deviceId) scopes.push(["device", deviceId]);
   let prefs = JSON.parse(JSON.stringify(DEFAULT_PREFS));
+  const owner = String(task.owner_user_id || '');
   for (const [scope, scopeId] of scopes) {
-    const row = await db.prepare("SELECT settings_json FROM preferences WHERE scope=? AND scope_id=? AND channel='global'")
-      .bind(scope, scopeId).first<{ settings_json: string }>();
+    const row = await db.prepare("SELECT settings_json FROM preferences WHERE owner_user_id=? AND scope=? AND scope_id=? AND channel='global'")
+      .bind(owner, scope, scopeId).first<{ settings_json: string }>();
     if (row?.settings_json) {
       try { prefs = mergeSettings(prefs, JSON.parse(row.settings_json)); } catch { /* ignore */ }
     }
@@ -1525,14 +1638,16 @@ async function buildDeliveryStatements(
 ): Promise<D1PreparedStatement[]> {
   const db = dbOf(env)!;
   if (task.muted) return [];
+  if (multiUserEnabled(env) && task.owner_user_id && !(await isOwnerEligible(env, task.owner_user_id, task.server_id, task.project_ref))) return [];
   const prefs = await effectivePrefs(env, task);
   const enabledChannels = new Set(Array.isArray(prefs.channels) ? prefs.channels : ["push", "telegram", "ntfy"]);
   const urgent = URGENT_KINDS.has(kind);
   let pushDevices: Array<{ id: string }> = [];
+  const ownerId = String(task.owner_user_id || '');
   if (enabledChannels.has("push")) {
     const { results } = await db
-      .prepare("SELECT id FROM devices WHERE revoked_at IS NULL ORDER BY created_at LIMIT 100")
-      .all<any>();
+      .prepare("SELECT id FROM devices WHERE revoked_at IS NULL AND (owner_user_id=? OR ?='') ORDER BY created_at LIMIT 100")
+      .bind(ownerId, ownerId).all<any>();
     pushDevices = results || [];
   }
   const pushAvailable = enabledChannels.has("push") && vaultConfigured(env) && pushDevices.length > 0;
@@ -1551,26 +1666,26 @@ async function buildDeliveryStatements(
     for (const device of pushDevices) {
       statements.push(
         db.prepare(
-          `INSERT OR IGNORE INTO deliveries(task_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
-           VALUES(?,?,?,?,?,?,'queued',?,?)`,
-        ).bind(task.id, task.attention_rev, device.id, "push", opts.purpose || "notify", pushDueAt, now, now),
+          `INSERT OR IGNORE INTO deliveries(task_id,owner_user_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,'queued',?,?)`,
+        ).bind(task.id, ownerId, task.attention_rev, device.id, "push", opts.purpose || "notify", pushDueAt, now, now),
       );
     }
   }
   if (enabledChannels.has("telegram")) {
     statements.push(
       db.prepare(
-        `INSERT OR IGNORE INTO deliveries(task_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
-         VALUES(?,?,?,?,?,?,'queued',?,?)`,
-      ).bind(task.id, task.attention_rev, "telegram", "telegram", channelPurpose, channelDueAt, now, now),
+        `INSERT OR IGNORE INTO deliveries(task_id,owner_user_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
+         VALUES(?,?,?,?,?,?,?,'queued',?,?)`,
+      ).bind(task.id, ownerId, task.attention_rev, "telegram", "telegram", channelPurpose, channelDueAt, now, now),
     );
   }
   if (enabledChannels.has("ntfy")) {
     statements.push(
       db.prepare(
-        `INSERT OR IGNORE INTO deliveries(task_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
-         VALUES(?,?,?,?,?,?,'queued',?,?)`,
-      ).bind(task.id, task.attention_rev, "ntfy", "ntfy", channelPurpose, channelDueAt, now, now),
+        `INSERT OR IGNORE INTO deliveries(task_id,owner_user_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
+         VALUES(?,?,?,?,?,?,?,'queued',?,?)`,
+      ).bind(task.id, ownerId, task.attention_rev, "ntfy", "ntfy", channelPurpose, channelDueAt, now, now),
     );
   }
   // Reminder intent (at most one per attention, controlled by preferences).
@@ -1583,9 +1698,9 @@ async function buildDeliveryStatements(
       // Reminder fanout is expanded at dispatch for push; one durable intent is enough.
       statements.push(
         db.prepare(
-          `INSERT OR IGNORE INTO deliveries(task_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
-           VALUES(?,?,?,?,?,?,'queued',?,?)`,
-        ).bind(task.id, task.attention_rev, targetId, channel, "reminder", now + after, now, now),
+          `INSERT OR IGNORE INTO deliveries(task_id,owner_user_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,'queued',?,?)`,
+        ).bind(task.id, ownerId, task.attention_rev, targetId, channel, "reminder", now + after, now, now),
       );
     }
   }
@@ -1841,6 +1956,7 @@ export async function dispatchDue(env: Env, limit = 50): Promise<{ processed: nu
     .all<any>();
   const rows = results || [];
   const channels = await readChannels(env);
+  void channels;
   const claimed: any[] = [];
   for (const row of rows) {
     const claim = await db
@@ -1851,7 +1967,7 @@ export async function dispatchDue(env: Env, limit = 50): Promise<{ processed: nu
   // Group normal ready notifications per target/channel within the grouping window.
   const groups = new Map<string, any[]>();
   for (const row of claimed) {
-    const key = `${row.target_id}\u0000${row.channel}\u0000${row.purpose}`;
+    const key = `${row.owner_user_id || ''}\u0000${row.target_id}\u0000${row.channel}\u0000${row.purpose}`;
     const list = groups.get(key) || [];
     list.push(row);
     groups.set(key, list);
@@ -1881,8 +1997,8 @@ export async function dispatchDue(env: Env, limit = 50): Promise<{ processed: nu
   }
   await scheduleNextAlarm(env);
   if (processed > 0) {
-    await db.prepare("INSERT INTO audit(ts,actor,action,target,detail) VALUES(?,?,?,?,?)")
-      .bind(now, "fleet", "inbox.dispatch", "", JSON.stringify({ processed })).run().catch(() => {});
+    try { await db.prepare("INSERT INTO audit(ts,actor,action,target,detail) VALUES(?,?,?,?,?)")
+      .bind(now, "fleet", "inbox.dispatch", "", JSON.stringify({ processed })).run(); } catch { /* best effort */ }
   }
   return { processed };
 }
@@ -1904,6 +2020,11 @@ async function deliverDigest(env: Env, rows: any[], tasks: any[], channels: Reco
   const now = nowMs();
   const first = rows[0];
   const task = tasks[0];
+  if (multiUserEnabled(env) && task?.owner_user_id && !(await isOwnerEligible(env, String(task.owner_user_id), task.server_id, task.project_ref))) {
+    for (const row of rows) await markDelivery(env, row.id, "cancelled", "owner_ineligible");
+    return;
+  }
+  if (first?.owner_user_id) channels = await readChannels(env, String(first.owner_user_id));
   const prefs = await effectivePrefs(env, task as TaskLike, first.channel === "push" ? first.target_id : undefined);
   if (prefs.enabled === false || prefs.mode === "inbox_only") {
     for (const row of rows) await markDelivery(env, row.id, "cancelled", "preferences");
@@ -1949,8 +2070,12 @@ async function deliverDigest(env: Env, rows: any[], tasks: any[], channels: Reco
 async function deliverOne(env: Env, delivery: any, channels: Record<string, any>): Promise<void> {
   const db = dbOf(env)!;
   const now = nowMs();
+  if (delivery.owner_user_id) channels = await readChannels(env, String(delivery.owner_user_id));
   const task = await taskRow(db, delivery.task_id);
   if (!task) return markDelivery(env, delivery.id, "cancelled", "task_missing");
+  if (multiUserEnabled(env) && task.owner_user_id && !(await isOwnerEligible(env, String(task.owner_user_id), task.server_id, task.project_ref))) {
+    return markDelivery(env, delivery.id, "cancelled", "owner_ineligible");
+  }
   const taskLike = task as TaskLike;
   const serverName = await serverNameFor(env, task.server_id);
   const attentionRev = Number(task.attention_rev || 0);
@@ -1994,8 +2119,9 @@ async function deliverOne(env: Env, delivery: any, channels: Record<string, any>
   }
   const deviceId = delivery.channel === "push" ? String(delivery.target_id) : undefined;
   if (delivery.channel === "push" && delivery.target_id === "reminder") {
-    // Reminder push is fanned out to all active devices.
-    const { results } = await db.prepare("SELECT id FROM devices WHERE revoked_at IS NULL").all<any>();
+    // Reminder push is fanned out to active devices for the task owner only.
+    const ownerId = String(delivery.owner_user_id || task.owner_user_id || '');
+    const { results } = await db.prepare("SELECT id FROM devices WHERE revoked_at IS NULL AND (owner_user_id=? OR ?='')").bind(ownerId, ownerId).all<any>();
     for (const dev of results || []) {
       await deliverPushTarget(env, dev.id, task, delivery, channels, undefined, serverName);
     }
@@ -2057,8 +2183,9 @@ async function deliverPushTarget(
 ): Promise<{ ok: boolean; retryable: boolean; code: string }> {
   const db = dbOf(env)!;
   const prefs = prefsMaybe || await effectivePrefs(env, task as TaskLike, deviceId);
-  const device = await db.prepare("SELECT revoked_at FROM devices WHERE id=?").bind(deviceId).first<any>();
+  const device = await db.prepare("SELECT revoked_at,owner_user_id FROM devices WHERE id=?").bind(deviceId).first<any>();
   if (!device || device.revoked_at) return { ok: false, retryable: false, code: "device_revoked" };
+  if (task.owner_user_id && device.owner_user_id && String(device.owner_user_id) !== String(task.owner_user_id)) return { ok: false, retryable: false, code: "device_owner_mismatch" };
   const payload = notificationPayload(
     task, prefs, Number(task.attention_rev || 0), await publicOrigin(env),
     serverName || await serverNameFor(env, task.server_id),
@@ -2189,11 +2316,14 @@ export async function handleInboxApi(
   url: URL,
   ctx: ExecutionContext | undefined,
   auth: InboxProxy,
+  actor?: Actor | null,
 ): Promise<Response | null> {
   const path = url.pathname;
   if (!path.startsWith("/api/fleet/inbox")) return null;
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
+  await ensureInboxSchema(db);
+  if (multiUserEnabled(env) && !actor) return json({ error: "unauthorized" }, 401);
   await rememberPublicOrigin(env, request.url);
   const device = await getDeviceContext(request, env);
   if (path === "/api/fleet/inbox/ws") {
@@ -2206,8 +2336,8 @@ export async function handleInboxApi(
     return stub.fetch(forward);
   }
   if (path === "/api/fleet/inbox/capabilities" && request.method === "GET") {
-    const ch = await readChannels(env);
-    const { results } = await db.prepare("SELECT server_id,source_id,generation,last_seq,last_contact,last_error,compat,enabled,paused FROM sources").all<any>();
+    const ch = await readChannels(env, actor && multiUserEnabled(env) ? actor.userId : '');
+    const { results } = actor && multiUserEnabled(env) && actor.role !== 'owner' ? { results: [] } : await db.prepare("SELECT server_id,source_id,generation,last_seq,last_contact,last_error,compat,enabled,paused FROM sources").all<any>();
     return json({
       contract: INBOX_CONTRACT_VERSION,
       minUi: INBOX_MIN_UI,
@@ -2226,24 +2356,54 @@ export async function handleInboxApi(
       serverTime: nowMs(),
     });
   }
-  if (path === "/api/fleet/inbox/tasks" && request.method === "GET") return listTasks(env, url);
+  if (path === "/api/fleet/inbox/tasks" && request.method === "GET") return listTasks(env, url, actor);
   if (path === "/api/fleet/inbox/diagnostics" && request.method === "GET") return inboxDiagnostics(env, url);
-  if (path === "/api/fleet/inbox/changes" && request.method === "GET") return changes(env, url);
+  if (path === "/api/fleet/inbox/changes" && request.method === "GET") return changes(env, url, actor);
   const taskMatch = path.match(/^\/api\/fleet\/inbox\/tasks\/([^/]+)(?:\/(action|open))?$/);
   if (taskMatch) {
     const id = decodeURIComponent(taskMatch[1]);
     const action = taskMatch[2] || "";
-    if (!action && request.method === "GET") return getTask(env, id, url);
-    if (action === "action" && request.method === "POST") return taskAction(env, id, request);
-    if (action === "open" && request.method === "POST") return taskOpen(env, id, request, auth.proxyAgent);
+    if (!action && request.method === "GET") return getTask(env, id, url, actor);
+    if (action === "action" && request.method === "POST") return taskAction(env, id, request, actor);
+    if (action === "open" && request.method === "POST") return taskOpen(env, id, request, auth.proxyAgent, actor);
   }
-  if (path === "/api/fleet/inbox/presence" && request.method === "POST") return savePresence(env, request, device);
-  if (path === "/api/fleet/inbox/preferences") return preferences(env, request, url);
-  if (path === "/api/fleet/inbox/devices" || path.startsWith("/api/fleet/inbox/devices/")) return devicesApi(env, request, url);
-  if (path === "/api/fleet/inbox/push/vapid-public-key" || path.startsWith("/api/fleet/inbox/push/")) return pushApi(env, request, url, device);
-  if (path === "/api/fleet/inbox/channels" || path === "/api/fleet/inbox/channels/test") return channelsApi(env, request, url);
+  if (path === "/api/fleet/inbox/presence" && request.method === "POST") return savePresence(env, request, device, actor);
+  if (path === "/api/fleet/inbox/preferences") return preferences(env, request, url, actor);
+  if (path === "/api/fleet/inbox/devices" || path.startsWith("/api/fleet/inbox/devices/")) return devicesApi(env, request, url, actor);
+  if (path === "/api/fleet/inbox/push/vapid-public-key" || path.startsWith("/api/fleet/inbox/push/")) return pushApi(env, request, url, device, actor);
+  if (path === "/api/fleet/inbox/channels" || path === "/api/fleet/inbox/channels/test") return channelsApi(env, request, url, actor);
   if (path === "/api/fleet/inbox/sources" || path.startsWith("/api/fleet/inbox/sources/")) {
     return sourcesApi(env, request, url, auth.proxyAgent);
   }
   return json({ error: "not found" }, 404);
+}
+
+
+export async function handleGrantValidation(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+  const contentLength = Number(request.headers.get("Content-Length") || "0");
+  if (contentLength > 8192) return json({ error: "payload too large" }, 413);
+  const bodyBytes = new Uint8Array(await request.arrayBuffer());
+  if (bodyBytes.byteLength > 8192) return json({ error: "payload too large" }, 413);
+  const verified = await verifySignedRequest(request, env, bodyBytes, "/api/agent-inbox/v1/validate-grant");
+  if (!verified.ok) return json({ error: verified.code, code: verified.code }, verified.status);
+  if (!env.DB) return json({ ok: true, valid: false, reason: "auth_unavailable" });
+  let body: any;
+  try { body = JSON.parse(new TextDecoder().decode(bodyBytes)); } catch { return json({ error: "invalid json" }, 400); }
+  const grantId = safeText(body?.grantId || body?.grant_id, 120);
+  if (!grantId) return json({ ok: true, valid: false, reason: "missing_grant" });
+  const grant = await env.DB.prepare("SELECT * FROM launch_grants WHERE id=?").bind(grantId).first<any>();
+  if (!grant || grant.revoked_at || Number(grant.expires_at) <= nowMs()) return json({ ok: true, valid: false, reason: "grant_invalid" });
+  if (body?.serverId && String(body.serverId) !== String(grant.server_id)) return json({ ok: true, valid: false, reason: "wrong_server" });
+  if (body?.projectId && String(body.projectId) !== String(grant.project_id)) return json({ ok: true, valid: false, reason: "wrong_project" });
+  if (body?.sessionId && String(body.sessionId) !== String(grant.oc_session_id || "")) return json({ ok: true, valid: false, reason: "wrong_session" });
+  const session = await env.DB.prepare(
+    "SELECT id FROM user_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>? AND auth_epoch=? AND scope_version=?",
+  ).bind(grant.session_id, grant.user_id, nowMs(), grant.auth_epoch, grant.scope_version).first<any>();
+  if (!session) return json({ ok: true, valid: false, reason: "session_revoked" });
+  const user = await env.DB.prepare("SELECT id,role,status,auth_epoch,scope_version FROM users WHERE id=?").bind(grant.user_id).first<any>();
+  if (!user || user.status !== "active" || Number(user.auth_epoch) !== Number(grant.auth_epoch) || Number(user.scope_version) !== Number(grant.scope_version)) return json({ ok: true, valid: false, reason: "user_changed" });
+  const eligible = await isOwnerEligible(env, grant.user_id, grant.server_id, grant.project_id);
+  if (!eligible) return json({ ok: true, valid: false, reason: "grant_ineligible" });
+  return json({ ok: true, valid: true, userId: grant.user_id, role: user.role, projectId: grant.project_id, sessionId: grant.oc_session_id || "", expiresAt: grant.expires_at });
 }

@@ -33,6 +33,64 @@
     function healthReasonLabel(code) {
       return HEALTH_REASON_LABELS[code] || 'Unclassified warning — view details';
     }
+    let serverSort = (() => { try { return localStorage.getItem('fleet-server-sort') || 'name'; } catch (_) { return 'name'; } })();
+    function setServerSort(value) {
+      serverSort = value || 'name';
+      try { localStorage.setItem('fleet-server-sort', serverSort); } catch (_) {}
+      if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
+    }
+    function ringColor(kind, value, server) {
+      const reasons = server?.health?.reasons || [];
+      if (kind === 'disk') {
+        if (reasons.some(r => r.code === 'disk_critical')) return 'var(--red)';
+        if (reasons.some(r => r.code === 'disk_warning')) return 'var(--yellow)';
+      }
+      const bounds = kind === 'cpu' ? [50, 75, 90] : [60, 75, 90];
+      if (value >= bounds[2]) return 'var(--red)';
+      if (value >= bounds[1]) return 'var(--yellow)';
+      if (value >= bounds[0]) return 'var(--accent)';
+      return 'var(--muted)';
+    }
+    function metricRing(kind, value, server, detail = '') {
+      const label = kind === 'cpu' ? 'CPU' : kind === 'ram' ? 'RAM' : 'Disk';
+      if (server?.paused || typeof value !== 'number' || !Number.isFinite(value)) {
+        return `<span class="metric-ring missing" role="img" aria-label="${esc(label)} unavailable" title="${esc(label)} unavailable">—</span>`;
+      }
+      const pct = Math.max(0, Math.min(100, value));
+      const title = `${label} ${Math.round(pct)}%${detail ? ` · ${detail}` : ''}`;
+      return `<span class="metric-ring" tabindex="0" role="img" aria-label="${esc(title)}" title="${esc(title)}"><span class="ring-graphic" style="--ring-pct:${pct};--ring-color:${ringColor(kind, pct, server)}"><span class="ring-center">${Math.round(pct)}%</span></span></span>`;
+    }
+    function diskDetail(sm) {
+      const parts = [];
+      if (sm?.disk_used) parts.push(`used ${sm.disk_used}`);
+      if (sm?.disk_free) parts.push(`free ${sm.disk_free}`);
+      if (sm?.disk_total) parts.push(`total ${sm.disk_total}`);
+      return parts.join(' / ');
+    }
+    function healthRank(server) {
+      if (server.paused) return -1;
+      const severity = server.health?.severity || server.health?.status;
+      if (severity === 'critical' || server.condition === 'critical' || server.condition === 'degraded') return 4;
+      if (severity === 'warning' || server.condition === 'warning') return 3;
+      if (severity === 'unknown' || !server.online || server.health?.stale) return 2;
+      return 1;
+    }
+    function sortServers(servers) {
+      const copy = [...servers];
+      const missingLast = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+      copy.sort((a, b) => {
+        if (serverSort === 'name') return String(a.name || '').localeCompare(String(b.name || '')) || String(a.id).localeCompare(String(b.id));
+        if (serverSort === 'health') return healthRank(b) - healthRank(a) || String(a.name || '').localeCompare(String(b.name || '')) || String(a.id).localeCompare(String(b.id));
+        const key = serverSort === 'cpu' ? 'cpu' : serverSort === 'ram' ? 'ram' : 'disk';
+        const av = missingLast(a.summary?.[key]);
+        const bv = missingLast(b.summary?.[key]);
+        if (av === null && bv === null) return String(a.name || '').localeCompare(String(b.name || '')) || String(a.id).localeCompare(String(b.id));
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return bv - av || String(a.name || '').localeCompare(String(b.name || '')) || String(a.id).localeCompare(String(b.id));
+      });
+      return copy;
+    }
     function reasonLevel(group) {
       const sev = (group.servers || []).reduce((max, s) => ['critical','warning','unknown','ok'].indexOf(s.severity) < ['critical','warning','unknown','ok'].indexOf(max) ? s.severity : max, 'ok');
       return group.level === 'error' || sev === 'critical' ? 'error' : 'warn';
@@ -46,7 +104,7 @@
       document.getElementById('overview-stats').innerHTML = `
         <div class="stat"><div class="label">Online</div><div class="value">${ov.online ?? 0}</div></div>
         <div class="stat"><div class="label">Offline</div><div class="value">${ov.offline ?? 0}</div></div>
-        <div class="stat"><div class="label">Workers</div><div class="value">${ov.workers ?? 0}</div></div>
+        ${cursorEnabled() ? `<div class="stat"><div class="label">Workers</div><div class="value">${ov.workers ?? 0}</div></div>` : ''}
         <div class="stat"><div class="label">Proxy issues</div><div class="value">${ov.proxyIssues ?? 0}</div></div>
         <div class="stat"><div class="label">Healthy</div><div class="value">${ov.healthy ?? 0}</div></div>
         <div class="stat"><div class="label">Paused</div><div class="value">${ov.paused ?? 0}</div></div>`;
@@ -92,36 +150,39 @@
 
     function renderRecentProjects(data) {
       const searching = Boolean(normalizeSearch(projectSearch));
+      const all = collectAllProjects(data);
       let items;
       if (searching) {
-        items = collectAllProjects(data).filter(p => matchesProjectSearch(p.project, p.serverName, projectSearch));
+        items = all.filter(p => matchesProjectSearch(p.project, p.serverName, projectSearch));
       } else if (showAllProjects) {
-        items = collectAllProjects(data);
+        items = all;
       } else {
-        items = [...(data.recentProjects || [])].sort((a, b) => activityTs(b.touchedAt) - activityTs(a.touchedAt));
+        items = all.slice(0, 5);
       }
+      document.querySelectorAll('#recent-section [data-cursor-col]').forEach(el => el.classList.toggle('hidden', !cursorEnabled()));
       const tbody = document.getElementById('recent-projects');
       const titleEl = document.getElementById('projects-section-title');
       const hintEl = document.getElementById('project-search-hint');
-      if (titleEl) titleEl.textContent = searching ? 'Search results' : (showAllProjects ? 'All projects' : 'Recent projects');
+      if (titleEl) titleEl.textContent = searching ? 'Search results' : (showAllProjects ? `All projects (${all.length})` : 'Recent projects');
       if (hintEl) {
         hintEl.textContent = searching
           ? `${items.length} match${items.length === 1 ? '' : 'es'} across all servers`
           : '';
       }
       const toggleBtn = document.getElementById('toggle-all-projects');
-      if (toggleBtn) toggleBtn.classList.toggle('hidden', searching);
+      if (toggleBtn) {
+        toggleBtn.classList.toggle('hidden', searching);
+        toggleBtn.textContent = showAllProjects ? 'Show recent 5' : `All projects (${all.length})`;
+      }
       if (!items.length) {
         const msg = searching
           ? `No projects match “${esc(projectSearch)}”`
           : 'No recent projects yet';
-        tbody.innerHTML = `<tr><td colspan="4" class="sub">${msg}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${cursorEnabled() ? 2 : 1}" class="sub">${msg}</td></tr>`;
         return;
       }
       tbody.innerHTML = items.map(renderProjectRow).join('');
-      if (toggleBtn && !searching) toggleBtn.textContent = showAllProjects ? 'Show recent 10' : 'All projects';
     }
-
     function proxyBadge(s) {
       const p = s.proxy;
       if (!p) return '—';
@@ -186,49 +247,61 @@
       const filters={'All':()=>true,'Needs attention':s=>!s.paused&&(!s.online||s.condition&&s.condition!=='healthy'||['warning','critical'].includes(s.health?.status)),
         'Offline':s=>s.condition==='offline','Sign in':s=>s.auth_required||s.error==='credential_error',
         'Backup':s=>s.health?.checks?.some(c=>c.key==='backup'&&['critical','warning'].includes(c.status)),
-        'Updates':s=>s.health?.checks?.some(c=>c.key==='update'&&c.status!=='ok'),'Paused':s=>s.paused};
+        'Updates':s=>s.health?.checks?.some(c=>c.key==='update'&&c.status!=='ok')||s.health?.updateAvailable===true,'Paused':s=>s.paused};
       const control=document.getElementById('status-filter'),selected=control.value||'All';
       control.innerHTML=Object.entries(filters).map(([k,v])=>`<option value="${k}">${k} (${servers.filter(v).length})</option>`).join('');
-      control.value=selected;servers=servers.filter(filters[selected]);
+      control.value=selected;
+      servers=servers.filter(filters[selected]);
       if (selectedHealthReason) servers=servers.filter(s=>(s.health?.reasons||[]).some(r=>r.code===selectedHealthReason));
-      servers=[...servers].sort((a,b)=>Number(filters['Needs attention'](b))-Number(filters['Needs attention'](a)));
+      servers=sortServers(servers);
+      const sortControl=document.getElementById('server-sort');
+      if (sortControl) sortControl.value=serverSort;
+      const showCursor=cursorEnabled();
+      document.querySelectorAll('[data-cursor-col]').forEach(el=>el.classList.toggle('hidden', !showCursor));
       const tbody = document.getElementById('servers-table');
+      const colCount = showCursor ? 11 : 10;
       if (!servers.length) {
-        tbody.innerHTML = '<tr><td colspan="11" class="sub">No servers — click Add server</td></tr>';
+        tbody.innerHTML = `<tr><td colspan="${colCount}" class="sub">No servers — click Add server</td></tr>`;
         return;
       }
       tbody.innerHTML = servers.map(s => {
         const sm = s.summary || {};
         const host = s.hostname ? `${esc(s.hostname)}` : '—';
         const ip = s.ip ? `<span class="sub"> · ${esc(s.ip)}</span>` : '';
-        const ver = s.version ? `v${esc(s.version)}` : '—';
+        const ver = s.version ? `v${esc(s.version)}${s.health?.updateAvailable ? ' <span class="badge info">update</span>' : ''}` : '—';
         const badge = serverStatusBadge(s);
         const pauseLabel = s.paused ? 'Resume' : 'Pause';
         const pauseClass = s.paused ? 'btn-primary' : 'btn-warn';
-        return `<tr class="server-row${s.paused ? ' paused' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
+        const critical = healthRank(s) >= 4;
+        return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
           <td><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}</td>
           <td>${host}${ip}<br><a class="link sub" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(s.url)}</a></td>
           <td>${ver}</td>
           <td>${healthCell(s)}</td>
-          <td>${s.paused ? '—' : (sm.cpu != null ? sm.cpu + '%' : '—')}</td>
-          <td>${s.paused ? '—' : (sm.ram != null ? sm.ram + '%' : '—')}</td>
-          <td>${s.paused ? '—' : formatDiskSummary(sm)}</td>
+          <td>${metricRing('cpu', sm.cpu, s)}</td>
+          <td>${metricRing('ram', sm.ram, s)}</td>
+          <td>${metricRing('disk', sm.disk, s, diskDetail(sm))}</td>
           <td>${s.paused ? '—' : (sm.disk_io != null ? sm.disk_io + '%' : '—')}</td>
-          <td>${s.paused ? '—' : (sm.workers ?? 0)}</td>
+          ${showCursor ? `<td>${s.paused || s.features?.cursor_enabled === false ? '—' : (sm.workers ?? 0)}</td>` : ''}
           <td>${s.paused ? '—' : proxyBadge(s)}</td>
           <td>
             <span class="btn-group">
               <button class="btn btn-ghost btn-sm" type="button" data-open="${esc(s.id)}">Details</button>
-              <button class="btn btn-ghost btn-sm" type="button" data-reauth="${esc(s.id)}">Re-authenticate</button>
-              <button class="btn ${pauseClass} btn-sm" type="button" data-pause="${esc(s.id)}">${pauseLabel}</button>
-              <button class="btn btn-danger btn-sm" type="button" data-delete="${esc(s.id)}">Delete</button>
+              <details class="row-menu" onclick="event.stopPropagation()">
+                <summary aria-label="More actions for ${esc(s.name)}">⋯</summary>
+                <div class="menu-items">
+                  <button class="btn btn-ghost btn-sm" type="button" data-reauth="${esc(s.id)}">Re-authenticate</button>
+                  <button class="btn ${pauseClass} btn-sm" type="button" data-pause="${esc(s.id)}">${pauseLabel}</button>
+                  <button class="btn btn-danger btn-sm" type="button" data-delete="${esc(s.id)}">Delete</button>
+                </div>
+              </details>
             </span>
           </td>
         </tr>`;
       }).join('');
       tbody.querySelectorAll('.server-row').forEach(row => {
         row.addEventListener('click', (e) => {
-          if (e.target.closest('button,a')) return;
+          if (e.target.closest('button,a,summary,.row-menu')) return;
           openServerModal(row.dataset.server);
         });
       });
@@ -245,25 +318,26 @@
         btn.addEventListener('click', e => { e.stopPropagation(); openReauthModal(btn.dataset.reauth); });
       });
     }
-
     function renderServerModalProjects(s) {
       const q = normalizeSearch(projectSearch);
+      const showCursor = cursorEnabledFor(s.id);
       const folders = (s.folders || []).filter(f => matchesProjectSearch(f.name, s.name, projectSearch));
       const rows = folders.map(f => {
         const actions = renderProjectActions(s.id, f);
-        const badge = !enabled(s.id,'cursor')?'—':`<span class="badge ${f.running ? 'run' : ''}">${f.running ? 'on' : 'off'}</span>`;
+        const status = showCursor ? `<td><span class="badge ${f.running ? 'run' : ''}">${f.running ? 'on' : 'off'}</span></td>` : '';
         return `<tr>
           <td><div class="project-cell"><span class="btn-group">${actions}</span><span class="project-cell-name">${esc(f.name)}</span></div></td>
           <td>${esc(s.name)}</td>
           <td>${esc(f.touched_relative || f.mtime_relative || '—')}</td>
-          <td>${badge}</td>
+          ${status}
         </tr>`;
       }).join('');
+      const headers = `<tr><th>Project</th><th>Server</th><th>Last activity</th>${showCursor ? '<th>Status</th>' : ''}</tr>`;
+      const cols = showCursor ? 4 : 3;
       document.getElementById('server-modal-projects').innerHTML = rows
-        ? `<table class="projects-table"><thead><tr><th>Project</th><th>Server</th><th>Last activity</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`
+        ? `<table class="projects-table"><thead>${headers}</thead><tbody>${rows}</tbody></table>`
         : (q ? `<p class="sub">No projects match “${esc(projectSearch)}”</p>` : '<p class="sub">No projects</p>');
     }
-
     function openServerModal(id) {
       const s = (lastSnapshot?.servers || []).find(x => x.id === id);
       if (!s) return;
@@ -273,10 +347,10 @@
       document.getElementById('server-modal-url').textContent = s.url + (s.ip ? ' · ' + s.ip : '');
       const sm = s.summary || {};
       document.getElementById('server-modal-metrics').innerHTML = `
-        <div class="chart-box"><h3>CPU</h3><div>${sm.cpu ?? '—'}% · load ${sm.load_pct ?? '—'}%</div></div>
-        <div class="chart-box"><h3>RAM</h3><div>${sm.ram ?? '—'}%</div></div>
-        <div class="chart-box"><h3>Disk</h3><div>${formatDiskSummary(sm)}</div><div class="sub">IO busy: ${sm.disk_io != null ? sm.disk_io + '%' : '—'}</div></div>
-        <div class="chart-box"><h3>Workers</h3><div>${sm.workers ?? 0} / ${sm.projects ?? 0} projects</div></div>`;
+        <div class="chart-box"><h3>CPU</h3><div class="btn-group">${metricRing('cpu', sm.cpu, s)} <span>load ${sm.load_pct ?? '—'}%</span></div></div>
+        <div class="chart-box"><h3>RAM</h3><div>${metricRing('ram', sm.ram, s)}</div></div>
+        <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div><div class="sub">IO busy: ${sm.disk_io != null ? sm.disk_io + '%' : '—'}</div></div>
+        ${cursorEnabled() ? `<div class="chart-box"><h3>Workers</h3><div>${sm.workers ?? 0} / ${sm.projects ?? 0} projects</div></div>` : ''}`;
       renderServerModalProjects(s);
       document.getElementById('server-modal').classList.remove('hidden');
     }
@@ -288,7 +362,7 @@
 
     function renderSnapshot(data, fromCache = false) {
       if(modalServer){const active=data.servers?.find(s=>s.id===modalServer.id);if(active){modalServer=active;renderServerModalProjects(active);field('copy-from').hidden=active.paused||!active.online||active.features?.opencode_enabled===false;}else closeServerModal();}
-      if(!lastSnapshot&&localStorage.rollout)watchRollout(localStorage.rollout);
+      if(!lastSnapshot&&getRolloutId())watchRollout(getRolloutId());
       lastSnapshot = data;
       if (typeof sharedMetadataChanged === 'function') sharedMetadataChanged();
       renderOverview(data);
@@ -354,10 +428,10 @@
       polling=true;
       try{
         const run=async()=>{
-          const last=Number(localStorage.getItem('fleet-sampled')||0);
+          const last=Number(localStorage.getItem(SAMPLE_KEY)||0);
           if(Date.now()-last<55000&&lastSnapshot){const local=loadLocalCache();if(local)renderSnapshot(local,true);return;}
           await sampleFleet();
-          if(lastSnapshot)localStorage.setItem('fleet-sampled',String(Date.now()));
+          if(lastSnapshot)localStorage.setItem(SAMPLE_KEY,String(Date.now()));
         };
         if(navigator.locks)await navigator.locks.request('fleet-sample',run);else await run();
       }finally{polling=false;startPoll();}

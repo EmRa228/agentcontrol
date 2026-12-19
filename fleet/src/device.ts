@@ -1,6 +1,6 @@
 // Per-device short-lived sessions + rotating opaque refresh tokens stored in D1.
 import type { Env } from "./index";
-import { databaseFor } from "./inbox_store";
+import { databaseFor, ensureInboxSchema } from "./inbox_store";
 
 export const DEVICE_SESSION_COOKIE = "__Host-fleet_device_session";
 export const DEVICE_REFRESH_COOKIE = "__Host-fleet_device_refresh";
@@ -9,6 +9,7 @@ export const DEVICE_REFRESH_TTL_SECONDS = 365 * 24 * 60 * 60;
 export const DEVICE_REFRESH_GRACE_MS = 10_000;
 
 export interface DeviceAuthResult {
+  ownerUserId: string;
   deviceId: string;
   familyId: string;
   sessionToken: string;
@@ -21,6 +22,8 @@ export interface DeviceContext {
   deviceId: string;
   familyId: string;
   sessionToken: string;
+  ownerUserId: string;
+  authEpoch: number;
 }
 
 function b64url(bytes: Uint8Array): string {
@@ -99,9 +102,11 @@ export async function createDeviceSession(
   env: Env,
   request: Request,
   label: string,
+  ownerUserId = "",
 ): Promise<DeviceAuthResult | null> {
   const db = inboxDb(env);
   if (!db) return null;
+  await ensureInboxSchema(db);
   const now = Date.now();
   const deviceId = "dev_" + randomToken(12);
   const familyId = "fam_" + randomToken(12);
@@ -110,14 +115,15 @@ export async function createDeviceSession(
   const deviceLabel = (label || "Personal device").trim().slice(0, 120) || "Personal device";
   const ua = (request.headers.get("User-Agent") || "").slice(0, 400);
   await db.batch([
-    db.prepare("INSERT INTO devices(id,label,user_agent,created_at,last_used,last_seen) VALUES(?,?,?,?,?,?)")
-      .bind(deviceId, deviceLabel, ua, now, now, now),
-    db.prepare("INSERT INTO device_sessions(token_hash,device_id,family_id,created_at,expires_at,last_seen) VALUES(?,?,?,?,?,?)")
-      .bind(await sha256Hex(sessionToken), deviceId, familyId, now, now + DEVICE_SESSION_TTL_SECONDS * 1000, now),
-    db.prepare("INSERT INTO refresh_tokens(token_hash,device_id,family_id,generation,created_at,expires_at) VALUES(?,?,?,?,?,?)")
-      .bind(await sha256Hex(refreshToken), deviceId, familyId, 1, now, now + DEVICE_REFRESH_TTL_SECONDS * 1000),
+    db.prepare("INSERT INTO devices(id,owner_user_id,label,user_agent,created_at,last_used,last_seen) VALUES(?,?,?,?,?,?,?)")
+      .bind(deviceId, ownerUserId, deviceLabel, ua, now, now, now),
+    db.prepare("INSERT INTO device_sessions(token_hash,owner_user_id,device_id,family_id,created_at,expires_at,last_seen) VALUES(?,?,?,?,?,?,?)")
+      .bind(await sha256Hex(sessionToken), ownerUserId, deviceId, familyId, now, now + DEVICE_SESSION_TTL_SECONDS * 1000, now),
+    db.prepare("INSERT INTO refresh_tokens(token_hash,owner_user_id,device_id,family_id,generation,created_at,expires_at) VALUES(?,?,?,?,?,?,?)")
+      .bind(await sha256Hex(refreshToken), ownerUserId, deviceId, familyId, 1, now, now + DEVICE_REFRESH_TTL_SECONDS * 1000),
   ]);
   return {
+    ownerUserId,
     deviceId,
     familyId,
     sessionToken,
@@ -129,16 +135,17 @@ export async function createDeviceSession(
 export async function getDeviceContext(request: Request, env: Env): Promise<DeviceContext | null> {
   const db = inboxDb(env);
   if (!db) return null;
+  await ensureInboxSchema(db);
   const token = cookieValue(request, DEVICE_SESSION_COOKIE);
   if (!token) return null;
   const hash = await sha256Hex(token);
   const row = await db
     .prepare(
-      `SELECT s.device_id, s.family_id, s.expires_at, d.revoked_at
+      `SELECT s.device_id, s.family_id, s.expires_at, s.owner_user_id, d.owner_user_id AS device_owner, d.auth_epoch, d.revoked_at
        FROM device_sessions s JOIN devices d ON d.id=s.device_id WHERE s.token_hash=?`,
     )
     .bind(hash)
-    .first<{ device_id: string; family_id: string; expires_at: number; revoked_at: number | null }>();
+    .first<{ device_id: string; family_id: string; expires_at: number; owner_user_id: string; device_owner: string; auth_epoch: number; revoked_at: number | null }>();
   const now = Date.now();
   if (!row) return null;
   if (row.revoked_at || row.expires_at <= now) {
@@ -149,7 +156,7 @@ export async function getDeviceContext(request: Request, env: Env): Promise<Devi
     .prepare("UPDATE devices SET last_used=?, last_seen=? WHERE id=? AND (last_seen IS NULL OR last_seen<?)")
     .bind(now, now, row.device_id, now - 5 * 60 * 1000)
     .run();
-  return { kind: "device", deviceId: row.device_id, familyId: row.family_id, sessionToken: token };
+  return { kind: "device", deviceId: row.device_id, familyId: row.family_id, sessionToken: token, ownerUserId: String(row.owner_user_id || row.device_owner || ''), authEpoch: Number(row.auth_epoch || 1) };
 }
 
 async function revokeFamily(env: Env, familyId: string, revokeDevice = false): Promise<void> {
@@ -210,8 +217,8 @@ export async function refreshDeviceSession(env: Env, request: Request): Promise<
         const sessionToken = randomToken(32);
         await db.batch([
           db.prepare("DELETE FROM device_sessions WHERE device_id=?").bind(row.device_id),
-          db.prepare("INSERT INTO device_sessions(token_hash,device_id,family_id,created_at,expires_at,last_seen) VALUES(?,?,?,?,?,?)")
-            .bind(await sha256Hex(sessionToken), row.device_id, row.family_id, now, now + DEVICE_SESSION_TTL_SECONDS * 1000, now),
+          db.prepare("INSERT INTO device_sessions(token_hash,owner_user_id,device_id,family_id,created_at,expires_at,last_seen) VALUES(?,?,?,?,?,?,?)")
+            .bind(await sha256Hex(sessionToken), String(row.owner_user_id || ''), row.device_id, row.family_id, now, now + DEVICE_SESSION_TTL_SECONDS * 1000, now),
         ]);
         return {
           ok: true,
@@ -249,10 +256,10 @@ export async function refreshDeviceSession(env: Env, request: Request): Promise<
   }
   await db.batch([
     db.prepare("DELETE FROM device_sessions WHERE device_id=?").bind(row.device_id),
-    db.prepare("INSERT INTO device_sessions(token_hash,device_id,family_id,created_at,expires_at,last_seen) VALUES(?,?,?,?,?,?)")
-      .bind(await sha256Hex(newSession), row.device_id, row.family_id, now, now + DEVICE_SESSION_TTL_SECONDS * 1000, now),
-    db.prepare("INSERT INTO refresh_tokens(token_hash,device_id,family_id,generation,created_at,expires_at) VALUES(?,?,?,?,?,?)")
-      .bind(newHash, row.device_id, row.family_id, Number(row.generation || 1) + 1, now, now + DEVICE_REFRESH_TTL_SECONDS * 1000),
+    db.prepare("INSERT INTO device_sessions(token_hash,owner_user_id,device_id,family_id,created_at,expires_at,last_seen) VALUES(?,?,?,?,?,?,?)")
+      .bind(await sha256Hex(newSession), String(row.owner_user_id || ''), row.device_id, row.family_id, now, now + DEVICE_SESSION_TTL_SECONDS * 1000, now),
+    db.prepare("INSERT INTO refresh_tokens(token_hash,owner_user_id,device_id,family_id,generation,created_at,expires_at) VALUES(?,?,?,?,?,?,?)")
+      .bind(newHash, String(row.owner_user_id || ''), row.device_id, row.family_id, Number(row.generation || 1) + 1, now, now + DEVICE_REFRESH_TTL_SECONDS * 1000),
     db.prepare("UPDATE devices SET last_used=? WHERE id=?").bind(now, row.device_id),
   ]);
   return {
@@ -277,13 +284,13 @@ export async function revokeCurrentDevice(request: Request, env: Env): Promise<b
   return true;
 }
 
-export async function revokeDevice(env: Env, deviceId: string): Promise<boolean> {
+export async function revokeDevice(env: Env, deviceId: string, ownerUserId?: string): Promise<boolean> {
   const db = inboxDb(env);
   if (!db) return false;
   const now = Date.now();
   const result = await db
-    .prepare("UPDATE devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL")
-    .bind(now, deviceId)
+    .prepare("UPDATE devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL" + (ownerUserId !== undefined ? " AND owner_user_id=?" : ""))
+    .bind(...(ownerUserId !== undefined ? [now, deviceId, ownerUserId] : [now, deviceId]))
     .run();
   if (!result.meta.changes) return false;
   await db.batch([
@@ -313,15 +320,17 @@ export async function revokeAllDeviceAuth(env: Env): Promise<number> {
   return Number(countRow?.n || 0);
 }
 
-export async function listDevices(env: Env): Promise<Array<Record<string, unknown>>> {
+export async function listDevices(env: Env, ownerUserId?: string): Promise<Array<Record<string, unknown>>> {
   const db = inboxDb(env);
   if (!db) return [];
+  const filter = ownerUserId !== undefined ? 'WHERE d.owner_user_id=?' : '';
   const { results } = await db
     .prepare(
-      `SELECT d.id,d.label,d.user_agent,d.created_at,d.last_used,d.last_seen,d.revoked_at,
+      `SELECT d.id,d.owner_user_id,d.label,d.user_agent,d.created_at,d.last_used,d.last_seen,d.revoked_at,
        (SELECT COUNT(*) FROM subscriptions s WHERE s.device_id=d.id AND s.disabled_at IS NULL) AS subscriptions
-       FROM devices d ORDER BY d.created_at DESC LIMIT 100`,
+       FROM devices d ${filter} ORDER BY d.created_at DESC LIMIT 100`,
     )
+    .bind(...(ownerUserId !== undefined ? [ownerUserId] : []))
     .all();
   return results || [];
 }

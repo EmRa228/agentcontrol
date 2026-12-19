@@ -122,7 +122,9 @@ into independent systemd services for workers/OpenCode; drain legacy processes
 before enabling), `AC_TARGET`/`AC_JOB_ID`/`AC_ISOLATED` (set by the panel for the
 isolated updater), `AC_REVISION`/`AC_BINARY_HASH` (candidate staging checks).
 
-Fleet Worker variables (operator-only, not exposed through API): `REGISTRY`
+Fleet Worker variables (operator-only, not exposed through API): `MULTIUSER`
+(multi-user gate; default off; requires registry D1 and `0003_multiuser.sql`),
+`FLEET_BOOTSTRAP_TOKEN` (operator bootstrap), `REGISTRY`
 (`kv` default, `freeze`, `d1`, `rotate`), `KEY_VERSION`, `PREVIOUS_ENC_KEY`,
 `REGISTRY_OPERATION` (`verify`/`apply`, or `export-verify`/`export-apply` for
 D1→KV rollback sync; under `rotate` only `verify`/`apply` are valid),
@@ -233,6 +235,10 @@ Fleet Worker bindings/secret values:
   real Web Push (RFC 8291/8292) configuration. Use `wrangler secret put` for the
   private key/subject and keep `VAPID_PUBLIC_KEY` available to the UI. Missing
   VAPID disables Push cleanly while Inbox/Telegram/ntfy remain available.
+- Multi-user enables per-user Inbox deliveries/channels/devices, `0003_multiuser.sql`,
+  `migrations/inbox/0002_multiuser.sql` (or automatic idempotent schema check),
+  and scoped panel launch cookies (`ac_scoped`). `CLOUDFLARE_D1_DATABASE_ID` is
+  optional CI binding setup for the registry DB; never commit the ID.
 - `FLEET_ENC_KEY` is mandatory for pairing source secrets, push subscriptions and
   rotating refresh-token replacement values; without it those endpoints return
   `encryption_key_required` rather than storing plaintext.

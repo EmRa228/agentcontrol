@@ -121,7 +121,7 @@ jobs:
           CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || 'agentcontrol-fleet' }}
         run: |
           set -euo pipefail
-          for file in migrations/0001_registry.sql migrations/0002_rollout_guard.sql; do
+          for file in migrations/0001_registry.sql migrations/0002_rollout_guard.sql migrations/0003_multiuser.sql; do
             npx wrangler d1 execute "$CLOUDFLARE_D1_DATABASE_NAME" --file "$file" --remote
           done
 

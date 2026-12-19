@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS events (
   source_id TEXT NOT NULL,
   generation INTEGER NOT NULL,
   seq INTEGER NOT NULL,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   task_id TEXT,
   run_id TEXT,
   kind TEXT NOT NULL,
@@ -54,6 +55,7 @@ END;
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   server_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   provider TEXT NOT NULL DEFAULT 'opencode',
   session_id TEXT NOT NULL,
   project_ref TEXT NOT NULL DEFAULT '',
@@ -88,6 +90,7 @@ CREATE TABLE IF NOT EXISTS task_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id TEXT NOT NULL,
   run_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   provider TEXT NOT NULL DEFAULT 'opencode',
   state TEXT NOT NULL,
   started_at INTEGER,
@@ -102,6 +105,7 @@ CREATE TABLE IF NOT EXISTS task_changes (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id TEXT NOT NULL,
   server_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL,
   revision INTEGER NOT NULL DEFAULT 0,
   attention_rev INTEGER NOT NULL DEFAULT 0,
@@ -112,6 +116,7 @@ CREATE INDEX IF NOT EXISTS idx_task_changes_task ON task_changes(task_id, seq DE
 CREATE TABLE IF NOT EXISTS deliveries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   attention_rev INTEGER NOT NULL DEFAULT 0,
   target_id TEXT NOT NULL,
   channel TEXT NOT NULL,
@@ -131,6 +136,7 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_task ON deliveries(task_id, attention_
 
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   label TEXT NOT NULL DEFAULT '',
   user_agent TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
@@ -141,6 +147,7 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 CREATE TABLE IF NOT EXISTS device_sessions (
   token_hash TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   device_id TEXT NOT NULL,
   family_id TEXT NOT NULL,
   created_at INTEGER NOT NULL,
@@ -151,6 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_device_sessions_device ON device_sessions(device_
 CREATE INDEX IF NOT EXISTS idx_device_sessions_expiry ON device_sessions(expires_at);
 CREATE TABLE IF NOT EXISTS refresh_tokens (
   token_hash TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   device_id TEXT NOT NULL,
   family_id TEXT NOT NULL,
   generation INTEGER NOT NULL DEFAULT 1,
@@ -166,17 +174,19 @@ CREATE INDEX IF NOT EXISTS idx_refresh_family ON refresh_tokens(family_id);
 CREATE INDEX IF NOT EXISTS idx_refresh_device ON refresh_tokens(device_id);
 
 CREATE TABLE IF NOT EXISTS preferences (
+  owner_user_id TEXT NOT NULL DEFAULT '',
   scope TEXT NOT NULL,
   scope_id TEXT NOT NULL DEFAULT '',
   channel TEXT NOT NULL DEFAULT 'global',
   settings_json TEXT NOT NULL DEFAULT '{}',
   revision INTEGER NOT NULL DEFAULT 1,
   updated_at INTEGER NOT NULL,
-  PRIMARY KEY(scope, scope_id, channel)
+  PRIMARY KEY(owner_user_id, scope, scope_id, channel)
 );
 
 CREATE TABLE IF NOT EXISTS presence (
   presence_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   task_id TEXT NOT NULL DEFAULT '',
   client_id TEXT NOT NULL DEFAULT '',
   device_id TEXT,
@@ -192,6 +202,7 @@ CREATE INDEX IF NOT EXISTS idx_presence_active ON presence(active_until, visible
 
 CREATE TABLE IF NOT EXISTS subscriptions (
   endpoint_hash TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   device_id TEXT NOT NULL,
   ciphertext TEXT NOT NULL,
   vapid_kid TEXT NOT NULL DEFAULT '',
@@ -205,12 +216,29 @@ CREATE INDEX IF NOT EXISTS idx_subscriptions_device ON subscriptions(device_id, 
 
 CREATE TABLE IF NOT EXISTS action_tokens (
   token_hash TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   task_id TEXT NOT NULL,
   attention_rev INTEGER NOT NULL,
   action TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
   used_at INTEGER,
   created_at INTEGER NOT NULL
+);
+
+
+CREATE TABLE IF NOT EXISTS unassigned_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  event_id TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  safe_json TEXT NOT NULL DEFAULT '{}',
+  received_at INTEGER NOT NULL,
+  resolved_at INTEGER,
+  UNIQUE(source_id, generation, seq)
 );
 
 CREATE TABLE IF NOT EXISTS audit (

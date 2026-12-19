@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from flask import Blueprint, jsonify, redirect, request
+from flask import Blueprint, g, jsonify, redirect, request
 
 from . import _live
 from panel.agents.store import AgentStore
@@ -88,6 +88,8 @@ def api_agent_inbox_capabilities():
                 },
             },
             "paired": paired,
+            "scoped_launch": True,
+            "scoped_launch_version": 1,
             "sourceId": raw.get("sourceId"),
             "fleetOrigin": raw.get("origin"),
             "generation": generation,
@@ -365,11 +367,25 @@ def api_agent_inbox_bridge_presence():
     if not isinstance(data, dict):
         return jsonify({"error": "Expected object"}), 400
     store = _store()
+    session_id = str(data.get("sessionId") or "")[:200]
+    owner_user_id = ""
+    scoped = getattr(g, "scoped_session", None)
+    if scoped:
+        owner_user_id = str(scoped.get("user_id") or "")
+    if not owner_user_id and session_id:
+        try:
+            from panel import ownership
+            row = ownership.session_owner(str(Path(STATE_DIR) / "panel.db"), "opencode", session_id)
+            if row:
+                owner_user_id = str(row.get("owner_user_id") or "")
+        except Exception:
+            pass
     presence = {
         "clientId": str(data.get("clientId") or "")[:128],
+        "owner_user_id": owner_user_id,
         "visible": bool(data.get("visible")),
         "focused": bool(data.get("focused")),
-        "sessionId": str(data.get("sessionId") or "")[:200],
+        "sessionId": session_id,
         "lastInteractionAt": int(data.get("lastInteractionAt") or 0),
         "at": int(time.time() * 1000),
     }

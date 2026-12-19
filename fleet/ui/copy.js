@@ -56,28 +56,49 @@
       if (!el) return;
       if (!summary) {
         el.innerHTML = '<span class="sub">Source metadata unavailable. Refresh the source.</span>';
+        syncSharedMaster();
         return;
       }
       const parts = [];
       const comps = Array.isArray(summary.components) ? summary.components : [];
       if (comps.includes('opencode_secrets')) {
         const fields = (summary.secrets_fields || []).map(f => SHARED_SECRET_FIELDS[f] || f).join(', ');
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_secrets" style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_secrets)}${fields ? ` <span class="sub">(${esc(fields)})</span>` : ''}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_secrets" data-mode="merge" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_secrets)} <span class="badge">Merge</span>${fields ? ` <span class="sub">(${esc(fields)})</span>` : ''}</label>`);
       }
       if (comps.includes('opencode_json')) {
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_json" style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_json)}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="opencode_json" data-mode="replace" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.opencode_json)} <span class="badge pause">Replace</span></label>`);
       }
       if (comps.includes('model_store')) {
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="model_store" style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.model_store)}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-item" data-component="model_store" data-mode="replace" checked style="width:auto"> ${esc(SHARED_COMPONENT_LABELS.model_store)} <span class="badge pause">Replace</span></label>`);
       }
       const creds = Array.isArray(summary.credentials) ? summary.credentials : [];
       for (const c of creds) {
         if (!c || !c.id) continue;
-        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-cred" data-credential-id="${sharedAttr(c.id)}" style="width:auto"> ${sharedCredentialLabel(c)}</label>`);
+        parts.push(`<label class="shared-server-row"><input type="checkbox" class="${prefix}-cred" data-credential-id="${sharedAttr(c.id)}" data-mode="merge" checked style="width:auto"> ${sharedCredentialLabel(c)} <span class="badge">Merge</span></label>`);
       }
       el.innerHTML = parts.length ? parts.join('') : '<span class="sub">No OpenCode settings or credentials available from this source.</span>';
+      syncSharedMaster();
     }
 
+    function syncSharedMaster() {
+      const master = field('shared-source-master');
+      const items = Array.from(document.querySelectorAll('#shared-source-items input[type="checkbox"]'));
+      const checked = items.filter(i => i.checked).length;
+      const all = items.length;
+      if (master) {
+        master.disabled = all === 0;
+        master.checked = all > 0 && checked === all;
+        master.indeterminate = checked > 0 && checked < all;
+      }
+      const count = field('shared-source-count');
+      if (count) count.textContent = `${checked} of ${all} selected`;
+    }
+
+    function sharedToggleAllItems(on) {
+      document.querySelectorAll('#shared-source-items input[type="checkbox"]').forEach(input => { input.checked = Boolean(on); });
+      reviewCopy();
+    }
+    window.sharedToggleAllItems = sharedToggleAllItems;
     function collectSharedSelection(containerId, prefix) {
       const el = document.getElementById(containerId);
       if (!el || !el.querySelector('input[type="checkbox"]')) return undefined;
@@ -409,11 +430,17 @@
       const selected = selectedTargetIds();
       const names = selected.map(id => copyServerName(id));
       const count = document.querySelectorAll('#shared-source-items input:checked').length;
+      const selectedInputs = Array.from(document.querySelectorAll('#shared-source-items input:checked'));
+      const totalItems = document.querySelectorAll('#shared-source-items input[type="checkbox"]').length;
+      const hasReplace = selectedInputs.some(i => i.dataset.mode === 'replace' || i.dataset.component === 'opencode_json' || i.dataset.component === 'model_store');
+      const risk = selectedInputs.length ? (hasReplace ? 'Replace risk: config/model files are overwritten' : 'Merge only: keys and accounts are merged') : '';
       const pending = selected.some(id => copyState.checks.get(id)?.state === 'pending');
       const invalid = selected.some(id => copyState.checks.get(id)?.state !== 'ok');
       const ready = Boolean(sourceInput.value) && copyState.previewReady;
-      let summary = `${count} item${count === 1 ? '' : 's'} · Restart ${field('shared-copy-restart').checked ? 'on' : 'off'}`;
-      if (selected.length) summary += ` · ${names.join(', ')}`;
+      syncSharedMaster();
+      let summary = `${count} of ${totalItems} item${totalItems === 1 ? '' : 's'} · Restart ${field('shared-copy-restart').checked ? 'on' : 'off'}`;
+      if (risk) summary += ` · ${risk}`;
+      if (selected.length) summary += ` · To: ${names.join(', ')}`;
       if (selected.length && pending) summary += ' · Checking destinations…';
       else if (selected.length && invalid) summary += ' · Resolve destination checks first';
       else if (!selected.length) summary += ' · Select at least one destination';
@@ -432,6 +459,7 @@
       field('copy-search').value = '';
       field('copy-results').textContent = '';
       field('shared-source-items').textContent = 'Choose a source first';
+      syncSharedMaster();
       sharedErr('');
       field('shared-modal').classList.remove('hidden');
       sharedLoadSource();
@@ -457,7 +485,9 @@
       sharedErr('');
       field('copy-search').value = '';
       field('copy-results').textContent = '';
+      field('shared-copy-restart').checked = false;
       field('shared-source-items').textContent = source ? 'Loading…' : 'Choose a source first';
+      syncSharedMaster();
       renderSharedTargets('shared-target-servers', source, false);
       reviewCopy();
       if (!source) return;
@@ -511,7 +541,7 @@
         const data = await res.json().catch(() => null);
         if (res.status === 202 && data?.id) {
           lastTransfer = null;
-          localStorage.rollout = data.id;
+          setRolloutId(data.id);
           targets().forEach(t => { t.checked = false; });
           field('shared-modal').classList.add('hidden');
           watchRollout(data.id);

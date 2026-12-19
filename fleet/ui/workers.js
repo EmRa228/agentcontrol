@@ -22,23 +22,36 @@
     function closeStartModal() { document.getElementById('start-modal').classList.add('hidden'); pendingAgentUrl = null; }
     async function touchProjectActivity(serverId, project) {
       try {
-        await api(`/api/fleet/${serverId}/touch/${project}`, { method: 'POST' });
+        await api(`/api/fleet/${serverId}/touch/${project}`, { method: 'POST', body: JSON.stringify({ purpose: 'cursor' }) });
         if (lastSnapshot) renderRecentProjects(lastSnapshot);
       } catch (_) {}
     }
     function openCursor(url) {
       const target = url || pendingAgentUrl;
-      if (target) window.location.assign(target);
+      if (!target || !cursorEnabled()) return;
+      try {
+        const opened = window.open(target, '_blank', 'noopener');
+        if (!opened) window.location.assign(target);
+      } catch (_) {
+        window.location.assign(target);
+      }
     }
     async function openCursorWithActivity(serverId, project, url) {
-      await touchProjectActivity(serverId, project);
-      if(enabled(serverId,'cursor'))openCursor(url);
+      if (!cursorEnabledFor(serverId)) return;
+      const projectName = decodeURIComponent(project);
+      const folder = folderFor(serverId, projectName);
+      if (folder?.running) {
+        await touchProjectActivity(serverId, project);
+        openCursor(url || projectAgentUrl(serverId, projectName) || folder.agent_url);
+        return;
+      }
+      await startWorker(serverId, project);
     }
 
     async function waitReady(serverId, project) {
       const start = Date.now();
       while (Date.now() - start < 60000) {
-        if (!enabled(serverId,'cursor')) throw Error('Cursor disabled');
+        if (!cursorEnabledFor(serverId)) throw Error('Cursor disabled');
         const res = await api(`/api/fleet/${serverId}/ready/${project}`);
         const data = await res.json();
         if (!data.running) throw new Error('stopped');
@@ -51,7 +64,11 @@
     }
 
     async function startWorker(serverId, project) {
-      if (busy) return;
+      if (busy) {
+        const msg = document.getElementById('start-msg');
+        if (msg) msg.textContent = 'Another action is running — try again.';
+        return;
+      }
       const startKey = actionKey('start', serverId, project);
       const projectName = decodeURIComponent(project);
       busy = true;
@@ -73,14 +90,14 @@
         const ready = await waitReady(serverId, project);
         setStartStep('connect', 'done');
         setStartStep('redirect', 'active');
-        if(!enabled(serverId,'cursor')||field('start-modal').classList.contains('hidden'))return;
+        if(!cursorEnabledFor(serverId)||field('start-modal').classList.contains('hidden'))return;
         pendingAgentUrl = ready.agent_url || data.agent_url;
         msgEl.textContent = 'Worker connected — opening Cursor…';
         setStartStep('redirect', 'done');
         document.getElementById('start-close').classList.remove('hidden');
         await refreshServer(serverId, false);
         if (pendingAgentUrl) {
-          const url=pendingAgentUrl;setTimeout(()=>{if(enabled(serverId,'cursor')&&pendingAgentUrl===url)window.location.href=url;},600);
+          const url=pendingAgentUrl;setTimeout(()=>{if(cursorEnabledFor(serverId)&&pendingAgentUrl===url)openCursor(url);},600);
         }
       } catch (e) {
         if (e.message === 'stopped') {
@@ -119,7 +136,7 @@
         setStartStep('launch', 'done');
         setStartStep('connect', 'active');
         const ready = await waitReady(serverId, project);
-        if(!enabled(serverId,'cursor')||field('start-modal').classList.contains('hidden'))return;
+        if(!cursorEnabledFor(serverId)||field('start-modal').classList.contains('hidden'))return;
         pendingAgentUrl = ready.agent_url || data.agent_url;
         setStartStep('connect', 'done');
         setStartStep('redirect', 'done');

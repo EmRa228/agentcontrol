@@ -202,6 +202,7 @@ class OutboxSender:
             "visible": bool(presence.get("visible")),
             "focused": bool(presence.get("focused")),
             "sessionId": str(presence.get("sessionId") or "")[:200],
+            "owner_user_id": str(presence.get("owner_user_id") or "")[:120],
             "lastInteractionAt": int(presence.get("lastInteractionAt") or 0),
             "at": int(self.clock() * 1000),
         }

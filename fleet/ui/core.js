@@ -1,5 +1,15 @@
 
-    const CACHE_KEY = 'agentcontrol_fleet_snapshot';
+    let CACHE_KEY = 'agentcontrol_fleet_snapshot';
+    let SAMPLE_KEY = 'fleet-sampled';
+    let ROLLOUT_KEY = 'fleet-rollout';
+    function getRolloutId() { try { return localStorage.getItem(ROLLOUT_KEY) || ''; } catch (_) { return ''; } }
+    function setRolloutId(id) { try { if (id) localStorage.setItem(ROLLOUT_KEY, id); else localStorage.removeItem(ROLLOUT_KEY); } catch (_) {} }
+    function updateActorStorageKeys() {
+      const actor = (typeof currentUser !== 'undefined' && currentUser) ? `${currentUser.id}:${currentUser.scopeVersion || 1}` : 'legacy';
+      CACHE_KEY = `agentcontrol_fleet_snapshot:${actor}`;
+      SAMPLE_KEY = `fleet-sampled:${actor}`;
+      ROLLOUT_KEY = `fleet-rollout:${actor}`;
+    }
     const THEME_KEY = 'agentcontrol_fleet_theme';
     const POLL_MS = 60000;
     const REGISTRY_POLL_EVERY = 10;
@@ -33,11 +43,13 @@
     }
 
     function collectAllProjects(data) {
-      const out = [];
+      const out = new Map();
       for (const s of data.servers || []) {
         if (s.paused) continue;
         for (const f of s.folders || []) {
-          out.push({
+          const key = `${s.id}:${f.name}`;
+          const existing = out.get(key);
+          const item = {
             serverId: s.id,
             serverName: s.name,
             project: f.name,
@@ -46,14 +58,26 @@
             git_has_remote: f.git_has_remote,
             agent_url: f.agent_url || (f.worker_id ? `https://cursor.com/agents#workerId=${f.worker_id}` : undefined),
             touchedAt: activityTs(f.touched_at || f.mtime),
+          };
+          if (!existing || item.touchedAt >= existing.touchedAt) out.set(key, item);
+        }
+      }
+      for (const r of data.recentProjects || []) {
+        const key = `${r.serverId}:${r.project}`;
+        if (!out.has(key)) {
+          out.set(key, {
+            serverId: r.serverId, serverName: r.serverName, project: r.project,
+            running: r.running, agent_url: r.agent_url, touchedAt: activityTs(r.touchedAt),
           });
         }
       }
-      return out.sort((a, b) => b.touchedAt - a.touchedAt);
+      return [...out.values()].sort((a, b) => b.touchedAt - a.touchedAt || `${a.serverId}:${a.project}`.localeCompare(`${b.serverId}:${b.project}`));
     }
 
     function renderProjectRow(p) {
       const gitHint = p.git_has_remote === false ? ' <span class="badge git" title="No git remote on server">no git</span>' : '';
+      const showCursor = cursorEnabled();
+      const rowCursor = cursorEnabledFor(p.serverId);
       const status = p.running
         ? (p.ready ? '<span class="badge ok">connected</span>' : '<span class="badge run">running</span>')
         : '<span class="badge">idle</span>';
@@ -63,16 +87,15 @@
         agent_url: p.agent_url,
       };
       const btn = renderProjectActions(p.serverId, folder);
-      return `<tr>
+      return `<tr class="project-row">
         <td>
           <div class="project-cell">
-            <span class="btn-group">${btn}</span>
-            <span class="project-cell-name">${esc(p.project)}${gitHint}</span>
+            ${btn ? `<span class="btn-group">${btn}</span>` : ''}
+            <span class="project-cell-name"><strong>${esc(p.project)}</strong>${gitHint}</span>
           </div>
+          <div class="project-sub">${esc(p.serverName)} · ${relTime(p.touchedAt)}</div>
         </td>
-        <td>${esc(p.serverName)}</td>
-        <td>${relTime(p.touchedAt)}</td>
-        <td>${status}</td>
+        ${showCursor ? `<td>${rowCursor ? status : '—'}</td>` : ''}
       </tr>`;
     }
     function esc(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; }
