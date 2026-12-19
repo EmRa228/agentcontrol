@@ -10,8 +10,12 @@
       try{
         const r=await api('/api/fleet/jobs/'+id,{method:cancel?'DELETE':'GET'});const job=await r.json();
         if(!r.ok)throw Error(job.error);
-        output.textContent=`${job.kind} · ${job.stage} · ${job.target.slice(0,8)}`;
-        for(const target of job.results){const row=document.createElement('div');row.textContent=(lastSnapshot?.servers?.find(s=>s.id===target.server_id)?.name||target.server_id)+' · '+target.stage;output.append(row);}
+        const results=Array.isArray(job.results)?job.results:[];
+        const activeStages=new Set(['queued','running','requested','verifying']);
+        const completed=results.filter(target=>!activeStages.has(target.stage)).length;
+        const applied=job.kind==='copy'?results.filter(target=>target.stage==='applied').length:0;
+        output.textContent=`${job.kind} · ${job.stage} · ${String(job.target||'').slice(0,8)} · ${completed}/${results.length} completed${applied?` · ${applied} applied`:''}`;
+        for(const target of results){const row=document.createElement('div');row.textContent=(lastSnapshot?.servers?.find(s=>s.id===target.server_id)?.name||target.server_id)+' · '+target.stage;output.append(row);}
         if(['queued','running'].includes(job.stage)){
           const button=document.createElement('button');button.className='btn btn-ghost';button.textContent='Cancel pending';button.onclick=()=>watchRollout(id,true);output.append(button);
           jobTimer=setTimeout(()=>watchRollout(id),15000);

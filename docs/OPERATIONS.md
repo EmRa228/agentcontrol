@@ -115,14 +115,18 @@ password, TOTP, sessions, tokens, panel config, or Cursor settings. Full contrac
 
 Operational flow:
 
-1. Open Fleet → **Shared settings** → choose a **source server**; Fleet loads
-   available items and credentials (metadata only, no secrets).
-2. Tick the components/credentials to copy, tick target servers, choose whether to
-   restart OpenCode serve on targets, then **Copy selected items** (direct) or
-   **Save selected items as shared entry** for later pushes.
-3. Check the per-target result. `results[].body.applied` lists applied components;
-   `errors` lists per-item failures. Partial panel apply returns HTTP 207 and Fleet
-   marks that target failed.
+1. Open Fleet → **Copy OpenCode settings** → choose a **source server**; Fleet
+   loads available items and credentials (metadata only, no secrets).
+2. Tick the components/credentials to copy, select target servers, choose whether
+   to restart OpenCode serve on targets, then wait for the live per-target
+   preflight checks. The Copy button stays disabled while checks are pending or a
+   selected target is invalid; auth/role/settings findings link to the existing
+   re-authentication/settings flows and never enable the integration automatically.
+3. Click **Copy** explicitly. Check the per-target status
+   (pending/applied/failed/partial/unknown) and completion count. Only confirmed
+   failures/partial targets remain selected for retry; unknown outcomes require
+   verification first and are never automatically retried. Partial panel apply
+   returns HTTP 207 and is shown as partial/failed, not success.
 
 Notes / cautions:
 

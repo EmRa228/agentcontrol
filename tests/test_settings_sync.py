@@ -378,7 +378,20 @@ class SyncRouteTests(unittest.TestCase):
         ops_client = app.app.test_client()
         response = ops_client.get("/api/settings/sync", headers={"X-AgentControl-Token": ops_token["token"]})
         self.assertEqual(response.status_code, 403)
+        response = ops_client.get("/api/settings/sync?capabilities=1", headers={"X-AgentControl-Token": ops_token["token"]})
+        self.assertEqual(response.status_code, 403)
         app.STORE.token_revoke(ops_token["id"])
+
+    def test_capabilities_endpoint_returns_only_compatibility_metadata(self):
+        from unittest.mock import patch
+        response = self.client.get("/api/settings/sync?capabilities=1", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"version": 2, "enabled": True})
+        with patch.object(app, "integration_flags", return_value={"cursor_enabled": True, "opencode_enabled": False}):
+            disabled = self.client.get("/api/settings/sync?capabilities=1", headers=self.headers)
+        self.assertEqual(disabled.status_code, 200)
+        self.assertEqual(disabled.get_json(), {"version": 2, "enabled": False})
+        self.assertNotIn("opencode_secrets", response.get_json())
 
     def test_model_store_roundtrip(self):
         payload = {"model_store": {"favorite": [{"providerID": "p", "modelID": "m"}]}}

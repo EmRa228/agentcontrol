@@ -148,6 +148,7 @@ test('successful copy requires applied restart_serve and exposes partial results
  const headers={'X-Fleet-Password':'fixture','Content-Type':'application/json'};
  const posts=[];let destinationReply={status:207,body:{ok:false,applied:['opencode_json'],errors:['restart_serve: failed']}};
  global.fetch=async(url,init)=>{
+   if(init.method==='GET'&&String(url).includes('capabilities=1'))return Response.json({version:2,enabled:true});
    if(init.method==='GET')return Response.json({version:2,opencode_json:{fixture:true}});
    posts.push(JSON.parse(init.body));return Response.json(destinationReply.body,{status:destinationReply.status});
  };
@@ -159,6 +160,161 @@ test('successful copy requires applied restart_serve and exposes partial results
  destinationReply={status:200,body:{ok:true,applied:['opencode_json','restart_serve']}};
  const retried=await (await send(true)).json();assert.equal(retried.ok,true);assert.equal(posts[2].request_id,requestId);assert.equal(posts[2].restart_serve,true);
 });
+test('preflight validates registry selection and bounds capability concurrency',async()=>{
+ const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
+ const ids=['s','t1','t2','t3','t4','t5','t6','t7','p'];
+ env.KV.set('servers',JSON.stringify({servers:ids.map(id=>({...server(id),paused:id==='p'}))}));
+ const headers={'X-Fleet-Password':'fixture','Content-Type':'application/json'};
+ const request=body=>ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/settings/preflight',{method:'POST',headers,body:JSON.stringify(body)}),env);
+ let calls=0,active=0,max=0;
+ global.fetch=async(url,init)=>{
+   assert.equal(init.method,'GET');const u=new URL(url);
+   assert.equal(u.pathname,'/api/settings/sync');assert.equal(u.searchParams.get('capabilities'),'1');
+   calls++;active++;max=Math.max(max,active);
+   await new Promise(resolve=>setTimeout(resolve,25));
+   active--;
+   return Response.json({version:2,enabled:true});
+ };
+ for(const body of [
+   {source:'s'},
+   {source:'s',servers:[]},
+   {source:'s',servers:['t1','unknown']},
+   {source:'s',servers:['t1','t1']},
+   {source:'s',servers:['s']},
+   {source:'unknown',servers:['t1']},
+   {source:'s',servers:['t1'],url:'https://evil.invalid'},
+   {source:'s',servers:Array.from({length:41},(_,i)=>'t'+(i+1))},
+ ]){
+   assert.equal((await request(body)).status,400,JSON.stringify(body));
+ }
+ assert.equal(calls,0);
+ const response=await request({source:'s',servers:['t1','t2','t3','t4','t5','t6','t7']});
+ assert.equal(response.status,200);const data=await response.json();
+ assert.equal(data.ok,true);assert.equal(data.results.length,7);assert.deepEqual(data.results.map(r=>r.id),['t1','t2','t3','t4','t5','t6','t7']);
+ assert.equal(max,3);assert.equal(calls,7);
+ global.fetch=async()=>{throw Error('paused target must not be contacted');};
+ const paused=await (await request({source:'s',servers:['p']})).json();
+ assert.equal(paused.ok,false);assert.deepEqual({id:paused.results[0].id,ok:paused.results[0].ok,step:paused.results[0].step,code:paused.results[0].code,retryable:paused.results[0].retryable},{id:'p',ok:false,step:'registry',code:'paused',retryable:false});
+});
+test('preflight distinguishes capability failures and never forwards raw responses',async()=>{
+ const cases=[
+   ['auth_required',()=>new Response('{}',{status:401}),401,false],
+   ['insufficient_role',()=>Response.json({code:'insufficient_role'},{status:403}),403,false],
+   ['unsupported',()=>new Response('',{status:404}),404,false],
+   ['disabled',()=>Response.json({code:'integration_disabled'},{status:409}),409,false],
+   ['maintenance',()=>Response.json({code:'maintenance'},{status:503}),503,true],
+   ['unavailable',()=>Response.json({error:'down'},{status:503}),503,true],
+   ['throttled',()=>new Response('',{status:429}),429,true],
+   ['timeout',()=>{const e=new Error('timed out');e.name='TimeoutError';throw e;},undefined,true],
+   ['offline',()=>{throw new TypeError('fetch failed');},undefined,true],
+   ['invalid_response',()=>new Response('<html>not json</html>',{status:200}),200,false],
+   ['invalid_response',()=>Response.json({version:2}),200,false],
+   ['unsupported_version',()=>Response.json({version:3,enabled:true}),200,false],
+   ['integration_disabled',()=>Response.json({version:2,enabled:false}),200,false],
+   ['ok',()=>Response.json({version:2,enabled:true,opencode_secrets:{secret:'must-not-leak'}}),200,false],
+ ];
+ for(const [code,reply,status,retryable] of cases){
+   const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
+   env.KV.set('servers',JSON.stringify({servers:[server('s'),server('t')]}));
+   const headers={'X-Fleet-Password':'fixture','Content-Type':'application/json'};
+   global.fetch=async(url,init)=>{assert.equal(init.method,'GET');assert(String(url).includes('/api/settings/sync?capabilities=1'));return reply();};
+   const response=await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/settings/preflight',{method:'POST',headers,body:JSON.stringify({source:'s',servers:['t']})}),env);
+   assert.equal(response.status,200,code);
+   const data=await response.json();const r=data.results[0];
+   assert.equal(r.id,'t');assert.equal(r.ok,code==='ok');assert.equal(r.step,'capabilities');assert.equal(r.code,code);assert.equal(r.retryable,retryable);assert.equal(r.status,status);
+   if(code==='integration_disabled')assert.equal(r.enabled,false);
+   if(code==='ok'){assert.equal(r.enabled,true);assert.equal(r.version,2);assert(!JSON.stringify(data).includes('must-not-leak'));}
+ }
+});
+test('transfer capability refusal performs zero POSTs and a valid copy writes once',async()=>{
+ const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
+ env.KV.set('servers',JSON.stringify({servers:[server('a'),server('b')]}));
+ const headers={'X-Fleet-Password':'fixture','Content-Type':'application/json'};
+ const posts=[];let capability=()=>Response.json({code:'unauthorized'},{status:401});
+ global.fetch=async(url,init)=>{
+   const u=new URL(url);
+   if(init.method==='GET'&&u.pathname==='/api/settings/sync'&&u.searchParams.get('capabilities')==='1')return capability();
+   if(init.method==='GET'&&u.pathname==='/api/settings/sync')return Response.json({version:2,opencode_json:{fixture:true}});
+   posts.push(JSON.parse(init.body));return Response.json({ok:true,applied:['opencode_json']});
+ };
+ const send=()=>ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/settings/transfer',{method:'POST',headers,body:JSON.stringify({server:'a',servers:['b'],items:{components:['opencode_json']},request_id:'9'.repeat(32)})}),env);
+ const refused=await (await send()).json();
+ assert.equal(refused.ok,false);assert.equal(refused.results[0].ok,false);assert.equal(refused.results[0].code,'auth_required');assert.equal(refused.results[0].status,401);assert.equal(refused.results[0].step,'capabilities');assert.equal(posts.length,0);
+ capability=()=>Response.json({version:2,enabled:true});
+ const applied=await (await send()).json();
+ assert.equal(applied.ok,true);assert.equal(applied.results[0].ok,true);assert.equal(applied.results[0].code,'applied');assert.equal(posts.length,1);assert.equal(posts[0].request_id,'9'.repeat(32));
+});
+test('large copy requires D1 and checks capability before each queued write',async()=>{
+ const noD1=fixture();noD1.REGISTRY='kv';noD1.FLEET_PASSWORD='fixture';delete noD1.FLEET_ENC_KEY;
+ noD1.KV.set('servers',JSON.stringify({servers:['a','b','c','d','e'].map(server)}));
+ let targetPosts=0;
+ global.fetch=async(url,init)=>{if(init.method==='POST')targetPosts++;return Response.json({version:2,model_store:{fixture:true}});};
+ const headers={'X-Fleet-Password':'fixture','Content-Type':'application/json'};
+ const body={server:'a',servers:['b','c','d','e'],items:{components:['model_store']},request_id:'8'.repeat(32)};
+ const rejected=await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/settings/transfer',{method:'POST',headers,body:JSON.stringify(body)}),noD1);
+ assert.equal(rejected.status,409);assert.equal(targetPosts,0);
+
+ const env=fixture();env.REGISTRY='freeze';env.FLEET_PASSWORD='fixture';
+ env.KV.set('servers',JSON.stringify({servers:['a','b','c','d','e'].map(server)}));
+ await ac.migrateRegistry(env,false);env.REGISTRY='d1';
+ const capabilities=[];const writes=[];
+ global.fetch=async(url,init)=>{
+   const u=new URL(url);
+   if(init.method==='GET'&&u.pathname==='/api/settings/sync'&&u.searchParams.get('capabilities')==='1'){
+     capabilities.push(u.hostname);return Response.json({version:2,enabled:true});
+   }
+   if(init.method==='GET'&&u.pathname==='/api/settings/sync')return Response.json({version:2,model_store:{fixture:true}});
+   writes.push({host:u.hostname,body:JSON.parse(init.body)});return Response.json({ok:true,applied:['model_store']});
+ };
+ const queued=await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/settings/transfer',{method:'POST',headers,body:JSON.stringify(body)}),env);
+ assert.equal(queued.status,202);const job=await queued.json();assert(job.id);
+ const waitForScheduled=()=>{const pending=[];ac.worker.scheduled({cron:'* * * * *'},env,{waitUntil(promise){pending.push(promise);}});return Promise.all(pending);};
+ await waitForScheduled();await waitForScheduled();
+ const status=await (await ac.jobStatus(env,job.id)).json();
+ assert.equal(status.stage,'succeeded');
+ assert.deepEqual(status.results.map(r=>r.server_id),['b','c','d','e']);
+ assert(status.results.every(r=>r.stage==='applied'));
+ assert.deepEqual([...capabilities].sort(),['b.invalid','c.invalid','d.invalid','e.invalid']);
+ assert.equal(writes.length,4);assert(writes.every(w=>w.body.request_id==='8'.repeat(32)));
+});
+test('mixed 200/207 results retry only failed targets and ambiguous POST is unknown',async()=>{
+ const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
+ env.KV.set('servers',JSON.stringify({servers:[server('a'),server('b'),server('c')]}));
+ const headers={'X-Fleet-Password':'fixture','Content-Type':'application/json'};
+ const posts=[];let cAttempts=0;let timeoutPost=false;
+ global.fetch=async(url,init)=>{
+   const u=new URL(url);
+   if(init.method==='GET'&&u.pathname==='/api/settings/sync'&&u.searchParams.get('capabilities')==='1')return Response.json({version:2,enabled:true});
+   if(init.method==='GET'&&u.pathname==='/api/settings/sync')return Response.json({version:2,model_store:{fixture:true}});
+   const host=u.hostname.split('.')[0];
+   const payload=JSON.parse(init.body);posts.push({host,payload});
+   if(timeoutPost){const e=new Error('timeout');e.name='TimeoutError';throw e;}
+   if(host==='b')return Response.json({ok:true,applied:['model_store']});
+   cAttempts++;
+   return cAttempts===1
+     ?Response.json({ok:false,applied:[],errors:['partial']},{status:207})
+     :Response.json({ok:true,applied:['model_store']});
+ };
+ const send=servers=>ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/settings/transfer',{method:'POST',headers,body:JSON.stringify({server:'a',servers,items:{components:['model_store']},request_id:'7'.repeat(32)})}),env);
+ const first=await (await send(['b','c'])).json();
+ assert.equal(first.ok,false);
+ assert.deepEqual(first.results.map(r=>({id:r.id,ok:r.ok,code:r.code,status:r.status,server:r.server})),[
+   {id:'b',ok:true,code:'applied',status:200,server:'b'},
+   {id:'c',ok:false,code:'partial',status:207,server:'c'},
+ ]);
+ assert.equal(posts.filter(p=>p.host==='b').length,1);
+ assert.equal(posts.filter(p=>p.host==='c').length,1);
+ const retry=await (await send(['c'])).json();
+ assert.equal(retry.ok,true);assert.equal(cAttempts,2);
+ assert.equal(posts.filter(p=>p.host==='b').length,1);
+ assert.equal(posts.filter(p=>p.host==='c').length,2);
+ assert(posts.every(p=>p.payload.request_id==='7'.repeat(32)));
+ timeoutPost=true;
+ const before=posts.length;
+ const timeout=await (await send(['c'])).json();
+ assert.equal(timeout.ok,false);assert.equal(timeout.results[0].ok,false);assert.equal(timeout.results[0].code,'unknown_outcome');assert.equal(timeout.results[0].retryable,false);
+ assert.equal(posts.length,before+1);assert(posts[posts.length-1].payload.request_id==='7'.repeat(32));
+});
 test('Worker transfer enforces origin, exact selection, paused and invalid upstream replies',async()=>{
  const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
  env.KV.set('servers',JSON.stringify({servers:[server('a'),server('b'),{...server('c'),paused:true}]}));
@@ -168,6 +324,7 @@ test('Worker transfer enforces origin, exact selection, paused and invalid upstr
  const posts=[];
  global.fetch=async(url,init)=>{
    if(init.method==='POST'){posts.push(JSON.parse(init.body));return new Response('<html>OK</html>');}
+   if(String(url).includes('capabilities=1'))return Response.json({version:2,enabled:true});
    return Response.json({version:2,model_store:{fixture:true},opencode_json:{secret:'never-send'}});
  };
  assert.equal((await req(body,'https://foreign.invalid')).status,403);

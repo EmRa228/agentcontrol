@@ -114,10 +114,13 @@ per-item and per-target selection:
 - **Source → targets:** use **Copy OpenCode settings** (also available from each
   server's details as **Copy from this server**), pick a source, load items from
   `GET /api/fleet/settings/preview?server=…` (metadata only — no secrets are shown
-  in the browser), tick what to transfer and which target servers, then copy
-  directly (`POST /api/fleet/settings/transfer`). Saved-entry UI is removed; legacy
-  entry APIs remain deprecated for compatibility and old KV entries are not
-  deleted automatically. Large selections use encrypted D1 jobs when enabled.
+  in the browser), tick what to transfer and target servers, wait for live
+  `POST /api/fleet/settings/preflight` checks (typed errors shown per target), then
+  copy directly (`POST /api/fleet/settings/transfer`). Saved-entry UI is removed;
+  legacy entry APIs remain deprecated for compatibility and old KV entries are not
+  deleted automatically. Large selections use encrypted D1 jobs when enabled. Only
+  confirmed failed/partial targets stay selected for retry; unknown outcomes
+  require verification first.
 - **Large operations / updates:** durable D1 jobs and canary rollouts live in
   `fleet/migrations/`; see [CLOUDFLARE.md](CLOUDFLARE.md) and the operator
   migration steps. Without D1, copy is limited to three destinations per request
@@ -268,7 +271,7 @@ Push to `main` or **Actions** → **Deploy Fleet Worker** → **Run workflow**.
 | `wrong server password` | Use the same password as the single-server AgentControl login |
 | `HTTP 308 … update the panel` | The panel's TLS front redirected API traffic to HTTPS and HTTPS is unreachable from the Worker; roll the panel to the latest version (machine API requests stay on plain HTTP) |
 | TOTP-protected panel asks for Re-auth / login fails | Fleet signs in with panel password + authenticator code and stores the returned panel session token (`X-AgentControl-Session`); raw password header auth is closed while panel TOTP is enabled. Use **Re-auth** with a fresh 6-digit code. |
-| Shared settings copy fails on a target | Check per-target `results[].error` / `results[].body.errors`; OpenCode must be installed/healthy on target for credentials, target must not be paused, and `restart_serve` only restarts OpenCode serve. |
+| Shared settings copy fails on a target | Read the per-target preflight/copy `code`, `step`, `status` and `retryable` fields (short text and corrective action appear next to the target). OpenCode must be installed/healthy on target for credentials, target must not be paused, and `restart_serve` only restarts OpenCode serve. |
 | `REPLACE_WITH_KV_NAMESPACE_ID` | CI resolves KV id automatically on first deploy |
 | Panel servers not updating after git push | Set GitHub **variable** `FLEET_URL` and **secret** `FLEET_PASSWORD` (setup password) |
 | GitHub Actions deploy failed | Check **Actions** tab logs; verify `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` |

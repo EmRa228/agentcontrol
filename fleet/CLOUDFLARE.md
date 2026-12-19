@@ -143,7 +143,8 @@ verified read. `fleet_shared_settings` is legacy-only and safely left untouched.
 | `POST /api/fleet/update-all` | servers + D1 job rows | D1 only; **no KV secret data** |
 | `GET/DELETE /api/fleet/jobs[/:id]` | D1 job rows | cancel only queued target rows |
 | `GET /api/fleet/settings/preview?server=:id` | servers + proxies source panel `/api/settings/sync` | **none** |
-| `POST /api/fleet/settings/transfer` | servers + pulls source panel + pushes explicit targets | **none** (no saved entry) |
+| `POST /api/fleet/settings/preflight` | servers + live target `/api/settings/sync?capabilities=1` checks (≤3 concurrent) | **none** |
+| `POST /api/fleet/settings/transfer` | servers + pulls source panel + checks capabilities and pushes explicit targets | **none** (no saved entry) |
 | `POST /api/fleet/settings/pull` | servers + source panel | **1** (`fleet_shared_settings`) |
 | `POST /api/fleet/settings/push` | servers + 1 shared entry read | **none** |
 | `GET/POST/DELETE /api/fleet/settings` | deprecated legacy entry API: 1 store read (+ servers for save) | POST/DELETE legacy KV write; UI does not call it |

@@ -1,6 +1,12 @@
 import {executeRegistryOperation,readServers, saveServer, unlock, RegistryError} from './registry';
 import {batch} from './batch';
 import {directSelection} from './settings';
+import {
+  capabilityErrorText,
+  checkTargetCapability,
+  preflightCapabilities,
+  SETTINGS_SYNC_PATH,
+} from './capabilities';
 import {advance,enqueue,jobStatus,enqueueCopy,fingerprint,history,type CopyRef} from './jobs';
 import {classify,transition} from './health';
 import fleetVersion from "../version.json";
@@ -328,6 +334,7 @@ async function proxyAgent(
   method = "GET",
   body?: unknown,
   env?: Env,
+  timeoutMs = 45000,
 ): Promise<Response> {
   const base = server.url.replace(/\/$/, "");
   const init: RequestInit = {
@@ -339,7 +346,7 @@ async function proxyAgent(
     // Handle the panel's HTTP -> HTTPS redirect ourselves so the auth header
     // survives the scheme change.
     redirect: "manual",
-    signal: AbortSignal.timeout(45000),
+    signal: AbortSignal.timeout(timeoutMs),
   };
   if (body !== undefined) {
     init.headers = { ...init.headers, "content-type": "application/json" };
@@ -533,6 +540,19 @@ async function readJsonSafe(res: Response): Promise<unknown> {
     return JSON.parse(text);
   } catch {
     return { error: text || res.statusText, status: res.status };
+  }
+}
+
+async function readJsonObject(res: Response): Promise<Record<string, unknown> | null> {
+  const text = await res.text();
+  if (!text) return null;
+  try {
+    const value = JSON.parse(text) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
   }
 }
 
@@ -911,28 +931,99 @@ async function refreshFleetServer(kv: KVNamespace, serverId: string, persist = f
   return { server: snapshot, snapshot: payload };
 }
 
+function writeFailureCode(status: number, data?: Record<string, unknown> | null): { code: string; retryable: boolean } {
+  if (status === 401) return { code: "auth_required", retryable: false };
+  if (status === 403) return { code: "insufficient_role", retryable: false };
+  if (status === 404) return { code: "unsupported", retryable: false };
+  if (status === 409) return { code: "disabled", retryable: false };
+  if (status === 429) return { code: "throttled", retryable: true };
+  if (status === 503) {
+    return { code: data?.code === "maintenance" ? "maintenance" : "unavailable", retryable: true };
+  }
+  if (status === 408 || status === 504) return { code: "timeout", retryable: true };
+  if (status >= 500) return { code: "unavailable", retryable: true };
+  return { code: "failed", retryable: false };
+}
+
 async function pushTargets(env: Env, ids: string[], path:string, body:object) {
   const servers=await readServers(env.KV,env);
+  const sync = path === SETTINGS_SYNC_PATH;
   return batch(ids,async id=>{
     const s=servers.find(x=>x.id===id);
     const base={server:s?.name||id,id,ok:false};
-    if(!s||s.paused)return {...base,error:'Unavailable'};
+    if(!s)return {...base,error:'Unavailable',step:'registry',code:'unavailable',retryable:false};
+    if(s.paused)return sync
+      ? {...base,error:capabilityErrorText('paused'),step:'registry',code:'paused',retryable:false}
+      : {...base,error:'Unavailable'};
+    if(sync){
+      const cap=await checkTargetCapability(s, proxyAgent, env);
+      if(!cap.ok)return {
+        ...base,
+        step:cap.step,
+        code:cap.code,
+        ...(cap.status!==undefined?{status:cap.status}:{}),
+        retryable:cap.retryable,
+        ...(cap.version!==undefined?{version:cap.version}:{}),
+        ...(cap.enabled!==undefined?{enabled:cap.enabled}:{}),
+        error:capabilityErrorText(cap.code),
+      };
+    }
     try{
-      if(path==='/api/settings/sync'){
-        const cap=await proxyAgent(s,'/api/settings/sync?capabilities=1','GET',undefined,env);
-        const info=await cap.json<{version?:number;enabled?:boolean}>().catch(()=>null);
-        if(!cap.ok||info?.version!==2||info.enabled===false)return {...base,error:cap.status===401?'Sign in required':'Check permissions and integration'};
-      }
       const response=await proxyAgent(s,path,'POST',body,env);
-      const data=await readJsonSafe(response) as {ok?:boolean;applied?:string[];errors?:string[]}|null;
-      const sync=path==='/api/settings/sync';
+      if(!sync){
+        const data=await readJsonSafe(response) as {ok?:boolean}|null;
+        const ok=response.status===200&&!!data&&typeof data==='object'&&data.ok===true;
+        return {...base,ok,status:response.status,error:ok?undefined:response.status===401?'Sign in required':'Check destination'};
+      }
+      const data=await readJsonObject(response);
+      if(!data)return {...base,step:'write',code:'unknown_outcome',status:response.status,retryable:false,error:'Unknown outcome — verify destination'};
       const expected=Object.keys(body).filter(k=>k!=='version'&&k!=='request_id'&&(k!=='restart_serve'||(body as {restart_serve?:boolean}).restart_serve===true));
-      const ok=response.status===200 && !!data && typeof data==='object' && (sync?
-        data.ok===true && Array.isArray(data.applied) && expected.every(k=>data.applied!.includes(k)):
-        data.ok===true);
-      const applied=sync&&Array.isArray(data?.applied)?data.applied.filter(item=>typeof item==='string'):undefined;
-      return {...base,ok,status:response.status,...(applied?{applied}:{}),error:ok?undefined:response.status===401?'Sign in required':response.status===207?'Partially applied':'Check destination'};
-    }catch{return {...base,error:'Unknown outcome — verify destination'};}
+      const applied=Array.isArray(data.applied)
+        ? data.applied.filter((item): item is string=>typeof item==='string')
+        : [];
+      const errors=Array.isArray(data.errors)
+        ? data.errors.filter((item): item is string=>typeof item==='string')
+        : [];
+      const covered=expected.every(item=>applied.includes(item));
+      if(response.status===200&&data.ok===true&&covered&&!errors.length){
+        return {...base,ok:true,step:'write',code:'applied',status:response.status,retryable:false,applied};
+      }
+      if(response.status===207||(response.ok&&data.ok===true&&(!covered||errors.length))){
+        const partial=response.status===207||applied.length>0;
+        return {
+          ...base,
+          ok:false,
+          step:'write',
+          code:partial?'partial':'failed',
+          status:response.status,
+          retryable:true,
+          ...(applied.length?{applied}:{}),
+          error:partial?'Partially applied':'Check destination',
+        };
+      }
+      if(response.ok&&(data.ok===false||errors.length)&&applied.length>0){
+        return {...base,ok:false,step:'write',code:'partial',status:response.status,retryable:true,applied,error:'Partially applied'};
+      }
+      const failure=writeFailureCode(response.status,data);
+      return {
+        ...base,
+        ok:false,
+        step:'write',
+        code:failure.code,
+        status:response.status,
+        retryable:failure.retryable,
+        ...(applied.length?{applied}:{}),
+        error:capabilityErrorText(failure.code),
+      };
+    }catch(error){
+      return {
+        ...base,
+        step:'write',
+        code:'unknown_outcome',
+        retryable:false,
+        error:'Unknown outcome — verify destination',
+      };
+    }
   });
 }
 function pushSharedToServers(kv:KVNamespace,payload:SyncPayload,ids:string[],restart:boolean,env:Env,requestId?:string){
@@ -1489,6 +1580,29 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     });
   }
 
+  if (path === "/api/fleet/settings/preflight" && request.method === "POST") {
+    const data = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return json({ error: "Invalid request" }, 400);
+    if (Object.keys(data).some((key) => key !== "source" && key !== "servers")) {
+      return json({ error: "Invalid request" }, 400);
+    }
+    if (typeof data.source !== "string" || !data.source.trim()) return json({ error: "Invalid source" }, 400);
+    if (!Array.isArray(data.servers) || !data.servers.length) return json({ error: "Select at least one target" }, 400);
+    if (data.servers.some((id) => typeof id !== "string" || !id.trim())) return json({ error: "Invalid targets" }, 400);
+    const targets = data.servers as string[];
+    if (targets.length > 40) return json({ error: "Select at most 40 servers" }, 400);
+    if (new Set(targets).size !== targets.length) return json({ error: "Duplicate targets" }, 400);
+    if (targets.includes(data.source)) return json({ error: "Source cannot be a target" }, 400);
+    const servers = await readServers(env.KV, env);
+    const source = servers.find((s) => s.id === data.source);
+    if (!source) return json({ error: "Unknown source" }, 400);
+    if (source.paused) return json({ error: "Source is paused" }, 400);
+    const resolved = targets.map((id) => servers.find((s) => s.id === id));
+    if (resolved.some((s) => !s)) return json({ error: "Unknown target" }, 400);
+    const results = await preflightCapabilities(resolved as StoredServer[], proxyAgent, env);
+    return json({ ok: results.every((r) => r.ok), results });
+  }
+
   if (path === "/api/fleet/settings/transfer" && request.method === "POST") {
     const data = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     if(!data||typeof data.server!=='string'||!Array.isArray(data.servers)||data.servers.some(id=>typeof id!=='string'))return json({error:'Invalid selection'},400);
@@ -1690,7 +1804,11 @@ async function prepareCopy(env:Env,ref:CopyRef){
   if(!payload||(payload.opencode_credentials&&fresh.warning)||await fingerprint(env,payload)!==ref.fingerprint)return null;
   return async(id:string)=>{
     const [r]=await pushSharedToServers(env.KV,payload,[id],ref.restart,env,ref.request_id);
-    return r.ok?'applied':r.error?.startsWith('Unknown')?'unknown':r.error==='Partially applied'?'partial':'failed';
+    if(r.ok)return 'applied';
+    const code='code' in r?r.code:undefined;
+    if(code==='unknown_outcome')return 'unknown';
+    if(code==='partial')return 'partial';
+    return 'failed';
   };
 }
 async function scheduledHealthCheck(env: Env): Promise<void> {

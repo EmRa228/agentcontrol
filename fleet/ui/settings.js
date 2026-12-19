@@ -47,6 +47,7 @@
           totpRow.classList.add('hidden');
           closeAddModal();
           await refreshNow();
+          if (id && typeof sharedReauthComplete === 'function') sharedReauthComplete(id);
           if (id && window.__pendingInboxOpen) {
             const pending = window.__pendingInboxOpen;
             window.__pendingInboxOpen = null;

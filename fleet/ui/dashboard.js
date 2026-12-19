@@ -215,6 +215,7 @@
       if(modalServer){const active=data.servers?.find(s=>s.id===modalServer.id);if(active){modalServer=active;renderServerModalProjects(active);field('copy-from').hidden=active.paused||!active.online||active.features?.opencode_enabled===false;}else closeServerModal();}
       if(!lastSnapshot&&localStorage.rollout)watchRollout(localStorage.rollout);
       lastSnapshot = data;
+      if (typeof sharedMetadataChanged === 'function') sharedMetadataChanged();
       renderOverview(data);
       renderRecentProjects(data);
       renderServersTable(data.servers || []);

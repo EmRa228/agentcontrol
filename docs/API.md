@@ -170,6 +170,25 @@ Panel `GET/POST /api/settings/sync` (admin) exchange a version-2 payload:
 - Fleet `preview` returns public metadata only: component names, secret field
   names, and credential `{id, integrationID, label, active, type, methodID}` — no
   secret values. Full behavior and troubleshooting: `docs/SHARED_SETTINGS.md`.
+- `GET /api/settings/sync?capabilities=1` is admin-only and returns only
+  `{"version":2,"enabled":bool}` (no settings or credentials).
+- Fleet `POST /api/fleet/settings/preflight` accepts exactly
+  `{"source":"<registry-id>","servers":["<registry-id>"]}`. It resolves registry
+  IDs, rejects self/duplicates/unknown IDs/extra fields/more than 40 targets,
+  checks at most three targets concurrently, and returns
+  `{"ok":bool,"results":[{"id","ok","step","code","status?","retryable","version?","enabled?"}]}`.
+  Codes: `ok`, `paused`, `offline`, `auth_required` (401),
+  `insufficient_role` (403), `unsupported` (404), `disabled` (409),
+  `maintenance` (503 `code:maintenance`), `unavailable` (other 5xx/503),
+  `throttled` (429), `timeout`, `invalid_response`, `unsupported_version`,
+  `integration_disabled` (200 `enabled:false`). The raw upstream response is
+  never forwarded. The same check runs immediately before each direct or queued
+  settings write.
+- Fleet `POST /api/fleet/settings/transfer` results add `step`, `code` and
+  `retryable` to the legacy per-target fields; `partial` means only some requested
+  fields were applied, `applied` requires HTTP 200 with all requested components
+  covered by `applied`, and ambiguous POST timeouts/network failures are
+  `unknown_outcome` (`retryable:false`, never auto-retried).
 
 ## Fleet endpoints (Worker)
 
@@ -213,7 +232,8 @@ passwords or credential secret values.
 | GET/POST | `/api/fleet/settings` | deprecated legacy saved entries (kept for compatibility; not used by UI) |
 | DELETE | `/api/fleet/settings/:key` | delete a shared entry |
 | GET | `/api/fleet/settings/preview?server=:id` | metadata of transferable OpenCode items/credentials (no secrets) |
-| POST | `/api/fleet/settings/transfer` | direct copy to explicit targets; optional `request_id` (32 hex) is forwarded to targets for idempotent retry; max 3 inline, larger selection requires encrypted D1 job and returns 202 |
+| POST | `/api/fleet/settings/preflight` | live typed capability check for `{source,servers}` targets; max 40, three concurrent, no raw upstream body |
+| POST | `/api/fleet/settings/transfer` | direct copy to explicit targets; optional `request_id` (32 hex) is forwarded to targets for idempotent retry; max 3 inline, larger selection requires encrypted D1 job and returns 202; per-target `step`/`code`/`retryable` classify status |
 | POST | `/api/fleet/settings/pull` | deprecated legacy encrypted KV entry (never auto-deleted) |
 | POST | `/api/fleet/settings/push` | deprecated legacy saved-entry push |
 
