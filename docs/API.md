@@ -172,6 +172,12 @@ Panel `GET/POST /api/settings/sync` (admin) exchange a version-2 payload:
   secret values. Full behavior and troubleshooting: `docs/SHARED_SETTINGS.md`.
 - `GET /api/settings/sync?capabilities=1` is admin-only and returns only
   `{"version":2,"enabled":bool}` (no settings or credentials).
+- Fleet snapshot endpoints normalize health into safe reason codes/severity and
+  `updateAvailable`; disabled/unconfigured backups and integrations are
+  informational, unknown/missing checks are `unknown`. Fleet rollout eligibility
+  is evaluated separately from global `classify` and blocks unknown/stale,
+  critical, auth/offline, unsafe disk, backup failure and unclassified findings
+  by default; post-update comparison rejects new regressions.
 - Fleet `POST /api/fleet/settings/preflight` accepts exactly
   `{"source":"<registry-id>","servers":["<registry-id>"]}`. It resolves registry
   IDs, rejects self/duplicates/unknown IDs/extra fields/more than 40 targets,

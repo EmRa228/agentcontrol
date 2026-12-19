@@ -123,8 +123,16 @@ per-item and per-target selection:
   require verification first.
 - **Large operations / updates:** durable D1 jobs and canary rollouts live in
   `fleet/migrations/`; see [CLOUDFLARE.md](CLOUDFLARE.md) and the operator
-  migration steps. Without D1, copy is limited to three destinations per request
-  and rollout jobs return a clear error rather than using HTTP timeouts.
+  migration steps. **Update all panels** in the Servers header first checks
+  read-only rollout readiness (D1 binding/migrations, immutable release SHA,
+  per-server protocol/SHA/isolation/health), then asks for explicit targets and
+  an eligible canary. It never expands an empty selection, allows one active
+  rollout, cancels queued targets only, and retries only confirmed failed or
+  rolled-back IDs on the same SHA. Without D1, copy is limited to three
+  destinations per request and rollout jobs return a clear error rather than
+  using HTTP timeouts. Health warnings are explained by safe reason codes with
+  missing/unknown data shown as unknown; rollout eligibility is separate and
+  blocks unclassified/unsafe conditions by default.
 - **Safety:** only OpenCode files/credentials on targets are changed. Panel
   passwords, TOTP, sessions, API tokens, Cursor settings and panel config are never
   copied. Credential apply is merge-safe: identical entries are reused, key
@@ -142,7 +150,7 @@ The fleet UI keeps data fresh with **low KV usage** (important on Cloudflare fre
 1. On first load: `GET /api/fleet/cache` (read-only)
 2. Every **60 seconds** while the tab is **visible**: refresh **one** server (`GET /api/fleet/server/:id`, no KV write)
 3. Visible tabs coordinate via a browser sample lock and a 55–60 s timestamp so one sample runs per minute; **hidden tabs do not poll** (live indicator shows `○ paused`)
-4. **Refresh** button: full snapshot of all servers (`GET /api/fleet/snapshot`, one KV write)
+4. **Refresh** button: full snapshot of all servers (`GET /api/fleet/snapshot`, one KV write); on failure the last good snapshot stays visible, the button and polling always recover, and the error/timestamp stay visible
 
 **Do not** rely on many uncoordinated clients for high-frequency polling; each
 browser enforces its own visibility/throttle lock. Job status polling for active

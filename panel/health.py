@@ -78,9 +78,9 @@ def collect_health(
     checks: list[dict[str, Any]] = []
     level = "ok"
 
-    def add(key: str, status: str, message: str, value: Any = None) -> None:
+    def add(key: str, status: str, message: str, value: Any = None, **extra: Any) -> None:
         nonlocal level
-        checks.append({"key": key, "status": status, "message": message, "value": value})
+        checks.append({"key": key, "status": status, "message": message, "value": value, **extra})
         if status == "critical":
             level = "critical"
         elif status == "warning" and level == "ok":
@@ -96,7 +96,7 @@ def collect_health(
         add("disk", "ok", f"disk {disk['percent']}% used", disk["percent"])
 
     if not cert["found"]:
-        add("certificate", "warning", "no TLS certificate found", None)
+        add("certificate", "warning", "certificate status unavailable", None, reason="certificate_unknown")
     elif cert["days_left"] is not None and cert["days_left"] <= cert_crit_days:
         add("certificate", "critical", f"certificate expires in {cert['days_left']:.0f} days", cert["days_left"])
     elif cert["days_left"] is not None and cert["days_left"] <= cert_warn_days:
@@ -118,6 +118,9 @@ def collect_health(
             str(backup.get("status") or "info"),
             str(backup.get("message") or ""),
             backup.get("value"),
+            reason=backup.get("reason"),
+            enabled=backup.get("enabled"),
+            configured=backup.get("configured"),
         )
 
     return {

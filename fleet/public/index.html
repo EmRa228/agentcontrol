@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#141820">
-  <meta name="fleet-version" content="1.16.2">
+  <meta name="fleet-version" content="1.16.3">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
@@ -105,6 +105,18 @@
     .alert.ok { border-color: rgba(61,214,140,.3); color: var(--green); }
     .alert.warn { border-color: rgba(232,196,104,.35); color: var(--yellow); }
     .alert.error { border-color: rgba(240,113,120,.35); color: var(--red); }
+    .health-reason { display:flex; flex-direction:column; gap:6px; }
+    .reason-toggle { background:transparent; border:0; color:inherit; font:inherit; font-weight:600; text-align:left; cursor:pointer; display:flex; align-items:center; gap:6px; padding:0; }
+    .reason-servers { display:flex; gap:8px; flex-wrap:wrap; }
+    .reason-server { background:transparent; border:0; cursor:pointer; padding:0; font:inherit; }
+    .health-reasons { display:inline-flex; flex-wrap:wrap; gap:4px; }
+    #panel-update-results { text-align:left; display:flex; flex-direction:column; gap:6px; }
+    #panel-update-results .job-target { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .rollout-target-row { display:flex; align-items:flex-start; gap:8px; padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--surface); }
+    .rollout-target-row input { width:auto; margin-top:3px; }
+    .rollout-target-row .sub { overflow-wrap:anywhere; }
+    .server-head-actions { justify-content:flex-end; }
+    .server-head-actions select { width:auto; min-width:150px; }
     .table-wrap{overflow-x:auto;max-width:100%}.section,.proj-list{min-width:0}
     .projects-table, .servers-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
     .projects-table th, .servers-table th { text-align: left; color: var(--muted); font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
@@ -250,10 +262,9 @@
     <p id="update-banner" class="update-banner hidden"></p>
     <div class="toolbar">
       <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
-      <button class="btn btn-primary btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Copy OpenCode settings</button>
       <details id="fleet-settings"><summary class="btn btn-ghost">Settings</summary><div class="options">
-      <strong>Operations</strong>      <button class="btn btn-ghost btn-sm" type="button" id="panel-update-all-btn" onclick="updateAllPanels()">Update all panels</button><button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>      <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button><strong>Network distribution</strong>      <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button><strong>Appearance</strong><select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
+      <strong>Operations</strong>      <button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>      <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button><strong>Network distribution</strong>      <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button><strong>Appearance</strong><select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
           <option value="midnight">Theme: Midnight</option>
           <option value="light">Theme: Light</option>
           <option value="nord">Theme: Nord</option>
@@ -262,7 +273,6 @@
           <option value="github">Theme: GitHub</option>
           <option value="rose">Theme: Rosé Pine</option>
         </select></div></details>
-      <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
     </div>
     <div id="panel-update-results" class="update-banner hidden" role="status"></div>
@@ -297,14 +307,20 @@
     </section>
 
     <section class="section" id="overview-section">
-      <div class="section-title" style="margin-bottom:10px">Fleet status</div>
+      <div class="section-head"><div class="section-title">Server health</div><select id="health-reason-filter" class="search-input" aria-label="Filter health by reason" onchange="focusHealthReason(this.value)"></select></div>
       <div class="overview" id="overview-stats"></div>
       <div class="alerts" id="overview-alerts"></div>
     </section>
 
     <section class="section">
       <div class="section-head">
-        <div class="section-title">Servers</div><select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
+        <div class="section-title">Servers</div>
+        <div class="btn-group server-head-actions">
+          <select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
+          <button class="btn btn-primary btn-sm" type="button" id="update-all-panels-btn" onclick="updateAllPanels()">Update all panels</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
+        </div>
       </div>
       <div class="table-wrap"><table class="servers-table">
         <thead><tr><th>Name</th><th>Host / IP</th><th>Version</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Disk IO</th><th>Workers</th><th>Proxy</th><th>Actions</th></tr></thead>
@@ -327,6 +343,23 @@
 
 
     <p id="msg"></p>
+  </div>
+
+  <div id="rollout-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2>Update panels</h2><button type="button" class="modal-close-x" onclick="closeRolloutModal()" aria-label="Close">×</button></div>
+      <p id="rollout-readiness" class="sub"></p>
+      <div id="rollout-prereqs" class="alerts"></div>
+      <label>Target servers</label>
+      <div id="rollout-targets" class="shared-servers"></div>
+      <label for="rollout-canary">Canary server (must be in the selected targets)</label>
+      <select id="rollout-canary"></select>
+      <p id="rollout-err" class="err"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeRolloutModal()">Cancel</button>
+        <button class="btn btn-primary btn-sm" type="button" id="rollout-start-btn" onclick="submitRollout()" disabled>Start update</button>
+      </div>
+    </div>
   </div>
 
   <div id="add-modal" class="modal-overlay hidden" data-modal-closable="1">
@@ -885,22 +918,97 @@
     async function touchServer(serverId) {
       try { await api('/api/servers/touch', { method: 'POST', body: JSON.stringify({ serverId }) }); } catch (_) {}
     }
+    const HEALTH_REASON_LABELS = {
+      offline: 'Server offline',
+      auth_required: 'Sign-in required',
+      credential_error: 'Credential error',
+      permission_denied: 'Permission denied',
+      registry_error: 'Registry error',
+      server_unavailable: 'Server unavailable',
+      disk_critical: 'Disk critically full',
+      disk_warning: 'Disk space low',
+      disk_unknown: 'Disk usage unavailable',
+      disk_high: 'Disk space low',
+      certificate_critical: 'TLS certificate expiring',
+      certificate_expiring: 'TLS certificate expires soon',
+      certificate_unknown: 'TLS certificate status unavailable',
+      certificate_missing: 'TLS certificate status unavailable',
+      opencode_unhealthy: 'OpenCode unavailable',
+      workers_unavailable: 'Workers not running',
+      backup_failed: 'Backup failed',
+      backup_stalled: 'Backup job stalled',
+      backup_incomplete: 'Backup incomplete',
+      backup_warning: 'Backup needs attention',
+      backup_stale: 'Backup is stale',
+      backup_no_run: 'No confirmed backup',
+      cpu_high: 'High CPU usage',
+      memory_high: 'High memory usage',
+      proxy_unavailable: 'Proxy enabled but not listening',
+      missing_health: 'Health data unavailable',
+      missing_checks: 'Health checks unavailable',
+      unknown_health: 'Health status unknown',
+      unclassified_warning: 'Unclassified warning — view details',
+      paused: 'Paused',
+    };
+    function healthReasonLabel(code) {
+      return HEALTH_REASON_LABELS[code] || 'Unclassified warning — view details';
+    }
+    function reasonLevel(group) {
+      const sev = (group.servers || []).reduce((max, s) => ['critical','warning','unknown','ok'].indexOf(s.severity) < ['critical','warning','unknown','ok'].indexOf(max) ? s.severity : max, 'ok');
+      return group.level === 'error' || sev === 'critical' ? 'error' : 'warn';
+    }
+    let selectedHealthReason = '';
+    function selectHealthReason(code) { selectedHealthReason = code || ''; if (lastSnapshot) { renderOverview(lastSnapshot); renderServersTable(lastSnapshot.servers || []); } }
+    function focusHealthReason(code) { selectedHealthReason = code || ''; if (lastSnapshot) { renderOverview(lastSnapshot); renderServersTable(lastSnapshot.servers || []); } }
     function renderOverview(data) {
       const ov = data.overview || {};
+      const counts = ov.counts || {};
       document.getElementById('overview-stats').innerHTML = `
         <div class="stat"><div class="label">Online</div><div class="value">${ov.online ?? 0}</div></div>
         <div class="stat"><div class="label">Offline</div><div class="value">${ov.offline ?? 0}</div></div>
         <div class="stat"><div class="label">Workers</div><div class="value">${ov.workers ?? 0}</div></div>
-        <div class="stat"><div class="label">Proxy issues</div><div class="value">${ov.proxyIssues ?? 0}</div></div>`;
+        <div class="stat"><div class="label">Proxy issues</div><div class="value">${ov.proxyIssues ?? 0}</div></div>
+        <div class="stat"><div class="label">Healthy</div><div class="value">${ov.healthy ?? 0}</div></div>
+        <div class="stat"><div class="label">Paused</div><div class="value">${ov.paused ?? 0}</div></div>`;
+      const groups = ov.reasons || [];
+      const control = document.getElementById('health-reason-filter');
+      if (control) {
+        const selected = selectedHealthReason;
+        control.innerHTML = `<option value="">All reasons (${groups.length})</option>` + groups.map(g => `<option value="${esc(g.code)}">${esc(healthReasonLabel(g.code))} (${g.count})</option>`).join('');
+        control.value = groups.some(g => g.code === selected) ? selected : '';
+        if (!groups.some(g => g.code === selected)) selectedHealthReason = '';
+      }
       const alertsEl = document.getElementById('overview-alerts');
-      if (ov.ok) {
-        alertsEl.innerHTML = '<div class="alert ok">✓ All servers look good</div>';
-      } else {
-        alertsEl.innerHTML = (ov.alerts || []).map(a =>
-          `<div class="alert ${a.level}"><strong>${esc(a.server)}</strong> — ${esc(a.message)}</div>`
-        ).join('');
+      if (ov.allHealthy) {
+        const age = ov.sampleAt ? ` · sampled ${window.fleetRelTime ? window.fleetRelTime(ov.sampleAt) : new Date(ov.sampleAt).toLocaleTimeString()}` : '';
+        alertsEl.innerHTML = `<div class="alert ok">✓ All ${ov.active || 0} servers are healthy${esc(age)}</div>`;
+        return;
+      }
+      const visible = selectedHealthReason ? groups.filter(g => g.code === selectedHealthReason) : groups;
+      if (!visible.length) {
+        const msg = !ov.active ? 'No active servers observed yet' : (ov.sampleAt ? 'Health data is stale or incomplete' : 'No health observations yet');
+        alertsEl.innerHTML = `<div class="alert warn">${esc(msg)}</div>`;
+        return;
+      }
+      alertsEl.innerHTML = visible.map(g => {
+        const open = Boolean(selectedHealthReason);
+        return `<div class="alert health-reason ${reasonLevel(g)}" data-health-reason="${esc(g.code)}">
+          <button type="button" class="reason-toggle" aria-expanded="${open}" onclick="focusHealthReason('${esc(g.code)}')">${esc(healthReasonLabel(g.code))} <span class="badge ${reasonLevel(g) === 'error' ? 'bad' : 'pause'}">${g.count}</span></button>
+          <div class="reason-servers${open ? '' : ' hidden'}">${(g.servers || []).map(s => `<button type="button" class="link reason-server" data-open-server="${esc(s.id)}" onclick="openServerModal('${esc(s.id)}')">${esc(s.name)}</button>`).join(' ')}</div>
+        </div>`;
+      }).join('');
+      if (selectedHealthReason && (ov.reasons || []).length > 1) {
+        alertsEl.insertAdjacentHTML('beforeend', '<button type="button" class="btn btn-ghost btn-sm" onclick="focusHealthReason(\'\')">Show all reasons</button>');
       }
     }
+    window.fleetRelTime = function(ts) {
+      if (!ts) return '—';
+      const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      if (sec < 60) return sec + 's ago';
+      if (sec < 3600) return Math.floor(sec/60) + 'm ago';
+      if (sec < 86400) return Math.floor(sec/3600) + 'h ago';
+      return Math.floor(sec/86400) + 'd ago';
+    };
 
     function renderRecentProjects(data) {
       const searching = Boolean(normalizeSearch(projectSearch));
@@ -973,16 +1081,14 @@
     }
     function healthCell(s) {
       if (s.paused) return '—';
-      if (!s.online) return '—';
       const h = s.health || {};
-      const status = s.condition==='unknown'?'unknown':h.status || 'unknown';
-      const cls = status === 'ok' ? 'ok' : status === 'warning' ? 'pause' : 'bad';
-      const cert = h.certificate?.days_left;
-      const disk = h.disk?.percent;
-      const bits = [`<span class="badge ${cls}">${esc(status)}</span>`];
-      if (cert != null) bits.push(`<span class="sub">cert ${Math.max(0, Math.round(cert))}d</span>`);
-      if (disk != null) bits.push(`<span class="sub">${disk}% disk</span>`);
-      return bits.join(' ');
+      const status = s.condition === 'unknown' ? 'unknown' : h.status || (s.online ? 'unknown' : 'offline');
+      const reasons = Array.isArray(h.reasons) ? h.reasons.filter(r => r.code && !['update_available','paused'].includes(r.code)) : [];
+      const cls = status === 'healthy' || status === 'ok' ? 'ok' : status === 'warning' ? 'pause' : 'bad';
+      const label = status === 'healthy' || status === 'ok' ? 'healthy' : status;
+      const codes = [...new Set(reasons.map(r => r.code))].slice(0, 3);
+      const reasonText = codes.length ? codes.map(code => `<span class="sub">${esc(healthReasonLabel(code))}</span>`).join(' · ') : '';
+      return `<span class="badge ${cls}">${esc(label)}</span>${reasonText ? ` <span class="health-reasons">${reasonText}</span>` : ''}${h.stale ? ' <span class="badge pause">stale</span>' : ''}`;
     }
 
     function formatDiskSummary(sm) {
@@ -1003,7 +1109,9 @@
         'Updates':s=>s.health?.checks?.some(c=>c.key==='update'&&c.status!=='ok'),'Paused':s=>s.paused};
       const control=document.getElementById('status-filter'),selected=control.value||'All';
       control.innerHTML=Object.entries(filters).map(([k,v])=>`<option value="${k}">${k} (${servers.filter(v).length})</option>`).join('');
-      control.value=selected;servers=servers.filter(filters[selected]).sort((a,b)=>Number(filters['Needs attention'](b))-Number(filters['Needs attention'](a)));
+      control.value=selected;servers=servers.filter(filters[selected]);
+      if (selectedHealthReason) servers=servers.filter(s=>(s.health?.reasons||[]).some(r=>r.code===selectedHealthReason));
+      servers=[...servers].sort((a,b)=>Number(filters['Needs attention'](b))-Number(filters['Needs attention'](a)));
       const tbody = document.getElementById('servers-table');
       if (!servers.length) {
         tbody.innerHTML = '<tr><td colspan="11" class="sub">No servers — click Add server</td></tr>';
@@ -1211,16 +1319,29 @@
 
     async function refreshNow() {
       const btn = document.getElementById('refresh-btn');
+      if (btn?.disabled) return;
       stopPoll();
-      await withButtonLoading(btn, async () => {
-        document.getElementById('live').textContent = '● refreshing…';
+      const live = document.getElementById('live');
+      const msg = document.getElementById('msg');
+      if (btn) { btn.disabled = true; btn.classList.add('loading'); btn.textContent = 'Refresh…'; }
+      live.textContent = '● refreshing…';
+      msg.textContent = '';
+      try {
         const res = await api('/api/fleet/snapshot');
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) throw new Error(data.error || 'Snapshot failed');
         renderSnapshot(data);
         saveLocalCache(data);
-        document.getElementById('msg').textContent = '';
-      });
-      startPoll();
+        msg.textContent = '';
+      } catch (e) {
+        if (e.message !== 'unauthorized') {
+          live.textContent = '● refresh failed';
+          msg.textContent = 'Refresh failed — showing last good snapshot.' + (lastSnapshot?.at ? ` Last updated ${new Date(lastSnapshot.at).toLocaleTimeString()}.` : '');
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.classList.remove('loading'); btn.textContent = 'Refresh'; }
+        startPoll();
+      }
     }
     function openAddModal(id='') {
       const server=lastSnapshot?.servers?.find(s=>s.id===id);
@@ -2300,50 +2421,268 @@
       const host = window.location.hostname || 'fleet';
       document.title = `${host} | Fleet AgentControl`;
     }
-    async function jobHistory(){
-      const out=field('panel-update-results');out.classList.remove('hidden');out.textContent='Loading…';
-      const r=await api('/api/fleet/jobs');const {results}=await r.json();out.textContent=results?.length?'':'No jobs available';
-      for(const job of results||[]){const b=document.createElement('button');b.className='btn btn-ghost';b.textContent=`${new Date(job.created_at).toLocaleString()} · ${job.kind} · ${job.stage}`;b.onclick=()=>watchRollout(job.id);out.append(b);}
+    let jobTimer = null;
+    let jobSeq = 0;
+    let jobRendering = null;
+    let rolloutState = { readiness: null, loading: false };
+
+    function rolloutRequestId() {
+      if (crypto.randomUUID) return crypto.randomUUID().replaceAll('-', '');
+      return Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('');
     }
-    let jobTimer;
-    async function watchRollout(id,cancel=false){
-      clearTimeout(jobTimer);
-      const output=field('panel-update-results');output.classList.remove('hidden');
-      try{
-        const r=await api('/api/fleet/jobs/'+id,{method:cancel?'DELETE':'GET'});const job=await r.json();
-        if(!r.ok)throw Error(job.error);
-        const results=Array.isArray(job.results)?job.results:[];
-        const activeStages=new Set(['queued','running','requested','verifying']);
-        const completed=results.filter(target=>!activeStages.has(target.stage)).length;
-        const applied=job.kind==='copy'?results.filter(target=>target.stage==='applied').length:0;
-        output.textContent=`${job.kind} · ${job.stage} · ${String(job.target||'').slice(0,8)} · ${completed}/${results.length} completed${applied?` · ${applied} applied`:''}`;
-        for(const target of results){const row=document.createElement('div');row.textContent=(lastSnapshot?.servers?.find(s=>s.id===target.server_id)?.name||target.server_id)+' · '+target.stage;output.append(row);}
-        if(['queued','running'].includes(job.stage)){
-          const button=document.createElement('button');button.className='btn btn-ghost';button.textContent='Cancel pending';button.onclick=()=>watchRollout(id,true);output.append(button);
-          jobTimer=setTimeout(()=>watchRollout(id),15000);
-        }else {
-          if(localStorage.rollout===id)localStorage.removeItem('rollout');
-          if(job.kind==='rollout'&&job.results.some(t=>['failed','rolled_back'].includes(t.stage))){
-            const retry=document.createElement('button');retry.className='btn btn-ghost';retry.textContent='Retry failed';retry.onclick=async()=>{
-              if(!confirm('Retry failed updates on the same release?'))return;
-              const r=await api('/api/fleet/update-all',{method:'POST',body:JSON.stringify({request_id:crypto.randomUUID().replaceAll('-',''),retry:id})});
-              const data=await r.json();if(!r.ok){output.textContent=data.error;return;}localStorage.rollout=data.id;watchRollout(data.id);
-            };output.append(retry);
-          }
-        }
-      }catch(e){output.textContent=e.message;}
+    function jobServerName(id) {
+      return lastSnapshot?.servers?.find(s => s.id === id)?.name || id;
     }
-    async function updateAllPanels(){
-      if(localStorage.rollout)return watchRollout(localStorage.rollout);
-      const servers=lastSnapshot?.servers?.filter(s=>s.online&&!s.paused)||[];
-      if(!servers.length)return;
-      const choice=prompt('Update all unpaused panels. First test on which server?',servers[0].name);
-      const canary=servers.find(s=>s.name===choice);if(!canary)return;
-      const res=await api('/api/fleet/update-all',{method:'POST',body:JSON.stringify({request_id:crypto.randomUUID().replaceAll('-',''),canary:canary.id})});
-      const data=await res.json();if(!res.ok){field('msg').textContent=data.error;return;}
-      localStorage.rollout=data.id;watchRollout(data.id);
+    function safeText(value, max = 120) {
+      return String(value == null ? '' : value).replace(/[\u0000-\u001f]/g, ' ').slice(0, max);
     }
 
+    async function jobHistory() {
+      const out = document.getElementById('panel-update-results');
+      out.classList.remove('hidden');
+      out.textContent = 'Loading…';
+      try {
+        const r = await api('/api/fleet/jobs');
+        const data = await r.json();
+        const results = data.results || [];
+        out.textContent = results.length ? 'Operation history' : 'No jobs available';
+        for (const job of results) {
+          const b = document.createElement('button');
+          b.className = 'btn btn-ghost btn-sm';
+          b.textContent = `${new Date(job.created_at).toLocaleString()} · ${job.kind} · ${job.stage}`;
+          b.onclick = () => watchRollout(job.id);
+          out.append(b);
+        }
+      } catch (e) {
+        out.textContent = 'Could not load operation history.';
+      }
+    }
+
+    function renderJob(job, output, seq) {
+      const results = Array.isArray(job.results) ? job.results : [];
+      const activeStages = new Set(['queued','running','requested','verifying']);
+      const successStages = new Set(['verified','applied','already_current']);
+      const failedStages = new Set(['failed','rolled_back','unknown','skipped','partial','review_required']);
+      const terminal = results.filter(t => !activeStages.has(t.stage)).length;
+      const successes = results.filter(t => successStages.has(t.stage)).length;
+      const failed = results.filter(t => failedStages.has(t.stage)).length;
+      output.textContent = `${job.kind} · ${job.stage} · release ${String(job.target || '').slice(0, 8)} · ${terminal}/${results.length} completed · ${successes} succeeded${failed ? ` · ${failed} need attention` : ''}`;
+      for (const target of results) {
+        const row = document.createElement('div');
+        row.className = 'job-target';
+        const name = document.createElement('strong');
+        name.textContent = jobServerName(target.server_id);
+        const status = document.createElement('span');
+        status.textContent = `${safeText(target.stage, 40)}${target.step ? ` · ${safeText(target.step, 40)}` : ''}${target.reason ? ` · ${safeText(target.reason, 40)}` : ''}`;
+        row.append(name, status);
+        output.append(row);
+      }
+      if (['queued','running'].includes(job.stage)) {
+        const button = document.createElement('button');
+        button.className = 'btn btn-ghost btn-sm';
+        button.type = 'button';
+        button.textContent = 'Cancel pending';
+        button.onclick = () => watchRollout(job.id, true);
+        output.append(button);
+        jobTimer = setTimeout(() => { if (seq === jobSeq) watchRollout(job.id); }, 15000);
+      } else {
+        if (localStorage.rollout === job.id) localStorage.removeItem('rollout');
+        const retryable = results.filter(t => ['failed','rolled_back'].includes(t.stage)).map(t => t.server_id);
+        if (job.kind === 'rollout' && retryable.length) {
+          const retry = document.createElement('button');
+          retry.className = 'btn btn-ghost btn-sm';
+          retry.type = 'button';
+          retry.textContent = 'Retry confirmed failures';
+          retry.onclick = async () => {
+            if (!confirm(`Retry ${retryable.length} confirmed failed/rolled-back target(s) on the same release?`)) return;
+            retry.disabled = true;
+            retry.textContent = 'Starting retry…';
+            const payload = {
+              request_id: rolloutRequestId(),
+              retry: job.id,
+              servers: retryable,
+              canary: retryable[0],
+            };
+            if (job.target) payload.target = job.target;
+            try {
+              const r = await api('/api/fleet/update-all', { method: 'POST', body: JSON.stringify(payload) });
+              const data = await r.json().catch(() => ({}));
+              if (!r.ok || data.error) throw new Error(data.error || 'Retry failed');
+              localStorage.rollout = data.id;
+              watchRollout(data.id);
+            } catch (e) {
+              output.textContent = e.message || 'Retry failed';
+            }
+          };
+          output.append(retry);
+        }
+      }
+    }
+
+    async function watchRollout(id, cancel = false) {
+      clearTimeout(jobTimer);
+      jobTimer = null;
+      const seq = ++jobSeq;
+      const output = document.getElementById('panel-update-results');
+      output.classList.remove('hidden');
+      if (jobRendering !== id) { output.textContent = 'Loading operation…'; jobRendering = id; }
+      try {
+        const r = await api('/api/fleet/jobs/' + encodeURIComponent(id), { method: cancel ? 'DELETE' : 'GET' });
+        const job = await r.json().catch(() => ({}));
+        if (seq !== jobSeq) return;
+        if (!r.ok) {
+          if (r.status === 404) {
+            if (localStorage.rollout === id) localStorage.removeItem('rollout');
+            output.textContent = 'This operation was not found or has expired.';
+            const retry = document.createElement('button');
+            retry.className = 'btn btn-ghost btn-sm';
+            retry.type = 'button';
+            retry.textContent = 'Check again';
+            retry.onclick = () => watchRollout(id);
+            output.append(cancel ? document.createElement('span') : retry);
+            return;
+          }
+          throw new Error(job.error || 'Could not load operation');
+        }
+        output.textContent = '';
+        renderJob(job, output, seq);
+      } catch (e) {
+        if (seq !== jobSeq) return;
+        jobRendering = null;
+        output.textContent = 'Could not load operation status.';
+        const retry = document.createElement('button');
+        retry.className = 'btn btn-ghost btn-sm';
+        retry.type = 'button';
+        retry.textContent = 'Retry';
+        retry.onclick = () => watchRollout(id, cancel);
+        output.append(retry);
+      }
+    }
+
+    function closeRolloutModal() {
+      document.getElementById('rollout-modal').querySelector('.modal-close-x')?.removeAttribute('disabled');
+      document.getElementById('rollout-modal').classList.add('hidden');
+    }
+
+    function renderRolloutReadiness() {
+      const state = rolloutState;
+      const readiness = state.readiness || {};
+      const targets = readiness.servers || [];
+      const eligible = targets.filter(s => s.eligible);
+      const active = Boolean(localStorage.rollout);
+      const info = document.getElementById('rollout-readiness');
+      const prereqs = document.getElementById('rollout-prereqs');
+      const list = document.getElementById('rollout-targets');
+      const canary = document.getElementById('rollout-canary');
+      const startBtn = document.getElementById('rollout-start-btn');
+      if (state.loading) {
+        info.textContent = 'Checking rollout readiness…';
+        prereqs.innerHTML = '';
+        list.innerHTML = '';
+        canary.innerHTML = '';
+        startBtn.disabled = true;
+        startBtn.textContent = 'Starting update…';
+        return;
+      }
+      info.textContent = readiness.release
+        ? `Release v${readiness.release.version} · ${readiness.release.sha.slice(0, 12)} · ${eligible.length} eligible of ${targets.length} · migrations ${readiness.storage?.migrations || 'missing'}`
+        : '';
+      const issues = [];
+      for (const blocker of readiness.blockers || []) issues.push(`<div class="alert error">${esc(blocker.replaceAll('_', ' '))}</div>`);
+      for (const advisory of readiness.advisories || []) issues.push(`<div class="alert warn">${esc(advisory.replaceAll('_', ' '))}</div>`);
+      if (active) issues.push('<div class="alert warn">An operation is already active in this browser. Check its status below.</div>');
+      if (!state.readiness) issues.push('<div class="alert error">Rollout readiness is unavailable.</div>');
+      if (state.readiness && !eligible.length) issues.push('<div class="alert warn">No eligible servers. Resolve blocked reasons before updating.</div>');
+      prereqs.innerHTML = issues.join('');
+      if (!state.readiness) {
+        list.innerHTML = '';
+        canary.innerHTML = '';
+        startBtn.disabled = true;
+        startBtn.textContent = 'Start update';
+        return;
+      }
+      const eligibleIds = new Set(eligible.map(s => s.id));
+      if (!(state.selected instanceof Set)) state.selected = new Set(eligibleIds);
+      else state.selected = new Set([...state.selected].filter(id => eligibleIds.has(id)));
+      list.innerHTML = targets.map(s => {
+        const checked = state.selected.has(s.id);
+        const reason = s.eligible ? 'Ready' : (s.reasons || []).map(r => r.replaceAll('_', ' ')).join(', ');
+        return `<label class="rollout-target-row">
+          <input type="checkbox" data-rollout-target value="${esc(s.id)}" ${checked ? 'checked' : ''} ${s.eligible && !active ? '' : 'disabled'} onchange="toggleRolloutTarget(this.value, this.checked)">
+          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason || 'Not eligible')}</span></span>
+        </label>`;
+      }).join('') || '<span class="sub">No servers registered.</span>';
+      const selected = eligible.filter(s => state.selected.has(s.id));
+      canary.innerHTML = selected.map(s => `<option value="${esc(s.id)}">${esc(s.name)}${s.runtimeSha && readiness.release && s.runtimeSha === readiness.release.sha ? ' (current)' : ''}</option>`).join('');
+      if (state.canary && selected.some(s => s.id === state.canary)) canary.value = state.canary;
+      else if (state.canary && !selected.some(s => s.id === state.canary)) canary.value = selected[0]?.id || '';
+      state.canary = canary.value;
+      startBtn.textContent = 'Start update';
+      startBtn.disabled = Boolean(active || (readiness.blockers || []).length || !selected.length || !readiness.release);
+    }
+
+    function toggleRolloutTarget(id, checked) {
+      if (!rolloutState.selected) rolloutState.selected = new Set();
+      if (checked) rolloutState.selected.add(id); else rolloutState.selected.delete(id);
+      const canary = document.getElementById('rollout-canary');
+      rolloutState.canary = canary?.value || '';
+      renderRolloutReadiness();
+    }
+
+    async function openRolloutModal() {
+      rolloutState = { readiness: null, loading: false, selected: null, canary: '' };
+      document.getElementById('rollout-err').textContent = '';
+      document.getElementById('rollout-modal').classList.remove('hidden');
+      renderRolloutReadiness();
+      try {
+        const res = await api('/api/fleet/rollout/readiness');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Readiness check failed');
+        rolloutState.readiness = data;
+      } catch (e) {
+        rolloutState.readiness = null;
+        document.getElementById('rollout-err').textContent = e.message || 'Readiness check failed';
+      }
+      renderRolloutReadiness();
+      if (localStorage.rollout) watchRollout(localStorage.rollout);
+    }
+
+    async function updateAllPanels() {
+      await openRolloutModal();
+    }
+
+    async function submitRollout() {
+      const state = rolloutState;
+      if (state.loading) return;
+      const err = document.getElementById('rollout-err');
+      err.textContent = '';
+      if (!state.readiness || !state.readiness.release) { err.textContent = 'Rollout readiness is unavailable.'; return; }
+      const selected = [...(state.selected || [])].filter(id => document.querySelector(`[data-rollout-target][value="${CSS.escape(id)}"]`)?.checked);
+      const canary = document.getElementById('rollout-canary').value;
+      if (!selected.length) { err.textContent = 'Select at least one eligible server.'; return; }
+      if (!canary || !selected.includes(canary)) { err.textContent = 'Choose an eligible canary from the selected targets.'; return; }
+      state.loading = true;
+      renderRolloutReadiness();
+      (document.getElementById('rollout-modal').querySelector('.modal-close-x'))?.setAttribute('disabled', 'disabled');
+      try {
+        const res = await api('/api/fleet/update-all', {
+          method: 'POST',
+          body: JSON.stringify({ request_id: rolloutRequestId(), target: state.readiness.release.sha, servers: selected, canary }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) throw new Error(data.error || 'Could not start rollout');
+        localStorage.rollout = data.id;
+        state.loading = false;
+        closeRolloutModal();
+        document.getElementById('rollout-modal').querySelector('.modal-close-x')?.removeAttribute('disabled');
+        watchRollout(data.id);
+      } catch (e) {
+        state.loading = false;
+        err.textContent = e.message || 'Could not start rollout';
+        renderRolloutReadiness();
+        document.getElementById('rollout-modal').querySelector('.modal-close-x')?.removeAttribute('disabled');
+      }
+    }
     async function checkFleetUpdate(manual = false) {
       const banner = document.getElementById('update-banner');
       const btn = document.getElementById('fleet-update-btn');

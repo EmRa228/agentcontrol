@@ -161,16 +161,18 @@ def backup_running(state_dir: str | Path) -> bool:
     return False
 
 
-def backup_check(status: dict[str, Any], *, enabled: bool, now: float | None = None) -> dict[str, Any]:
+def backup_check(status: dict[str, Any], *, enabled: bool, now: float | None = None, configured: bool = True) -> dict[str, Any]:
     """Health decision table for daily backup, independent of verify/maintain."""
     now = time_now(now)
     if not enabled:
-        return {"key": "backup", "status": "info", "message": "backup disabled", "value": None}
+        return {"key": "backup", "status": "info", "message": "backup disabled", "value": None, "reason": "backup_disabled", "enabled": False, "configured": bool(configured)}
+    if not configured:
+        return {"key": "backup", "status": "info", "message": "backup not configured", "value": None, "reason": "backup_unconfigured", "enabled": True, "configured": False}
     if not status:
-        return {"key": "backup", "status": "warning", "message": "no backup has run yet", "value": None}
+        return {"key": "backup", "status": "warning", "message": "no backup has run yet", "value": None, "reason": "backup_no_run", "enabled": True, "configured": True}
     running = status.get("running") if isinstance(status.get("running"), dict) else None
     if running and now - float(running.get("last_run_ts") or 0) > 10800:
-        return {"key": "backup", "status": "critical", "message": "Backup job stalled", "value": None}
+        return {"key": "backup", "status": "critical", "message": "Backup job stalled", "value": None, "reason": "backup_stalled", "enabled": True, "configured": True}
     if "daily" in status:
         daily = status.get("daily") if isinstance(status.get("daily"), dict) else {}
         result = daily.get("last_result") if isinstance(daily.get("last_result"), dict) else None
@@ -182,27 +184,27 @@ def backup_check(status: dict[str, Any], *, enabled: bool, now: float | None = N
         result = status if status.get("kind", "daily") == "daily" else None
         last_success = status.get("last_run_ts") if result and result.get("status") == "ok" else None
     if running and running.get("kind", "daily") == "daily":
-        return {"key": "backup", "status": "info", "message": "backup running", "value": None}
+        return {"key": "backup", "status": "info", "message": "backup running", "value": None, "reason": "backup_running", "enabled": True, "configured": True}
     if result is None:
-        return {"key": "backup", "status": "warning", "message": "No confirmed daily backup", "value": None}
+        return {"key": "backup", "status": "warning", "message": "No confirmed daily backup", "value": None, "reason": "backup_no_run", "enabled": True, "configured": True}
     result_status = str(result.get("status") or "unknown")
     if result_status in {"partial", "ok_with_errors"}:
-        return {"key": "backup", "status": "warning", "message": "Incomplete daily backup", "value": None}
+        return {"key": "backup", "status": "warning", "message": "Incomplete daily backup", "value": None, "reason": "backup_incomplete", "enabled": True, "configured": True}
     if result_status == "running":
-        return {"key": "backup", "status": "info", "message": "backup running", "value": None}
+        return {"key": "backup", "status": "info", "message": "backup running", "value": None, "reason": "backup_running", "enabled": True, "configured": True}
     if result_status == "failed":
         detail = str(result.get("message") or "last backup failed")
-        return {"key": "backup", "status": "critical", "message": f"last backup failed: {detail}", "value": None}
+        return {"key": "backup", "status": "critical", "message": f"last backup failed: {detail}", "value": None, "reason": "backup_failed", "enabled": True, "configured": True}
     if result_status != "ok":
-        return {"key": "backup", "status": "warning", "message": "No confirmed daily backup", "value": None}
+        return {"key": "backup", "status": "warning", "message": "No confirmed daily backup", "value": None, "reason": "backup_no_run", "enabled": True, "configured": True}
     if not last_success:
-        return {"key": "backup", "status": "warning", "message": "No confirmed daily backup", "value": None}
+        return {"key": "backup", "status": "warning", "message": "No confirmed daily backup", "value": None, "reason": "backup_no_run", "enabled": True, "configured": True}
     age = now - float(last_success)
     if age > STATUS_MAX_AGE:
         days = round(age / 86400, 1)
-        return {"key": "backup", "status": "warning", "message": f"last backup was {days} days ago", "value": days}
+        return {"key": "backup", "status": "warning", "message": f"last backup was {days} days ago", "value": days, "reason": "backup_stale", "enabled": True, "configured": True}
     dbs = len(result.get("containers") or status.get("containers") or [])
-    return {"key": "backup", "status": "ok", "message": f"last backup OK ({dbs} containers)", "value": None}
+    return {"key": "backup", "status": "ok", "message": f"last backup OK ({dbs} containers)", "value": None, "reason": "ok", "enabled": True, "configured": True}
 
 
 def time_now(now: float | None = None) -> float:

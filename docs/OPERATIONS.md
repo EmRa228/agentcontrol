@@ -27,7 +27,7 @@ Three equivalent paths (all run `scripts/panel-update.sh`):
 
 - UI **Update panel** / `POST /api/update/apply`
 - `sudo /opt/agentcontrol/bootstrap.sh` (fetch + reset + install)
-- Fleet **Update all panels** (calls the API on each non-paused server)
+- Fleet **Update all panels** (explicit target selection + canary; see below)
 
 `panel-update.sh` resolves a fetched `origin/main` commit and checks it equals
 the immutable `AC_TARGET` passed by Fleet/the panel before `git reset --hard`.
@@ -57,6 +57,46 @@ process/version, timeout or unknown state stops new sends and marks pending
 targets `skipped`. `already_current` does not count as canary proof. Target
 verification is based on process startup SHA and `instance_id`, never mtime or
 checkout files.
+
+Fleet requires the registry D1 binding (`REGISTRY=d1`, `DB`) for rollout jobs.
+`GET /api/fleet/rollout/readiness` is read-only and reports storage/migration
+readiness, the immutable release SHA/version, and per-server protocol, SHA,
+isolation, busy state and rollout eligibility. The **Update all panels** dialog
+uses that response to show explicit target checkboxes, excluded reasons and an
+eligible canary dropdown; it never falls back to all servers on an empty
+selection. Docker/CI binding may be injected from the deployment secret
+`CLOUDFLARE_D1_DATABASE_ID` (optional `CLOUDFLARE_D1_DATABASE_NAME`, default
+`agentcontrol-fleet`) with `fleet/scripts/configure-d1.mjs`; never commit the ID.
+Migrations `fleet/migrations/0001_registry.sql` and
+`0002_rollout_guard.sql` are idempotent, and the second adds the one-active-
+rollout constraint. The dialog keeps operation results in
+`#panel-update-results` outside transient messages, resumes by job ID after
+reload, disables the start button immediately, cancels queued targets only,
+and retries confirmed failed/rolled-back IDs only on the same release SHA.
+Manual **Refresh** uses one snapshot request, keeps the last good snapshot on
+failure, and always restores its button/polling in `finally`.
+
+### Health reasons and rollout eligibility
+
+Fleet normalizes `/api/health` into safe reason codes (never arbitrary panel
+messages, paths, hostnames or secrets) for fresh snapshots, cached snapshots
+and single-server refresh. Unknown/missing checks are `unknown`, never healthy.
+Reason codes include `disk_warning`/`disk_critical`, `certificate_expiring`,
+`certificate_unknown`, `opencode_unhealthy`, `workers_unavailable`,
+`backup_failed`, `backup_stale`, `backup_incomplete`, `backup_no_run`, and
+`unclassified_warning`; disabled integrations and intentionally unconfigured or
+disabled backups are informational and do not create warnings. An available
+panel update is informational only. Missing TLS certificate data is reported as
+`certificate_unknown`, not as a verified expiry.
+
+The Server health panel shows compact counts, groups repeated reasons (sorted
+critical first) and expands affected servers on click; paused servers are shown
+separately. Rollout eligibility is separate from global health classification:
+unknown/stale data, auth/offline, critical findings, unsafe disk, backup
+failures and unclassified warnings block an update by default. Only tested
+advisories such as an available update or a still-valid soon-expiring
+certificate pass; post-update checks are compared with the pre-update check so a
+new regression fails the target even if the aggregate status is unchanged.
 
 > `git reset --hard` discards local changes. Commit and push before rolling out.
 > Pushing `fleet/**` to `main` auto-deploys via CI; do not push uncommitted or
@@ -189,6 +229,12 @@ Notes / cautions:
 
 ## Diagnostics
 
+Fleet snapshot health reasons and rollout readiness are available only through
+authenticated Fleet routes (`GET /api/fleet/cache`, `/api/fleet/snapshot`,
+`/api/fleet/server/:id`, `/api/fleet/rollout/readiness`); raw panel messages are
+not exposed. A single refresh failure leaves the last good snapshot visible with
+a durable error and timestamp.
+
 ```bash
 curl -s http://127.0.0.1:30328/health
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://127.0.0.1:30228/health
@@ -314,6 +360,10 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   activity/credentials, and restores the previous KV value on verification error.
   Server passwords/session credentials are AES-GCM encrypted at rest and
   decryption failure is reported as `credential_error`, never as an empty list.
+  Registry D1 setup for rollouts: apply `fleet/migrations/0001_registry.sql` and
+  `fleet/migrations/0002_rollout_guard.sql`, bind `DB`, and set `REGISTRY=d1`;
+  keep the migration/export rehearsal and unique operation IDs documented in
+  `fleet/CLOUDFLARE.md`. Never provision an empty `DB` with `REGISTRY=d1`.
 
 - OpenCode local recovery (when the journal says `manual_recovery_required` or
   the service cannot start): panel login and the independently served panel

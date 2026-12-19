@@ -1,4 +1,206 @@
 import {notifyFleet,type FleetNotifyConfig,type Outcomes} from './notify';
+
+export type HealthSeverity = 'ok'|'info'|'warning'|'critical'|'unknown';
+export interface HealthReason {
+  code: string;
+  severity: HealthSeverity;
+  key?: string;
+  value?: number | boolean | null;
+}
+export interface NormalizedHealth {
+  status: 'healthy'|'warning'|'critical'|'unknown';
+  severity: HealthSeverity;
+  availability: 'available'|'unavailable'|'unknown'|'paused';
+  reasons: HealthReason[];
+  updateAvailable: boolean;
+  checkedAt: number | null;
+  stale: boolean;
+  rawStatus?: string;
+}
+export interface RolloutEligibility {
+  allowed: boolean;
+  blockers: string[];
+  advisories: string[];
+}
+
+const CHECK_REASONS: Record<string, string> = {
+  disk: 'disk_usage',
+  certificate: 'certificate',
+  opencode: 'opencode_unhealthy',
+  workers: 'workers_unavailable',
+  update: 'update_available',
+  backup: 'backup',
+  proxy: 'proxy_unavailable',
+};
+
+const ALLOWLISTED_BACKUP_REASONS = new Set([
+  'backup_disabled', 'backup_unconfigured', 'backup_no_run', 'backup_stale',
+  'backup_failed', 'backup_stalled', 'backup_incomplete', 'backup_running',
+]);
+
+export function checkReasonCode(check: {key?: unknown; status?: unknown; reason?: unknown; enabled?: unknown; configured?: unknown; value?: unknown}): {code?: string; severity?: HealthSeverity; reason?: string} {
+  const key = typeof check?.key === 'string' ? check.key.toLowerCase().replace(/[^a-z0-9_.-]/g, '').slice(0, 40) : '';
+  const status = String(check?.status || '').toLowerCase();
+  if (status === 'ok' || status === 'info' || status === 'disabled' || status === 'not_configured') return {};
+  if (key === 'update') return {code: 'update_available', severity: 'info', reason: 'update_available'};
+  if (key === 'disk') {
+    const sev: HealthSeverity = status === 'critical' ? 'critical' : status === 'warning' ? 'warning' : 'unknown';
+    return {code: sev === 'critical' ? 'disk_critical' : sev === 'warning' ? 'disk_warning' : 'disk_unknown', severity: sev, reason: 'disk'};
+  }
+  if (key === 'certificate') {
+    const numeric = typeof check.value === 'number' && Number.isFinite(check.value);
+    if (!numeric && status !== 'ok') return {code: 'certificate_unknown', severity: 'unknown', reason: 'certificate'};
+    if (status === 'critical') return {code: 'certificate_critical', severity: 'critical', reason: 'certificate'};
+    if (status === 'warning') return {code: 'certificate_expiring', severity: 'warning', reason: 'certificate'};
+    return {code: 'certificate_unknown', severity: 'unknown', reason: 'certificate'};
+  }
+  if (key === 'backup') {
+    if (check.enabled === false || check.configured === false) return {};
+    const declared = typeof check.reason === 'string' && ALLOWLISTED_BACKUP_REASONS.has(check.reason) ? check.reason : '';
+    if (declared === 'backup_disabled' || declared === 'backup_unconfigured' || declared === 'backup_running') return {};
+    const code = declared || (status === 'critical' ? 'backup_failed' : 'backup_warning');
+    const sev: HealthSeverity = status === 'critical' || code === 'backup_failed' || code === 'backup_stalled' ? 'critical'
+      : status === 'warning' ? 'warning' : 'unknown';
+    return {code, severity: sev, reason: 'backup'};
+  }
+  if (key === 'opencode') {
+    return {code: 'opencode_unhealthy', severity: status === 'critical' ? 'critical' : 'warning', reason: 'opencode'};
+  }
+  if (key === 'workers') {
+    return {code: 'workers_unavailable', severity: status === 'critical' ? 'critical' : 'warning', reason: 'workers'};
+  }
+  if (key === 'proxy') {
+    return {code: 'proxy_unavailable', severity: status === 'critical' ? 'critical' : 'warning', reason: 'proxy'};
+  }
+  const sev: HealthSeverity = status === 'critical' ? 'critical' : status === 'warning' ? 'warning' : 'unknown';
+  return {code: 'unclassified_warning', severity: sev, reason: key || 'unknown'};
+}
+
+function worstSeverity(a: HealthSeverity, b: HealthSeverity): HealthSeverity {
+  const rank: Record<HealthSeverity, number> = {ok: 0, info: 1, unknown: 2, warning: 3, critical: 4};
+  return rank[a] >= rank[b] ? a : b;
+}
+function normalizedStatus(severity: HealthSeverity): NormalizedHealth['status'] {
+  if (severity === 'critical') return 'critical';
+  if (severity === 'warning') return 'warning';
+  if (severity === 'unknown') return 'unknown';
+  return 'healthy';
+}
+function dedupeReasons(reasons: HealthReason[]): HealthReason[] {
+  const byCode = new Map<string, HealthReason>();
+  for (const reason of reasons) {
+    const existing = byCode.get(reason.code);
+    if (!existing) { byCode.set(reason.code, reason); continue; }
+    if (worstSeverity(existing.severity, reason.severity) === existing.severity) continue;
+    byCode.set(reason.code, { ...existing, ...reason });
+  }
+  return [...byCode.values()];
+}
+
+export function safeHealthView(raw: any, opts: {now?: number; checkedAt?: number | null; staleMs?: number} = {}): NormalizedHealth {
+  const now = opts.now ?? Date.now();
+  const staleMs = opts.staleMs ?? 15 * 60 * 1000;
+  const checkedAt = opts.checkedAt ?? (Number.isFinite(Date.parse(String(raw?.checked_at || ''))) ? Date.parse(String(raw.checked_at)) : null);
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.checks)) {
+    return {status: 'unknown', severity: 'unknown', availability: 'unknown', reasons: [{code: 'missing_health', severity: 'unknown'}], updateAvailable: false, checkedAt, stale: true};
+  }
+  const reasons: HealthReason[] = [];
+  let updateAvailable = raw.update_available === true;
+  for (const check of raw.checks) {
+    if (!check || typeof check !== 'object') {
+      reasons.push({code: 'unclassified_warning', severity: 'unknown', key: 'unknown'});
+      continue;
+    }
+    const status = String(check.status || '').toLowerCase();
+    if (status === 'ok' || status === 'info' || status === 'disabled' || status === 'not_configured') {
+      if (check.key === 'update' || status === 'info' && check.key === 'update') updateAvailable = true;
+      continue;
+    }
+    const mapped = checkReasonCode(check);
+    if (!mapped.code || !mapped.severity) continue;
+    if (mapped.code === 'update_available') { updateAvailable = true; continue; }
+    if (String(check.key || '').toLowerCase() === 'backup' && (check.enabled === false || check.configured === false)) continue;
+    reasons.push({
+      code: mapped.code,
+      severity: mapped.severity,
+      ...(typeof check.key === 'string' ? {key: check.key.slice(0, 40)} : {}),
+      ...(typeof check.value === 'number' && Number.isFinite(check.value) ? {value: check.value} : {}),
+    });
+  }
+  const declaredStatus = String(raw.status || '').toLowerCase();
+  if (reasons.length === 0 && (declaredStatus === 'warning' || declaredStatus === 'critical' || declaredStatus === 'degraded')) {
+    reasons.push({code: 'unclassified_warning', severity: declaredStatus === 'critical' || declaredStatus === 'degraded' ? 'critical' : 'warning'});
+  }
+  if (reasons.length === 0 && raw.checks.length === 0) {
+    reasons.push({code: 'missing_checks', severity: 'unknown'});
+  }
+  const deduped = dedupeReasons(reasons);
+  const severity = deduped.reduce<HealthSeverity>((acc, reason) => worstSeverity(acc, reason.severity), 'ok');
+  const age = checkedAt === null ? null : Math.max(0, now - checkedAt);
+  const stale = checkedAt === null || (age !== null && age > staleMs);
+  return {
+    status: normalizedStatus(severity),
+    severity,
+    availability: raw.online === false ? 'unavailable' : 'available',
+    reasons: deduped,
+    updateAvailable,
+    checkedAt,
+    stale,
+    rawStatus: declaredStatus || undefined,
+  };
+}
+
+export function snapshotHealthView(snapshot: any, opts: {now?: number; staleMs?: number} = {}): NormalizedHealth {
+  const now = opts.now ?? Date.now();
+  if (snapshot?.paused) return {status: 'unknown', severity: 'unknown', availability: 'paused', reasons: [{code: 'paused', severity: 'unknown'}], updateAvailable: false, checkedAt: null, stale: false};
+  if (!snapshot?.online) {
+    const condition = String(snapshot?.condition || 'offline');
+    const code = condition === 'auth_required' ? 'auth_required' : condition === 'offline' ? 'offline' : condition === 'unknown' ? 'unknown_health' : `server_${condition}`.slice(0, 60);
+    return {status: 'unknown', severity: 'critical', availability: condition === 'unknown' ? 'unknown' : 'unavailable', reasons: [{code, severity: 'critical'}], updateAvailable: false, checkedAt: snapshot?.checked_at || null, stale: true};
+  }
+  const view = safeHealthView(snapshot.health, {now, checkedAt: snapshot?.checked_at ?? null, staleMs: opts.staleMs});
+  if (snapshot?.condition === 'unknown' && view.status === 'healthy') {
+    return {...view, status: 'unknown', severity: 'unknown', reasons: [{code: 'unknown_health', severity: 'unknown'}]};
+  }
+  return {...view, availability: 'available'};
+}
+
+export function rolloutEligibility(snapshot: any, opts: {now?: number; staleMs?: number} = {}): RolloutEligibility {
+  const view = snapshot?.availability && Array.isArray(snapshot.reasons) && typeof snapshot.severity === 'string'
+    ? snapshot as NormalizedHealth
+    : snapshotHealthView(snapshot, opts);
+  const blockers: string[] = [];
+  const advisories: string[] = [];
+  if (view.availability === 'paused') return {allowed: false, blockers: ['paused'], advisories};
+  if (view.availability === 'unavailable') {
+    for (const reason of view.reasons) blockers.push(reason.code);
+    if (!blockers.length) blockers.push('unavailable');
+    return {allowed: false, blockers: [...new Set(blockers)], advisories};
+  }
+  if (view.updateAvailable) advisories.push('update_available');
+  if (view.availability === 'unknown' || view.stale) blockers.push('stale_health');
+  if (view.severity === 'unknown') blockers.push('unknown_health');
+  for (const reason of view.reasons) {
+    if (reason.code === 'update_available' || reason.severity === 'info') { advisories.push(reason.code); continue; }
+    if (reason.code === 'certificate_expiring' && reason.severity === 'warning') { advisories.push(reason.code); continue; }
+    if (reason.code === 'certificate_critical') blockers.push(reason.code);
+    else if (reason.code === 'certificate_unknown' || reason.code === 'certificate_missing') blockers.push(reason.code);
+    else if (reason.code === 'unknown_health' || reason.code === 'missing_health' || reason.code === 'missing_checks') blockers.push(reason.code);
+    else if (reason.severity === 'critical' || reason.severity === 'warning' || reason.severity === 'unknown') blockers.push(reason.code);
+  }
+  const uniq = (values: string[]) => [...new Set(values)];
+  const finalBlockers = uniq(blockers);
+  return {allowed: finalBlockers.length === 0, blockers: finalBlockers, advisories: uniq(advisories)};
+}
+
+export function rolloutRegression(previous: RolloutEligibility, next: RolloutEligibility): string[] {
+  const postBlockers = new Set(next.blockers);
+  const preBlockers = new Set(previous.blockers);
+  const regressions = [...postBlockers].filter((code) => !preBlockers.has(code));
+  if (!next.allowed && regressions.length === 0) regressions.push('post_update_unhealthy');
+  return [...new Set(regressions)];
+}
+
 export function classify(status:number,body?:any):string{
   if(status===401)return 'auth_required';
   if(status===403)return 'permission_denied';

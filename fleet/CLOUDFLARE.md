@@ -116,6 +116,8 @@ Operator D1 rollout (run only with writes frozen):
 ```bash
 cd fleet
 npx wrangler d1 execute agentcontrol-fleet --file migrations/0001_registry.sql --remote
+# apply both idempotent registry migrations (adds one-active-rollout constraint)
+npx wrangler d1 execute agentcontrol-fleet --file migrations/0002_rollout_guard.sql --remote
 # set REGISTRY=freeze and REGISTRY_OPERATION=verify, trigger cron, inspect count/IDs/decryptability
 # set REGISTRY_OPERATION=apply and REGISTRY_OPERATION_ID=<unique-id>, trigger cron; verify, then set REGISTRY=d1
 # rollback after new writes: freeze, REGISTRY_OPERATION=export-verify then
@@ -124,8 +126,13 @@ npx wrangler d1 execute agentcontrol-fleet --file migrations/0001_registry.sql -
 # ID are skipped, and unknown operation values fail closed without changing storage.
 ```
 
-Never point `REGISTRY=d1` at a missing/empty database or replace the key without
-the rotation steps in `docs/OPERATIONS.md`. The migration backups are encrypted
+`REGISTRY=d1` requires both the `DB` binding and applied migrations; `INBOX_STORE`
+is a separate Durable Object and is not the registry database. For CI/deploy,
+set the secret `CLOUDFLARE_D1_DATABASE_ID` (optional `CLOUDFLARE_D1_DATABASE_NAME`,
+default `agentcontrol-fleet`); `scripts/configure-d1.mjs` injects the binding in
+the deployment workspace without committing the ID, and the deploy workflow
+applies both idempotent SQL files. Never point `REGISTRY=d1` at a missing/empty
+database or replace the key without the rotation steps in `docs/OPERATIONS.md`. The migration backups are encrypted
 and preserve existing ciphertext; key rotation updates `key_version` after a
 verified read. `fleet_shared_settings` is legacy-only and safely left untouched.
 
@@ -143,6 +150,7 @@ verified read. `fleet_shared_settings` is legacy-only and safely left untouched.
 | `POST /api/fleet/update-all` | servers + D1 job rows | D1 only; **no KV secret data** |
 | `GET/DELETE /api/fleet/jobs[/:id]` | D1 job rows | cancel only queued target rows |
 | `GET /api/fleet/settings/preview?server=:id` | servers + proxies source panel `/api/settings/sync` | **none** |
+| `GET /api/fleet/rollout/readiness` | servers + read-only `/api/update/status?runtime=1` + `/api/health` probes | **none** |
 | `POST /api/fleet/settings/preflight` | servers + live target `/api/settings/sync?capabilities=1` checks (≤3 concurrent) | **none** |
 | `POST /api/fleet/settings/transfer` | servers + pulls source panel + checks capabilities and pushes explicit targets | **none** (no saved entry) |
 | `POST /api/fleet/settings/pull` | servers + source panel | **1** (`fleet_shared_settings`) |

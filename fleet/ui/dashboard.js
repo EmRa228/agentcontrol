@@ -1,19 +1,94 @@
+    const HEALTH_REASON_LABELS = {
+      offline: 'Server offline',
+      auth_required: 'Sign-in required',
+      credential_error: 'Credential error',
+      permission_denied: 'Permission denied',
+      registry_error: 'Registry error',
+      server_unavailable: 'Server unavailable',
+      disk_critical: 'Disk critically full',
+      disk_warning: 'Disk space low',
+      disk_unknown: 'Disk usage unavailable',
+      disk_high: 'Disk space low',
+      certificate_critical: 'TLS certificate expiring',
+      certificate_expiring: 'TLS certificate expires soon',
+      certificate_unknown: 'TLS certificate status unavailable',
+      certificate_missing: 'TLS certificate status unavailable',
+      opencode_unhealthy: 'OpenCode unavailable',
+      workers_unavailable: 'Workers not running',
+      backup_failed: 'Backup failed',
+      backup_stalled: 'Backup job stalled',
+      backup_incomplete: 'Backup incomplete',
+      backup_warning: 'Backup needs attention',
+      backup_stale: 'Backup is stale',
+      backup_no_run: 'No confirmed backup',
+      cpu_high: 'High CPU usage',
+      memory_high: 'High memory usage',
+      proxy_unavailable: 'Proxy enabled but not listening',
+      missing_health: 'Health data unavailable',
+      missing_checks: 'Health checks unavailable',
+      unknown_health: 'Health status unknown',
+      unclassified_warning: 'Unclassified warning — view details',
+      paused: 'Paused',
+    };
+    function healthReasonLabel(code) {
+      return HEALTH_REASON_LABELS[code] || 'Unclassified warning — view details';
+    }
+    function reasonLevel(group) {
+      const sev = (group.servers || []).reduce((max, s) => ['critical','warning','unknown','ok'].indexOf(s.severity) < ['critical','warning','unknown','ok'].indexOf(max) ? s.severity : max, 'ok');
+      return group.level === 'error' || sev === 'critical' ? 'error' : 'warn';
+    }
+    let selectedHealthReason = '';
+    function selectHealthReason(code) { selectedHealthReason = code || ''; if (lastSnapshot) { renderOverview(lastSnapshot); renderServersTable(lastSnapshot.servers || []); } }
+    function focusHealthReason(code) { selectedHealthReason = code || ''; if (lastSnapshot) { renderOverview(lastSnapshot); renderServersTable(lastSnapshot.servers || []); } }
     function renderOverview(data) {
       const ov = data.overview || {};
+      const counts = ov.counts || {};
       document.getElementById('overview-stats').innerHTML = `
         <div class="stat"><div class="label">Online</div><div class="value">${ov.online ?? 0}</div></div>
         <div class="stat"><div class="label">Offline</div><div class="value">${ov.offline ?? 0}</div></div>
         <div class="stat"><div class="label">Workers</div><div class="value">${ov.workers ?? 0}</div></div>
-        <div class="stat"><div class="label">Proxy issues</div><div class="value">${ov.proxyIssues ?? 0}</div></div>`;
+        <div class="stat"><div class="label">Proxy issues</div><div class="value">${ov.proxyIssues ?? 0}</div></div>
+        <div class="stat"><div class="label">Healthy</div><div class="value">${ov.healthy ?? 0}</div></div>
+        <div class="stat"><div class="label">Paused</div><div class="value">${ov.paused ?? 0}</div></div>`;
+      const groups = ov.reasons || [];
+      const control = document.getElementById('health-reason-filter');
+      if (control) {
+        const selected = selectedHealthReason;
+        control.innerHTML = `<option value="">All reasons (${groups.length})</option>` + groups.map(g => `<option value="${esc(g.code)}">${esc(healthReasonLabel(g.code))} (${g.count})</option>`).join('');
+        control.value = groups.some(g => g.code === selected) ? selected : '';
+        if (!groups.some(g => g.code === selected)) selectedHealthReason = '';
+      }
       const alertsEl = document.getElementById('overview-alerts');
-      if (ov.ok) {
-        alertsEl.innerHTML = '<div class="alert ok">✓ All servers look good</div>';
-      } else {
-        alertsEl.innerHTML = (ov.alerts || []).map(a =>
-          `<div class="alert ${a.level}"><strong>${esc(a.server)}</strong> — ${esc(a.message)}</div>`
-        ).join('');
+      if (ov.allHealthy) {
+        const age = ov.sampleAt ? ` · sampled ${window.fleetRelTime ? window.fleetRelTime(ov.sampleAt) : new Date(ov.sampleAt).toLocaleTimeString()}` : '';
+        alertsEl.innerHTML = `<div class="alert ok">✓ All ${ov.active || 0} servers are healthy${esc(age)}</div>`;
+        return;
+      }
+      const visible = selectedHealthReason ? groups.filter(g => g.code === selectedHealthReason) : groups;
+      if (!visible.length) {
+        const msg = !ov.active ? 'No active servers observed yet' : (ov.sampleAt ? 'Health data is stale or incomplete' : 'No health observations yet');
+        alertsEl.innerHTML = `<div class="alert warn">${esc(msg)}</div>`;
+        return;
+      }
+      alertsEl.innerHTML = visible.map(g => {
+        const open = Boolean(selectedHealthReason);
+        return `<div class="alert health-reason ${reasonLevel(g)}" data-health-reason="${esc(g.code)}">
+          <button type="button" class="reason-toggle" aria-expanded="${open}" onclick="focusHealthReason('${esc(g.code)}')">${esc(healthReasonLabel(g.code))} <span class="badge ${reasonLevel(g) === 'error' ? 'bad' : 'pause'}">${g.count}</span></button>
+          <div class="reason-servers${open ? '' : ' hidden'}">${(g.servers || []).map(s => `<button type="button" class="link reason-server" data-open-server="${esc(s.id)}" onclick="openServerModal('${esc(s.id)}')">${esc(s.name)}</button>`).join(' ')}</div>
+        </div>`;
+      }).join('');
+      if (selectedHealthReason && (ov.reasons || []).length > 1) {
+        alertsEl.insertAdjacentHTML('beforeend', '<button type="button" class="btn btn-ghost btn-sm" onclick="focusHealthReason(\'\')">Show all reasons</button>');
       }
     }
+    window.fleetRelTime = function(ts) {
+      if (!ts) return '—';
+      const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      if (sec < 60) return sec + 's ago';
+      if (sec < 3600) return Math.floor(sec/60) + 'm ago';
+      if (sec < 86400) return Math.floor(sec/3600) + 'h ago';
+      return Math.floor(sec/86400) + 'd ago';
+    };
 
     function renderRecentProjects(data) {
       const searching = Boolean(normalizeSearch(projectSearch));
@@ -86,16 +161,14 @@
     }
     function healthCell(s) {
       if (s.paused) return '—';
-      if (!s.online) return '—';
       const h = s.health || {};
-      const status = s.condition==='unknown'?'unknown':h.status || 'unknown';
-      const cls = status === 'ok' ? 'ok' : status === 'warning' ? 'pause' : 'bad';
-      const cert = h.certificate?.days_left;
-      const disk = h.disk?.percent;
-      const bits = [`<span class="badge ${cls}">${esc(status)}</span>`];
-      if (cert != null) bits.push(`<span class="sub">cert ${Math.max(0, Math.round(cert))}d</span>`);
-      if (disk != null) bits.push(`<span class="sub">${disk}% disk</span>`);
-      return bits.join(' ');
+      const status = s.condition === 'unknown' ? 'unknown' : h.status || (s.online ? 'unknown' : 'offline');
+      const reasons = Array.isArray(h.reasons) ? h.reasons.filter(r => r.code && !['update_available','paused'].includes(r.code)) : [];
+      const cls = status === 'healthy' || status === 'ok' ? 'ok' : status === 'warning' ? 'pause' : 'bad';
+      const label = status === 'healthy' || status === 'ok' ? 'healthy' : status;
+      const codes = [...new Set(reasons.map(r => r.code))].slice(0, 3);
+      const reasonText = codes.length ? codes.map(code => `<span class="sub">${esc(healthReasonLabel(code))}</span>`).join(' · ') : '';
+      return `<span class="badge ${cls}">${esc(label)}</span>${reasonText ? ` <span class="health-reasons">${reasonText}</span>` : ''}${h.stale ? ' <span class="badge pause">stale</span>' : ''}`;
     }
 
     function formatDiskSummary(sm) {
@@ -116,7 +189,9 @@
         'Updates':s=>s.health?.checks?.some(c=>c.key==='update'&&c.status!=='ok'),'Paused':s=>s.paused};
       const control=document.getElementById('status-filter'),selected=control.value||'All';
       control.innerHTML=Object.entries(filters).map(([k,v])=>`<option value="${k}">${k} (${servers.filter(v).length})</option>`).join('');
-      control.value=selected;servers=servers.filter(filters[selected]).sort((a,b)=>Number(filters['Needs attention'](b))-Number(filters['Needs attention'](a)));
+      control.value=selected;servers=servers.filter(filters[selected]);
+      if (selectedHealthReason) servers=servers.filter(s=>(s.health?.reasons||[]).some(r=>r.code===selectedHealthReason));
+      servers=[...servers].sort((a,b)=>Number(filters['Needs attention'](b))-Number(filters['Needs attention'](a)));
       const tbody = document.getElementById('servers-table');
       if (!servers.length) {
         tbody.innerHTML = '<tr><td colspan="11" class="sub">No servers — click Add server</td></tr>';
@@ -324,14 +399,27 @@
 
     async function refreshNow() {
       const btn = document.getElementById('refresh-btn');
+      if (btn?.disabled) return;
       stopPoll();
-      await withButtonLoading(btn, async () => {
-        document.getElementById('live').textContent = '● refreshing…';
+      const live = document.getElementById('live');
+      const msg = document.getElementById('msg');
+      if (btn) { btn.disabled = true; btn.classList.add('loading'); btn.textContent = 'Refresh…'; }
+      live.textContent = '● refreshing…';
+      msg.textContent = '';
+      try {
         const res = await api('/api/fleet/snapshot');
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) throw new Error(data.error || 'Snapshot failed');
         renderSnapshot(data);
         saveLocalCache(data);
-        document.getElementById('msg').textContent = '';
-      });
-      startPoll();
+        msg.textContent = '';
+      } catch (e) {
+        if (e.message !== 'unauthorized') {
+          live.textContent = '● refresh failed';
+          msg.textContent = 'Refresh failed — showing last good snapshot.' + (lastSnapshot?.at ? ` Last updated ${new Date(lastSnapshot.at).toLocaleTimeString()}.` : '');
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.classList.remove('loading'); btn.textContent = 'Refresh'; }
+        startPoll();
+      }
     }

@@ -7,7 +7,7 @@ const require=createRequire(process.env.BROWSER_DEPS+'/package.json');
 const {chromium}=require('playwright');
 const binary=(await import(require.resolve('@sparticuz/chromium'))).default;
 const b=await chromium.launch({args:binary.args,executablePath:await binary.executablePath()});
-const ctx=await b.newContext();let flags={cursor_enabled:true,opencode_enabled:true};let reject=false,missing=false,copies=[];let preflightMode='ok',preflightDelay=0,preflightCalls=[],previewDelay=0,transferMode='default';
+const ctx=await b.newContext();let flags={cursor_enabled:true,opencode_enabled:true};let reject=false,missing=false,copies=[];let preflightMode='ok',preflightDelay=0,preflightCalls=[],previewDelay=0,transferMode='default';let rolloutMode='ok',rolloutPosts=[],snapshotFail=false,rolloutJobSeq=0;const rolloutJobs={};
 const errors=[],calls=[];
 const folders=[{name:'example',running:true,agent_url:'https://invalid.example',path:'/example'},{name:'second',path:'/second'}];
 const servers=['a','b','c','d'].map(id=>({id,name:'Server '+id,url:'https://invalid.example',paused:id==='d',online:id!=='d',features:{cursor_enabled:id==='b',opencode_enabled:true},folders}));
@@ -32,6 +32,35 @@ await ctx.route('**/*',async r=>{
     if(preflightDelay)await new Promise(resolve=>setTimeout(resolve,preflightDelay));
     if(preflightMode==='refuse')return r.fulfill({json:{ok:false,results:check.servers.map(id=>({id,ok:false,step:'capabilities',code:'auth_required',status:401,retryable:false}))}});
     return r.fulfill({json:{ok:true,results:check.servers.map(id=>({id,ok:true,step:'capabilities',code:'ok',status:200,retryable:false,version:2,enabled:true}))}});
+  }
+  if(p==='/api/fleet/rollout/readiness'){
+    if(rolloutMode==='missing')return r.fulfill({json:{ok:false,blockers:['d1_missing'],advisories:[],storage:{registry:'kv',d1:false,migrations:'missing'},release:null,servers:[]}});
+    return r.fulfill({json:{ok:true,blockers:[],advisories:[],storage:{registry:'d1',d1:true,migrations:'ready'},release:{sha:'a'.repeat(40),version:'2.0.0'},eligible:['a','b'],servers:[
+      {id:'a',name:'Server a',eligible:true,reasons:[],runtimeSha:'b'.repeat(40)},
+      {id:'b',name:'Server b',eligible:true,reasons:[],runtimeSha:'b'.repeat(40)},
+      {id:'c',name:'Server c',eligible:false,reasons:['paused'],runtimeSha:''},
+      {id:'d',name:'Server d',eligible:false,reasons:['paused'],runtimeSha:''},
+    ]}});
+  }
+  if(p==='/api/fleet/update-all'){
+    const body=req.postDataJSON();rolloutPosts.push(body);
+    const id='job'+(++rolloutJobSeq);
+    const retried=Boolean(body.retry);
+    const resultServers=body.servers||['a'];
+    rolloutJobs[id]={id,kind:'rollout',stage:retried?'succeeded':'failed',target:body.target||'a'.repeat(40),created_at:Date.now(),updated_at:Date.now(),results:resultServers.map(sid=>({server_id:sid,stage:retried?'verified':(sid==='a'?'failed':'verified'),reason:!retried&&sid==='a'?'health_blocked':undefined,step:!retried&&sid==='a'?'health':'verify'})),counts:{total:resultServers.length,terminal:resultServers.length,successes:retried?resultServers.length:resultServers.filter(x=>x!=='a').length,failed:retried?0:1}};
+    return r.fulfill({status:202,json:{id,stage:'queued',target:rolloutJobs[id].target}});
+  }
+  if(p.startsWith('/api/fleet/jobs/')){
+    const id=decodeURIComponent(p.split('/').pop());
+    if(rolloutJobs[id])return r.fulfill({json:rolloutJobs[id]});
+    return r.fulfill({status:404,json:{error:'Unknown job'}});
+  }
+  if(p==='/api/fleet/jobs'){
+    return r.fulfill({json:{results:Object.values(rolloutJobs).map(j=>({id:j.id,kind:j.kind,stage:j.stage,created_at:j.created_at,target:j.target}))}});
+  }
+  if(p==='/api/fleet/snapshot'){
+    if(snapshotFail)return r.fulfill({status:502,json:{error:'temporary'}});
+    return r.fulfill({json:{servers,overview:{ok:true,online:3,offline:0,workers:0,proxyIssues:0,healthy:3,active:3,allHealthy:true,sampleAt:Date.now(),reasons:[],alerts:[]},recentProjects:[],recentProjectsAll:[],at:Date.now()}});
   }
   if(p==='/api/fleet/settings/transfer'){
     const copy=req.postDataJSON();copies.push(copy);
@@ -139,6 +168,41 @@ try{
   assert.equal((await page.locator('#copy-results').textContent()).trim(),'');
   assert.equal(preflightCalls.length,preflightBefore);
   previewDelay=0;
+  // Rollout modal: explicit target subset, canary, failed retry subset, and no unselected target.
+  await page.locator('#shared-modal .modal-close-x').click();
+  await click('#update-all-panels-btn');
+  await page.waitForSelector('#rollout-modal:not(.hidden)');
+  await page.waitForFunction(()=>document.querySelectorAll('#rollout-targets input[data-rollout-target]').length>=2);
+  assert.equal(await page.locator('#rollout-targets input[value=c]').isDisabled(),true);
+  await page.locator('#rollout-targets input[value=b]').uncheck();
+  await page.selectOption('#rollout-canary','a');
+  await click('#rollout-start-btn');
+  await page.waitForFunction(()=>document.querySelector('#panel-update-results').textContent.includes('rollout · failed'));
+  assert.equal(rolloutPosts.length,1);
+  assert.deepEqual(rolloutPosts[0].servers,['a']);
+  assert.equal(rolloutPosts[0].canary,'a');
+  assert.equal(rolloutPosts[0].target,'a'.repeat(40));
+  assert.equal(rolloutPosts[0].retry,undefined);
+  const retryBtn=page.getByRole('button',{name:'Retry confirmed failures'}).first();
+  await retryBtn.click();
+  await page.waitForFunction(()=>document.querySelector('#panel-update-results').textContent.includes('rollout · succeeded'));
+  assert.equal(rolloutPosts.length,2);
+  assert.equal(rolloutPosts[1].retry,'job1');
+  assert.deepEqual(rolloutPosts[1].servers,['a']);
+  assert.equal(rolloutPosts[1].canary,'a');
+  await page.locator('#rollout-modal .modal-close-x').click().catch(()=>{});
+  // Refresh failure keeps the last good snapshot rendered and the button usable.
+  snapshotFail=true;
+  await click('#refresh-btn');
+  await page.waitForFunction(()=>document.querySelector('#msg').textContent.includes('Refresh failed'));
+  assert(await page.locator('.server-row').count()>0);
+  assert.equal(await page.locator('#refresh-btn').isDisabled(),false);
+  snapshotFail=false;
+  rolloutMode='missing';
+  await click('#update-all-panels-btn');
+  await page.waitForFunction(()=>document.querySelector('#rollout-prereqs').textContent.includes('d1 missing'));
+  assert.equal(await page.locator('#rollout-start-btn').isDisabled(),true);
+  await page.locator('#rollout-modal .modal-close-x').click();
   assert.deepEqual(errors,[]);
   console.log('PASS panel flags, reload, keyboard, error recovery, settings navigation, themes and Fleet preflight/transfer/retry');
 } catch(e){console.error(errors,await page.locator('#msg').allTextContents(),await page.evaluate(()=>[...document.querySelectorAll('*')].filter(e=>e.getBoundingClientRect().right>innerWidth).slice(0,5).map(e=>e.className)));throw e;}finally{await b.close();}

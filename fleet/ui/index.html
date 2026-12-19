@@ -105,6 +105,18 @@
     .alert.ok { border-color: rgba(61,214,140,.3); color: var(--green); }
     .alert.warn { border-color: rgba(232,196,104,.35); color: var(--yellow); }
     .alert.error { border-color: rgba(240,113,120,.35); color: var(--red); }
+    .health-reason { display:flex; flex-direction:column; gap:6px; }
+    .reason-toggle { background:transparent; border:0; color:inherit; font:inherit; font-weight:600; text-align:left; cursor:pointer; display:flex; align-items:center; gap:6px; padding:0; }
+    .reason-servers { display:flex; gap:8px; flex-wrap:wrap; }
+    .reason-server { background:transparent; border:0; cursor:pointer; padding:0; font:inherit; }
+    .health-reasons { display:inline-flex; flex-wrap:wrap; gap:4px; }
+    #panel-update-results { text-align:left; display:flex; flex-direction:column; gap:6px; }
+    #panel-update-results .job-target { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .rollout-target-row { display:flex; align-items:flex-start; gap:8px; padding:8px; border:1px solid var(--border); border-radius:8px; background:var(--surface); }
+    .rollout-target-row input { width:auto; margin-top:3px; }
+    .rollout-target-row .sub { overflow-wrap:anywhere; }
+    .server-head-actions { justify-content:flex-end; }
+    .server-head-actions select { width:auto; min-width:150px; }
     .table-wrap{overflow-x:auto;max-width:100%}.section,.proj-list{min-width:0}
     .projects-table, .servers-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
     .projects-table th, .servers-table th { text-align: left; color: var(--muted); font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
@@ -250,10 +262,9 @@
     <p id="update-banner" class="update-banner hidden"></p>
     <div class="toolbar">
       <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
-      <button class="btn btn-primary btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="openSharedModal()">Copy OpenCode settings</button>
       <details id="fleet-settings"><summary class="btn btn-ghost">Settings</summary><div class="options">
-      <strong>Operations</strong>      <button class="btn btn-ghost btn-sm" type="button" id="panel-update-all-btn" onclick="updateAllPanels()">Update all panels</button><button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>      <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button><strong>Network distribution</strong>      <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button><strong>Appearance</strong><select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
+      <strong>Operations</strong>      <button class="btn btn-ghost btn-sm" onclick="jobHistory()">Operation history</button>      <button class="btn btn-ghost btn-sm" type="button" id="fleet-update-btn" onclick="checkFleetUpdate(true)">Update fleet UI</button><strong>Network distribution</strong>      <button class="btn btn-ghost btn-sm" type="button" onclick="openProxyModal()">Proxy settings</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openNotifyModal()">Alerts</button>      <button class="btn btn-ghost btn-sm" type="button" onclick="openSecurityModal()">Security</button><strong>Appearance</strong><select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
           <option value="midnight">Theme: Midnight</option>
           <option value="light">Theme: Light</option>
           <option value="nord">Theme: Nord</option>
@@ -262,7 +273,6 @@
           <option value="github">Theme: GitHub</option>
           <option value="rose">Theme: Rosé Pine</option>
         </select></div></details>
-      <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
       <button class="btn btn-ghost btn-sm" type="button" onclick="logout()">Sign out</button>
     </div>
     <div id="panel-update-results" class="update-banner hidden" role="status"></div>
@@ -297,14 +307,20 @@
     </section>
 
     <section class="section" id="overview-section">
-      <div class="section-title" style="margin-bottom:10px">Fleet status</div>
+      <div class="section-head"><div class="section-title">Server health</div><select id="health-reason-filter" class="search-input" aria-label="Filter health by reason" onchange="focusHealthReason(this.value)"></select></div>
       <div class="overview" id="overview-stats"></div>
       <div class="alerts" id="overview-alerts"></div>
     </section>
 
     <section class="section">
       <div class="section-head">
-        <div class="section-title">Servers</div><select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
+        <div class="section-title">Servers</div>
+        <div class="btn-group server-head-actions">
+          <select aria-label="Filter servers" id="status-filter" onchange="renderServersTable(lastSnapshot?.servers||[])"></select>
+          <button class="btn btn-primary btn-sm" type="button" id="update-all-panels-btn" onclick="updateAllPanels()">Update all panels</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
+        </div>
       </div>
       <div class="table-wrap"><table class="servers-table">
         <thead><tr><th>Name</th><th>Host / IP</th><th>Version</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Disk IO</th><th>Workers</th><th>Proxy</th><th>Actions</th></tr></thead>
@@ -327,6 +343,23 @@
 
 
     <p id="msg"></p>
+  </div>
+
+  <div id="rollout-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2>Update panels</h2><button type="button" class="modal-close-x" onclick="closeRolloutModal()" aria-label="Close">×</button></div>
+      <p id="rollout-readiness" class="sub"></p>
+      <div id="rollout-prereqs" class="alerts"></div>
+      <label>Target servers</label>
+      <div id="rollout-targets" class="shared-servers"></div>
+      <label for="rollout-canary">Canary server (must be in the selected targets)</label>
+      <select id="rollout-canary"></select>
+      <p id="rollout-err" class="err"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="closeRolloutModal()">Cancel</button>
+        <button class="btn btn-primary btn-sm" type="button" id="rollout-start-btn" onclick="submitRollout()" disabled>Start update</button>
+      </div>
+    </div>
   </div>
 
   <div id="add-modal" class="modal-overlay hidden" data-modal-closable="1">

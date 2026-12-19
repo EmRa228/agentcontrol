@@ -332,3 +332,116 @@ test('Worker transfer enforces origin, exact selection, paused and invalid upstr
  const res=await req(body);assert.equal(res.status,200);const result=await res.json();assert.equal(result.ok,false);assert.equal(result.results.length,2);
  assert.deepEqual(posts.map(p=>({...p,request_id:undefined})),[{version:2,model_store:{fixture:true},restart_serve:false,request_id:undefined}]);assert(/^[a-f0-9]{32}$/.test(posts[0].request_id));assert(!JSON.stringify(result).includes('never-send'));
 });
+
+test('normalized health reasons match fresh, cached and single refresh; rollout eligibility is separate',async()=>{
+ const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
+ const ids=['s1','s2','s3','s4','s5','s6','s7'];
+ env.KV.set('servers',JSON.stringify({servers:ids.map(id=>({...server(id),paused:id==='s5'}))}));
+ const health={
+   s1:{status:'ok',checks:[{key:'disk',status:'ok',value:20},{key:'certificate',status:'ok',value:90}]},
+   s2:{status:'warning',checks:[{key:'disk',status:'warning',value:88},{key:'certificate',status:'warning',value:10}]},
+   s3:{status:'critical',checks:[{key:'backup',status:'critical',reason:'backup_failed',enabled:true,configured:true,value:null}]},
+   s4:{status:'ok',checks:[]},
+   s6:{status:'ok',checks:[{key:'backup',status:'info',reason:'backup_disabled',enabled:false},{key:'opencode',status:'info'}]},
+   s7:{status:'warning',update_available:true,checks:[{key:'disk',status:'warning',value:82},{key:'certificate',status:'warning',value:10}]},
+ };
+ global.fetch=async(url)=>{
+   const u=new URL(url);
+   if(!u.pathname.endsWith('/api/fleet/bundle'))throw Error('unexpected '+u.pathname);
+   const id=u.hostname.split('.')[0];
+   return Response.json({
+     system:{cpu:{percent:10},memory:{percent:20},disk_root:{percent:20},panel:{running_workers:1,project_count:1},hostname:id},
+     features:{cursor_enabled:true,opencode_enabled:true},
+     folders:[{name:'p'}],version:{version:'1.0.0'},proxy:{enabled:false,listening:false},
+     health:health[id],opencode:{healthy:true,version:'1',pinned:'1',web_version:'1'},agent:{version:'1'},
+   });
+ };
+ const headers={'X-Fleet-Password':'fixture'};
+ const fresh=await (await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/snapshot',{headers}),env)).json();
+ const cached=await (await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/cache',{headers}),env)).json();
+ const single=await (await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/server/s2',{headers}),env)).json();
+ const normalized=(data)=>{
+   const ov=data.overview||data.snapshot?.overview||{};
+   return {
+     counts:ov.counts,online:ov.online,offline:ov.offline,paused:ov.paused,healthy:ov.healthy,active:ov.active,
+     reasons:(ov.reasons||[]).map(g=>({code:g.code,count:g.count,servers:g.servers.map(s=>s.id).sort()})),
+     serverReasons:Object.fromEntries((data.servers||data.snapshot?.servers||[]).map(s=>[s.id,(s.health?.reasons||[]).map(r=>r.code).sort()])),
+   };
+ };
+ for(const data of [fresh,cached,single]){
+   const n=normalized(data);
+   assert.equal(n.online,6);assert.equal(n.offline,0);assert.equal(n.paused,1);assert.equal(n.active,6);
+   assert.equal(n.healthy,2);
+   assert.deepEqual(n.reasons.find(g=>g.code==='disk_warning'),{code:'disk_warning',count:2,servers:['s2','s7']});
+   assert.deepEqual(n.reasons.find(g=>g.code==='certificate_expiring'),{code:'certificate_expiring',count:2,servers:['s2','s7']});
+   assert.deepEqual(n.reasons.find(g=>g.code==='backup_failed'),{code:'backup_failed',count:1,servers:['s3']});
+   assert.deepEqual(n.reasons.find(g=>g.code==='missing_checks'),{code:'missing_checks',count:1,servers:['s4']});
+   assert.equal(n.reasons.some(g=>['backup_disabled','opencode_unhealthy'].includes(g.code)),false);
+   assert.deepEqual(n.serverReasons.s5,['paused']);
+   assert.deepEqual(n.serverReasons.s6,[]);
+ }
+ // Exit/error availability routes count as offline, not healthy.
+ const offline=await (await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/server/s4',{headers}),{...env,KV:env.KV})).json();
+ assert.equal(offline.server.health.status,'unknown');
+ const warningHealth=ac.safeHealthView({status:'warning',update_available:true,checks:[{key:'certificate',status:'warning',value:10},{key:'disk',status:'warning',value:80}]});
+ const warningElig=ac.rolloutEligibility({online:true,health:{status:'warning',checks:[{key:'certificate',status:'warning',value:10}]},checked_at:Date.now()});
+ assert.equal(warningElig.allowed,true);assert.deepEqual(warningElig.advisories,['certificate_expiring']);
+ const updateElig=ac.rolloutEligibility({online:true,health:{status:'ok',update_available:true,checks:[{key:'update',status:'info'}]},checked_at:Date.now()});
+ assert.equal(updateElig.allowed,true);assert(updateElig.advisories.includes('update_available'));
+ assert.equal(ac.rolloutEligibility({online:true,health:{status:'critical',checks:[{key:'backup',status:'critical',reason:'backup_failed'}]},checked_at:Date.now()}).allowed,false);
+ assert.equal(ac.rolloutEligibility({online:true,health:{status:'ok',checks:[]},checked_at:Date.now()}).allowed,false);
+ assert.equal(ac.rolloutEligibility({online:true,health:{status:'ok',checks:[{key:'disk',status:'ok',value:1}]},checked_at:Date.now()-3600000}).allowed,false);
+ const after=ac.rolloutEligibility({online:true,health:{status:'critical',checks:[{key:'backup',status:'critical',reason:'backup_failed'}]},checked_at:Date.now()});
+  assert(ac.rolloutRegression({allowed:true,blockers:[],advisories:[]},after).includes('backup_failed'));
+ void warningHealth;
+});
+
+test('rollout readiness, explicit targets, immutable SHA, overlap and retry subset',async()=>{
+ const env=fixture();env.KV.set('servers',JSON.stringify({servers:['a','b','c'].map(server)}));await ac.migrateRegistry(env,false);env.REGISTRY='d1';
+ const sha='c'.repeat(40);const headers={'X-Fleet-Password':'fixture','Content-Type':'application/json'};env.FLEET_PASSWORD='fixture';
+ global.fetch=async(url,init)=>{
+   const u=new URL(url);
+   if(u.hostname==='api.github.com')return Response.json({sha});
+   if(u.hostname==='raw.githubusercontent.com')return Response.json({version:'2.0.0'});
+   if(u.pathname==='/api/update/status')return Response.json({protocol:2,isolated:true,instance_id:'i-'+u.hostname, runtime_sha:'d'.repeat(40),runtime_version:'1.0.0',in_progress:false});
+   if(u.pathname==='/api/health')return Response.json({status:'ok',checks:[{key:'disk',status:'ok',value:20}],version:'1.0.0',checked_at:new Date().toISOString()});
+   throw Error('unexpected '+u.href);
+ };
+ const missing={...env,DB:undefined,REGISTRY:'kv'};
+ assert.equal((await ac.enqueue(missing,{request_id:'1'.repeat(32)})).status,409);
+ const readinessMissing=await (await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/rollout/readiness',{headers}),env)).json();
+ assert.equal(readinessMissing.ok,true);assert.equal(readinessMissing.release.sha,sha);assert.deepEqual(readinessMissing.eligible,['a','b','c']);
+ const readinessNoD1=await (await ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/rollout/readiness',{headers}),{...env,DB:undefined,REGISTRY:'kv'})).json();
+ assert.equal(readinessNoD1.ok,false);assert(readinessNoD1.blockers.includes('d1_missing'));assert(readinessNoD1.blockers.includes('registry_not_d1'));
+ // Bad inputs never fall back to all servers.
+ for(const [body,expected] of [
+   [{request_id:'2'.repeat(32),servers:[]},400],
+   [{request_id:'2'.repeat(32),servers:['a','a']},400],
+   [{request_id:'2'.repeat(32),servers:['unknown']},400],
+   [{request_id:'2'.repeat(32),servers:['a'],canary:'b'},400],
+   [{request_id:'2'.repeat(32),servers:['a'],target:'b'.repeat(40)},409],
+ ]){
+   const res=await ac.enqueue(env,body);assert.equal(res.status,expected,JSON.stringify(body));
+ }
+ env.KV.set('servers',JSON.stringify({servers:['a','b','paused'].map(id=>({...server(id),paused:id==='paused'}))}));
+ assert.equal((await ac.enqueue(env,{request_id:'3'.repeat(32),servers:['paused'],target:sha})).status,400);
+ const started=await (await ac.enqueue(env,{request_id:'4'.repeat(32),target:sha,servers:['a','b'],canary:'b'})).json();
+ assert(started.id, JSON.stringify(started));assert.equal((await (await ac.enqueue(env,{request_id:'4'.repeat(32),target:sha,servers:['a']})).json()).id,started.id);
+ assert.equal((await ac.enqueue(env,{request_id:'5'.repeat(32),target:sha,servers:['a']})).status,409);
+ // Use direct DB query to assert unselected rows never entered job_targets.
+ const stored=env.DB.prepare('SELECT server_id FROM job_targets WHERE job_id=? ORDER BY ordinal').bind(started.id).all().results.map(r=>r.server_id);
+ assert.deepEqual(stored,['b','a']);
+ // Retry only confirmed failed/rolled_back IDs, bound to the same SHA.
+ env.DB.prepare("UPDATE jobs SET stage='failed' WHERE id=?").bind(started.id).run();
+ env.DB.prepare("UPDATE job_targets SET stage='failed' WHERE job_id=? AND server_id='a'").bind(started.id).run();
+ env.DB.prepare("UPDATE job_targets SET stage='rolled_back' WHERE job_id=? AND server_id='b'").bind(started.id).run();
+ const retry=await ac.enqueue(env,{request_id:'6'.repeat(32),target:sha,retry:started.id,servers:['b']});
+ assert.equal(retry.status,202);const retryJob=await retry.json();
+ const retryTargets=env.DB.prepare('SELECT server_id FROM job_targets WHERE job_id=?').bind(retryJob.id).all().results.map(r=>r.server_id);assert.deepEqual(retryTargets,['b']);
+ env.DB.prepare("UPDATE jobs SET stage='failed' WHERE id=?").bind(retryJob.id).run();
+ assert.equal((await ac.enqueue(env,{request_id:'7'.repeat(32),target:sha,retry:started.id,servers:['c']})).status,400);
+ assert.equal((await ac.enqueue(env,{request_id:'8'.repeat(32),target:'d'.repeat(40),retry:started.id,servers:['b']})).status,409);
+ // Detail is never leaked by jobStatus.
+ const detailJob=env.DB.prepare('SELECT id FROM jobs WHERE id=?').bind(started.id).first();
+ assert(!JSON.stringify(await (await ac.jobStatus(env,detailJob.id)).json()).includes('detail'));
+});

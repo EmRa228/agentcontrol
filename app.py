@@ -2268,7 +2268,13 @@ def panel_health_snapshot(state: dict | None = None) -> dict:
         cert_crit_days=SETTINGS.cert_crit_days,
         update_available=update_available,
         backup=backup_mod.backup_check(
-            backup_status, enabled=bool(backup_cfg.get("enabled", True)),
+            backup_status,
+            enabled=bool(backup_cfg.get("enabled", True)),
+            configured=bool(
+                (backup_cfg.get("restic") or {}).get("repository")
+                or (backup_cfg.get("restic") or {}).get("env_file")
+                or backup_status
+            ),
         ),
         extra={
             "hostname": socket.gethostname(),

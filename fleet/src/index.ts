@@ -7,8 +7,8 @@ import {
   preflightCapabilities,
   SETTINGS_SYNC_PATH,
 } from './capabilities';
-import {advance,enqueue,jobStatus,enqueueCopy,fingerprint,history,type CopyRef} from './jobs';
-import {classify,transition} from './health';
+import {advance,enqueue,jobStatus,enqueueCopy,fingerprint,history,rolloutReadiness,type CopyRef} from './jobs';
+import {classify, safeHealthView, snapshotHealthView, rolloutEligibility, rolloutRegression, transition, type NormalizedHealth} from './health';
 import fleetVersion from "../version.json";
 import {
   KV_NOTIFY,
@@ -598,49 +598,104 @@ function sortSnapshotsByRecent<T extends { id: string; lastAccessedAt?: number }
 }
 
 function buildOverview(snapshots: Array<Record<string, unknown>>) {
-  const alerts: Array<{ level: string; server: string; message: string }> = [];
+  const groups = new Map<string, {code: string; level: string; severity: string; count: number; servers: Array<{id: string; name: string; severity: string}>}>();
+  const serverStates: Array<Record<string, unknown>> = [];
+  const alerts: Array<{level: string; server: string; serverId?: string; code: string; message: string}> = [];
   let online = 0;
   let offline = 0;
+  let pausedCount = 0;
   let workers = 0;
   let proxyIssues = 0;
-
+  let healthy = 0;
+  let sampleAt = 0;
+  const now = Date.now();
+  const rank: Record<string, number> = {critical: 4, warning: 3, unknown: 2, info: 1, ok: 0};
+  const addReason = (server: {id: string; name: string}, code: string, severity: string, level: string) => {
+    const existing = groups.get(code);
+    if (existing) {
+      existing.count += 1;
+      if (!existing.servers.some((s) => s.id === server.id)) existing.servers.push({id: server.id, name: server.name, severity});
+      if ((rank[severity] || 0) > (rank[existing.severity] || 0)) existing.severity = severity;
+      if (severity === 'critical') existing.level = 'error';
+      return;
+    }
+    groups.set(code, {code, level, severity, count: 1, servers: [{id: server.id, name: server.name, severity}]});
+  };
   for (const s of snapshots) {
     const name = String(s.name || s.id);
-    if(s.paused)continue;
-    if(s.condition && !['healthy','offline'].includes(String(s.condition)))alerts.push({level:s.condition==='warning'?'warn':'error',server:name,message:String(s.condition)});
+    const id = String(s.id || '');
+    if (s.paused) { pausedCount += 1; continue; }
+    const view = snapshotHealthView(s, {now});
     if (s.online) {
       online += 1;
       const summary = s.summary as { workers?: number } | undefined;
       workers += summary?.workers || 0;
+    } else {
+      offline += 1;
+    }
+    if (view.checkedAt && view.checkedAt > sampleAt) sampleAt = view.checkedAt;
+    const reasons: Array<{code: string; severity: string}> = [];
+    for (const r of view.reasons) {
+      if (r.code === 'update_available' || r.severity === 'info') continue;
+      if (r.code === 'paused') continue;
+      reasons.push({code: r.code, severity: r.severity});
+    }
+    if (s.online) {
       const proxy = s.proxy as { enabled?: boolean; listening?: boolean } | undefined;
       if (proxy?.enabled && !proxy?.listening) {
         proxyIssues += 1;
-        alerts.push({ level: "error", server: name, message: "Proxy enabled but not listening" });
+        reasons.push({code: 'proxy_unavailable', severity: 'critical'});
       }
       const sys = s.system as { cpu?: { percent?: number }; memory?: { percent?: number }; disk_root?: { percent?: number } } | undefined;
-      if ((sys?.cpu?.percent || 0) > 90) {
-        alerts.push({ level: "warn", server: name, message: `High CPU: ${sys?.cpu?.percent}%` });
-      }
-      if ((sys?.memory?.percent || 0) > 90) {
-        alerts.push({ level: "warn", server: name, message: `High RAM: ${sys?.memory?.percent}%` });
-      }
-      if ((sys?.disk_root?.percent || 0) > 90) {
-        alerts.push({ level: "warn", server: name, message: `High disk: ${sys?.disk_root?.percent}%` });
-      }
-    } else {
-      if(!s.condition || s.condition==='offline')offline += 1;
-      alerts.push({ level: "error", server: name, message: String(s.error || "Server offline") });
+      if ((sys?.cpu?.percent || 0) > 90) reasons.push({code: 'cpu_high', severity: 'warning'});
+      if ((sys?.memory?.percent || 0) > 90) reasons.push({code: 'memory_high', severity: 'warning'});
+      if ((sys?.disk_root?.percent || 0) > 90 && !reasons.some((r) => r.code.startsWith('disk_'))) reasons.push({code: 'disk_high', severity: 'warning'});
     }
+    const uniqueReasons = new Map<string, {code: string; severity: string}>();
+    for (const reason of reasons) {
+      if (!uniqueReasons.has(reason.code)) uniqueReasons.set(reason.code, reason);
+    }
+    const list = [...uniqueReasons.values()].sort((a, b) => (rank[b.severity] || 0) - (rank[a.severity] || 0));
+    for (const reason of list) {
+      const level = reason.severity === 'critical' ? 'error' : reason.severity === 'warning' ? 'warn' : 'warn';
+      addReason({id, name}, reason.code, reason.severity, level);
+    }
+    const worst = list[0];
+    const severity = worst?.severity || (view.status === 'healthy' ? 'ok' : view.status === 'unknown' ? 'unknown' : 'warning');
+    const level = severity === 'critical' ? 'error' : severity === 'ok' ? 'ok' : 'warn';
+    if (severity === 'ok') healthy += 1;
+    if (worst) alerts.push({level, server: name, serverId: id, code: worst.code, message: worst.code});
+    serverStates.push({
+      id, name,
+      severity,
+      level,
+      status: view.status,
+      availability: view.availability,
+      stale: view.stale,
+      updateAvailable: view.updateAvailable,
+      reasons: list,
+    });
   }
-
+  serverStates.sort((a, b) => (rank[String(b.severity)] || 0) - (rank[String(a.severity)] || 0) || String(a.name).localeCompare(String(b.name)));
+  const reasonGroups = [...groups.values()].sort((a, b) => (rank[b.severity] || 0) - (rank[a.severity] || 0) || b.count - a.count || a.code.localeCompare(b.code));
+  const active = serverStates.length;
+  const allHealthy = active > 0 && healthy === active && reasonGroups.length === 0 && sampleAt > 0 && now - sampleAt <= 15 * 60 * 1000;
   return {
-    ok: alerts.length === 0,
+    ok: reasonGroups.length === 0 && active > 0,
+    allHealthy,
     online,
     offline,
+    paused: pausedCount,
     workers,
     proxyIssues,
+    healthy,
+    active,
+    counts: {healthy, warning: serverStates.filter((s) => s.severity === 'warning').length, critical: serverStates.filter((s) => s.severity === 'critical').length, unknown: serverStates.filter((s) => s.severity === 'unknown').length, paused: pausedCount},
     alerts,
-    message: alerts.length ? `${alerts.length} issue(s) need attention` : "All servers look good",
+    reasons: reasonGroups,
+    serverStates,
+    sampleAt: sampleAt || null,
+    message: allHealthy ? `All ${active} servers are healthy` : reasonGroups.length ? `${reasonGroups.length} issue group(s) need attention` : active === 0 ? 'No active servers observed' : 'Health data is stale or incomplete',
   };
 }
 
@@ -709,7 +764,36 @@ function aggregateRecentProjects(
 }
 
 function publicHealth(h:any){
-  return {status:h?.status,certificate:{days_left:h?.certificate?.days_left},disk:{percent:h?.disk?.percent},checks:Array.isArray(h?.checks)?h.checks.map((c:any)=>({key:c?.key,status:c?.status})):[]};
+  const view = safeHealthView(h);
+  return {
+    status: view.status,
+    severity: view.severity,
+    availability: view.availability,
+    reasons: view.reasons,
+    updateAvailable: view.updateAvailable,
+    stale: view.stale,
+    checkedAt: view.checkedAt,
+    certificate: { days_left: typeof h?.certificate?.days_left === 'number' ? h.certificate.days_left : null },
+    disk: { percent: typeof h?.disk?.percent === 'number' ? h.disk.percent : null },
+    checks: Array.isArray(h?.checks) ? h.checks.map((c:any) => ({ key: typeof c?.key === 'string' ? c.key.slice(0, 40) : 'unknown', status: typeof c?.status === 'string' ? c.status.slice(0, 20) : 'unknown', ...(typeof c?.value === 'number' && Number.isFinite(c.value) ? {value: c.value} : {}), ...(typeof c?.reason === 'string' && ['backup_disabled','backup_unconfigured','backup_no_run','backup_stale','backup_failed','backup_stalled','backup_incomplete','backup_running'].includes(c.reason) ? {reason: c.reason} : {}), ...(typeof c?.enabled === 'boolean' ? {enabled: c.enabled} : {}), ...(typeof c?.configured === 'boolean' ? {configured: c.configured} : {}) })) : [],
+  };
+}
+function normalizeHealthEntry<T extends Record<string, any>>(entry: T): T {
+  const view = snapshotHealthView(entry);
+  const prev = (entry.health && typeof entry.health === 'object') ? entry.health as Record<string, unknown> : {};
+  return {
+    ...entry,
+    health: {
+      ...prev,
+      status: view.status,
+      severity: view.severity,
+      availability: view.availability,
+      reasons: view.reasons,
+      updateAvailable: view.updateAvailable,
+      stale: view.stale,
+      checkedAt: view.checkedAt,
+    },
+  } as T;
 }
 async function snapshotOneServer(server: StoredServer, env?: Env) {
   const base = {
@@ -804,8 +888,8 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
 
 async function buildFleetSnapshot(kv: KVNamespace, env?: Env) {
   const servers = await readServers(kv, env);
-  const snapshots = await batch(servers, server => snapshotOneServer(server,env));
-  const sorted = sortSnapshotsByRecent(snapshots);
+  const snapshots = (await batch(servers, server => snapshotOneServer(server,env))).map((entry) => normalizeHealthEntry(entry as Record<string, any>));
+  const sorted = sortSnapshotsByRecent(snapshots as Array<Record<string, any> & { id: string; lastAccessedAt?: number }>);
   const recentKv = await readRecentProjects(kv);
   const recentProjects = aggregateRecentProjects(sorted, recentKv, 10);
   const overview = buildOverview(sorted);
@@ -858,9 +942,11 @@ async function reconcileSnapshotWithRegistry(kv: KVNamespace, cached: Record<str
     }
   }
 
-  for (const entry of serverList) {
+  for (let i = 0; i < serverList.length; i += 1) {
+    const entry = serverList[i];
     const reg = registered.find((s) => s.id === String(entry.id));
     if(reg){Object.assign(entry,publicServer(reg));if(reg.paused)Object.assign(entry,pausedServerSnapshot(reg),{folders:[],condition:'paused'});}
+    serverList[i] = normalizeHealthEntry(entry);
   }
 
   const sorted = sortSnapshotsByRecent(serverList as Array<{ id: string; lastAccessedAt?: number }>);
@@ -911,10 +997,10 @@ async function refreshFleetServer(kv: KVNamespace, serverId: string, persist = f
     overview: { ok: true, online: 0, offline: 0, workers: 0, proxyIssues: 0, alerts: [] },
     at: 0,
   };
-  const serverList = (cached.servers as Array<Record<string, unknown>>) || [];
+  const serverList = ((cached.servers as Array<Record<string, unknown>>) || []).map((entry) => normalizeHealthEntry(entry));
   const idx = serverList.findIndex((s) => s.id === serverId);
-  if (idx >= 0) serverList[idx] = snapshot;
-  else serverList.push(snapshot);
+  if (idx >= 0) serverList[idx] = normalizeHealthEntry(snapshot);
+  else serverList.push(normalizeHealthEntry(snapshot));
 
   const sorted = sortSnapshotsByRecent(serverList as Array<{ id: string; lastAccessedAt?: number }>);
   const recentKv = await readRecentProjects(kv);
@@ -1517,6 +1603,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json(result);
   }
 
+  if (path === "/api/fleet/rollout/readiness" && request.method === "GET") {
+    return json(await rolloutReadiness(env, proxyAgent));
+  }
   if (path === "/api/fleet/update-all" && request.method === "POST") {
     return enqueue(env,await request.json().catch(()=>({})));
   }
