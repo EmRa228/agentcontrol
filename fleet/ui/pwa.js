@@ -10,7 +10,7 @@
   let pendingSince = 0;
   let versionTimer = null;
   let versionPollDelay = 30000;
-  const VERSION_POLL_MS = 30000;
+  const VERSION_POLL_MS = 300000;
   const ORIGINAL_TITLE = document.title;
 
   window.fleetPwa = {

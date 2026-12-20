@@ -340,6 +340,31 @@ def api_opencode_update():
     return jsonify(id=job['id'],stage=stage,version=target),202
 
 
+@bp.get("/api/opencode/schedule")
+def api_opencode_schedule_status():
+    data=releases.read_schedule(STATE_DIR)
+    return jsonify(ok=True,schedule={k:data.get(k) for k in ('version','due_at','stage','job_id','error_code') if data.get(k) is not None} or None)
+
+
+@bp.post("/api/opencode/schedule")
+def api_opencode_schedule_set():
+    data=request.get_json(silent=True) or {}
+    if not isinstance(data,dict):return jsonify(error="Expected object"),400
+    if data.get('cancel') is True:
+        releases.write_schedule(STATE_DIR,{});return jsonify(ok=True,schedule=None)
+    target=str(data.get('version') or '').strip()
+    due=data.get('due_at')
+    installed=opencode_panel.binary_version(opencode_panel.find_opencode_bin(CFG))
+    approved=releases.candidate(installed)
+    if not processes.enabled() or not approved or target!=approved['version']:return jsonify(error='Verified compatible release required'),409
+    try: due_at=float(due)
+    except (TypeError,ValueError):return jsonify(error='Valid schedule time required'),400
+    if not (time.time()+5 <= due_at <= time.time()+35*86400):return jsonify(error='Schedule must be within the next 35 days'),400
+    saved=releases.write_schedule(STATE_DIR,dict(version=target,due_at=due_at,stage='scheduled',created_at=time.time()))
+    audit_log.record(STORE,'opencode.schedule',detail={'version':target,'due_at':due_at})
+    return jsonify(ok=True,schedule={k:saved[k] for k in ('version','due_at','stage')}),202
+
+
 @bp.post("/api/opencode/restart")
 def api_opencode_restart():
     if not integration_flags()["opencode_enabled"]:
@@ -477,13 +502,15 @@ def opencode_proxy(subpath: str):
             base = request.host_url.rstrip("/") + "/oc"
             key = base64.urlsafe_b64encode(base.encode("utf-8")).decode("ascii").rstrip("=")
             return redirect(f"/oc/server/{key}/session/{quote(session_id, safe='')}", code=302)
+    # Official OpenCode serves its own web UI and assets. Proxy /oc and /oc/<path>
+    # to the same loopback server (removing the prefix), including SPA routes.
     web_root = opencode_panel.opencode_web_root()
-    if request.method in {"GET", "HEAD"}:
-        if subpath == "sw.js":
-            response = Response(OPENCODE_SERVICE_WORKER, content_type="application/javascript; charset=utf-8")
-            response.headers["Cache-Control"] = "no-store, max-age=0, must-revalidate"
-            response.headers["Service-Worker-Allowed"] = "/oc/"
-            return response
+    if request.method in {"GET", "HEAD"} and subpath == "sw.js":
+        response = Response(OPENCODE_SERVICE_WORKER, content_type="application/javascript; charset=utf-8")
+        response.headers["Cache-Control"] = "no-store, max-age=0, must-revalidate"
+        response.headers["Service-Worker-Allowed"] = "/oc/"
+        return response
+    if request.method in {"GET", "HEAD"} and not opencode_panel.official_web_enabled():
         asset = safe_join(str(web_root), subpath)
         session_route = re.fullmatch(r"server/[^/]+/session/([^/]+)", subpath)
         if scoped is not None and session_route and not _owned(scoped, unquote(session_route.group(1))):

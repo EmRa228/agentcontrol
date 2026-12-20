@@ -146,6 +146,10 @@ try{
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await capture(`fleet-${theme}-${width}`);
     const cols=await page.evaluate(()=>getComputedStyle(document.querySelector('.dashboard-grid')).gridTemplateColumns.split(' ').length);
     assert.equal(cols,width>=1200?2:1);
+    assert.equal(await page.locator('#recent-section #project-search').count(),1);
+    assert.equal(await page.locator('.servers-table thead th').filter({hasText:'Proxy'}).count(),0);
+    assert(await page.locator('#servers-table .metric-ring').count()>=16);
+    if(width<=760) assert(await page.locator('.fleet-bottom-nav').isVisible());
   }
   await page.selectOption('#status-filter','Paused');assert.equal(await page.locator('.server-row').count(),1);await page.selectOption('#status-filter','All');
   for(const id of ['a','b']){

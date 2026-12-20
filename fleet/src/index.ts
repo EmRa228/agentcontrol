@@ -1742,6 +1742,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
       const grants = await getGrants(env, actor.userId);
       if (!canAccessServer(grants, healthHistoryMatch[1])) return json({ error: "not found" }, 404);
     }
+    const stateRaw = await env.KV.get(`${KV_HEALTH_STATE}:${healthHistoryMatch[1]}`);
+    let stateHistory: unknown[] | null = null;
+    try { const parsed = stateRaw ? JSON.parse(stateRaw) : null; if (Array.isArray(parsed?.history)) stateHistory = parsed.history; } catch { /* legacy read below */ }
+    if (stateHistory) return json({ points: stateHistory });
     const raw = await env.KV.get(KV_HEALTH_PREFIX + healthHistoryMatch[1]);
     return json({ points: raw ? JSON.parse(raw) : [] });
   }
@@ -1878,6 +1882,74 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json(result);
   }
 
+  if (path === "/api/fleet/opencode/readiness" && request.method === "GET") {
+    let servers: StoredServer[] = [];
+    try { servers = await readServers(env.KV, env); } catch { return json({ ok: false, error: 'registry_error', servers: [] }, 502); }
+    const results = await batch(servers, async (server) => {
+      const base = { id: server.id, name: server.name, paused: Boolean(server.paused) };
+      if (server.paused) return { ...base, eligible: false, reason: 'paused', data: null };
+      try {
+        const res = await proxyAgent(server, '/api/opencode/versions?refresh=1', 'GET', undefined, env, 20000);
+        const body = await res.json().catch(() => null) as Record<string, any> | null;
+        if (!res.ok || !body || typeof body !== 'object') return { ...base, eligible: false, reason: res.status === 401 ? 'auth_required' : 'unavailable', data: null };
+        return {
+          ...base,
+          eligible: body.eligible === true,
+          reason: typeof body.reason_code === 'string' ? body.reason_code : (body.eligible === true ? 'eligible' : 'unverified'),
+          data: {
+            installed: typeof body.installed === 'string' ? body.installed : '',
+            web: typeof body.web === 'string' ? body.web : '',
+            running: typeof body.running === 'string' ? body.running : '',
+            latest: typeof body.latest === 'string' ? body.latest : '',
+            verified: typeof body.verified === 'string' ? body.verified : '',
+            update_available: body.update_available === true,
+            checked_at: typeof body.checked_at === 'number' ? body.checked_at : null,
+            job: body.job && typeof body.job === 'object' ? {
+              id: typeof body.job.id === 'string' ? body.job.id : '',
+              version: typeof body.job.version === 'string' ? body.job.version : '',
+              stage: typeof body.job.stage === 'string' ? body.job.stage : '',
+              error_code: typeof body.job.error_code === 'string' ? body.job.error_code : '',
+            } : null,
+          },
+        };
+      } catch { return { ...base, eligible: false, reason: 'unreachable', data: null }; }
+    });
+    const count = results.filter(r => r.data?.update_available && r.data?.verified).length;
+    return json({ ok: true, servers: results, update_count: count });
+  }
+  const ocUpdateMatch = path.match(/^\/api\/fleet\/([^/]+)\/opencode\/update$/);
+  if (ocUpdateMatch && request.method === 'POST') {
+    const [, serverId] = ocUpdateMatch;
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    if (!body || typeof body !== 'object' || typeof body.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(body.version)) return json({ error: 'Verified release version required', code: 'invalid_version' }, 400);
+    const payload: Record<string, unknown> = { version: body.version };
+    if (typeof body.id === 'string' && /^[a-f0-9]{32}$/.test(body.id)) payload.id = body.id;
+    if (body.apply === true) payload.apply = true;
+    const servers = await readServers(env.KV, env);
+    const server = servers.find(s => s.id === serverId);
+    if (!server) return json({ error: 'Unknown server' }, 404);
+    if (server.paused) return json({ error: 'Server is paused', code: 'paused' }, 409);
+    const res = await proxyAgent(server, '/api/opencode/update', 'POST', payload, env);
+    await recordAudit(env, actor?.userId || 'legacy', 'opencode.update', { result: res.ok ? 'ok' : 'failed', serverId: serverId, detailCode: 'requested' });
+    return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') || 'application/json' } });
+  }
+  const ocScheduleMatch = path.match(/^\/api\/fleet\/([^/]+)\/opencode\/schedule$/);
+  if (ocScheduleMatch && (request.method === 'GET' || request.method === 'POST')) {
+    const [, serverId] = ocScheduleMatch;
+    const body = request.method === 'POST' ? await request.json().catch(() => ({})) as Record<string, unknown> : undefined;
+    if (body && typeof body !== 'object') return json({ error: 'Invalid request' }, 400);
+    if (body && body.cancel !== true) {
+      const due = typeof body.due_at === 'number' ? body.due_at : NaN;
+      if (!Number.isFinite(due) || due < Date.now() / 1000 + 5 || due > Date.now() / 1000 + 35 * 86400) return json({ error: 'Schedule must be within the next 35 days', code: 'invalid_schedule' }, 400);
+    }
+    const servers = await readServers(env.KV, env);
+    const server = servers.find(s => s.id === serverId);
+    if (!server) return json({ error: 'Unknown server' }, 404);
+    if (server.paused) return json({ error: 'Server is paused', code: 'paused' }, 409);
+    const res = await proxyAgent(server, '/api/opencode/schedule', request.method, body, env);
+    if (request.method === 'POST') await recordAudit(env, actor?.userId || 'legacy', 'opencode.schedule', { result: res.ok ? 'ok' : 'failed', serverId: serverId });
+    return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') || 'application/json' } });
+  }
   if (path === "/api/fleet/rollout/readiness" && request.method === "GET") {
     return json(await rolloutReadiness(env, proxyAgent));
   }

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#141820">
-  <meta name="fleet-version" content="1.18.0">
+  <meta name="fleet-version" content="1.19.0">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
@@ -134,15 +134,17 @@
     .server-head-actions select { width:auto; min-width:150px; }
     .table-wrap{overflow-x:auto;max-width:100%}.section,.proj-list{min-width:0}
     .fleet-header{align-items:center}
-    .dashboard-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;align-items:start}
+    .dashboard-grid{display:grid;grid-template-columns:minmax(300px,3fr) minmax(0,7fr);gap:16px;align-items:start}
     .dashboard-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
     .dashboard-stack .section{margin-bottom:0}
     .servers-section{grid-column:1 / -1;min-width:0}
     .section-foot{display:flex;justify-content:center;margin-top:10px}
     .recent-projects-table td{vertical-align:top}
+    .project-search-row{margin-bottom:10px}.project-search-row .search-input{max-width:none;width:100%}.btn-donut td{padding-top:8px;padding-bottom:8px}.section{padding:14px 16px}.servers-table th{padding-top:7px;padding-bottom:7px}.servers-table td{white-space:nowrap}
+    .fleet-bottom-nav{display:none} .inline-note{font-size:.75rem;color:var(--muted)} .update-item{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)}
     .project-sub{font-size:.72rem;color:var(--muted);margin-top:3px}
-    @media (min-width:1200px) and (max-width:1439px){.dashboard-grid{grid-template-columns:minmax(0,42fr) minmax(0,58fr)}}
-    @media (max-width:1199px){
+    @media (min-width:1000px) and (max-width:1279px){.dashboard-grid{grid-template-columns:minmax(280px,32fr) minmax(0,68fr)}}
+    @media (max-width:999px){
       .dashboard-grid{grid-template-columns:minmax(0,1fr)}
       .dashboard-stack,.servers-section{grid-column:1}
       .projects-stack{order:1}.side-stack{order:2}.servers-section{order:3}
@@ -250,6 +252,30 @@
     .inbox-check{display:flex;align-items:center;gap:7px;font-size:.78rem;color:var(--text);margin:5px 0}
     .inbox-check input{width:auto}
     @media(max-width:640px){#inbox-section{margin-left:-4px;margin-right:-4px}.header-tools{width:100%}.header-tools .btn{flex:1}#inbox-nav-btn{position:fixed;right:12px;bottom:12px;z-index:45;flex:0 0 auto;width:auto;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.35)}}
+
+    @media (max-width:760px){
+      .wrap{padding:10px 10px calc(76px + env(safe-area-inset-bottom))}
+      header{gap:8px;margin-bottom:10px}
+      .header-tools .btn{min-height:40px}
+      #inbox-nav-btn{display:none}
+      .section{border-radius:12px;padding:12px}
+      .servers-section .table-wrap{overflow:visible}
+      .servers-table thead{display:none}
+      .servers-table,.servers-table tbody{display:block;width:100%}
+      .servers-table tr.server-row{display:grid;grid-template-columns:1fr auto;gap:6px 10px;border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--surface)}
+      .servers-table tr.server-row td{display:block;border:0;padding:0;white-space:normal;min-width:0}
+      .servers-table tr.server-row td:nth-child(1){grid-column:1/-1;font-size:.95rem}
+      .servers-table tr.server-row td:nth-child(2),.servers-table tr.server-row td:nth-child(3){font-size:.78rem;color:var(--muted)}
+      .servers-table tr.server-row td:nth-child(4){grid-column:1/-1}
+      .servers-table tr.server-row td:nth-child(5),.servers-table tr.server-row td:nth-child(6),.servers-table tr.server-row td:nth-child(7),.servers-table tr.server-row td:nth-child(8){text-align:center}
+      .servers-table tr.server-row td:nth-child(9){grid-column:1/-1}
+      .servers-table tr.server-row td:last-child{grid-column:1/-1;margin-top:4px}
+      .servers-table .metric-ring{width:44px;height:44px;min-width:44px}
+      .fleet-bottom-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:70;background:var(--card);border-top:1px solid var(--border);padding:6px 4px calc(6px + env(safe-area-inset-bottom));justify-content:space-around}
+      .fleet-bottom-nav button{min-width:64px;min-height:44px;border:0;background:transparent;color:var(--muted);font-size:.7rem}.fleet-bottom-nav button strong{display:block;font-size:1rem;color:var(--text)}
+      .inbox-toasts{bottom:calc(68px + env(safe-area-inset-bottom))}
+      .inbox-list{max-height:none}
+    }
   </style>
 </head>
 <body>
@@ -334,19 +360,20 @@
       </div>
     </header>
     <p id="update-banner" class="update-banner hidden"></p>
+    <div id="opencode-notice" class="update-banner hidden" role="status"></div>
     <div id="panel-update-results" class="update-banner hidden" role="status"></div>
 
     <div class="dashboard-grid">
       <div class="dashboard-stack projects-stack">
-        <div class="toolbar">
-          <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" oninput="onProjectSearchInput()">
-        </div>
         <section class="section" id="recent-section" aria-label="Recent projects">
           <div class="section-head">
             <div>
               <div class="section-title" id="projects-section-title">Recent projects</div>
               <span class="search-hint" id="project-search-hint"></span>
             </div>
+          </div>
+          <div class="project-search-row">
+            <input id="project-search" class="search-input" type="search" placeholder="Search all projects…" autocomplete="off" aria-label="Search all projects" oninput="onProjectSearchInput()">
           </div>
           <div class="table-wrap"><table class="projects-table recent-projects-table">
             <thead><tr><th>Project</th><th data-cursor-col>Status</th></tr></thead>
@@ -411,13 +438,14 @@
               <option value="disk">Sort: Disk</option>
               <option value="health">Sort: Health</option>
             </select>
+            <button class="btn btn-ghost btn-sm" type="button" id="update-opencode-btn" onclick="openOpencodeUpdates()">Update OpenCode</button>
             <button class="btn btn-primary btn-sm" type="button" id="update-all-panels-btn" onclick="updateAllPanels()">Update all panels</button>
             <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
             <button class="btn btn-ghost btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
           </div>
         </div>
         <div class="table-wrap"><table class="servers-table">
-          <thead><tr><th>Name</th><th>Host / IP</th><th>Version</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Disk IO</th><th data-cursor-col>Workers</th><th>Proxy</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Name</th><th>Panel</th><th>OpenCode</th><th>Health</th><th>CPU</th><th>RAM</th><th>Disk</th><th>I/O Busy</th><th data-cursor-col>Workers</th><th>Actions</th></tr></thead>
           <tbody id="servers-table"></tbody>
         </table></div>
       </section>
@@ -606,6 +634,25 @@
       <div class="modal-actions">
         <button class="btn btn-ghost btn-sm" id="start-close" type="button" onclick="closeStartModal()">Close</button>
       </div>
+    </div>
+  </div>
+
+  <nav class="fleet-bottom-nav" aria-label="Primary navigation">
+    <button type="button" onclick="window.scrollTo({top:0,behavior:'smooth'})"><strong>⌂</strong>Home</button>
+    <button type="button" onclick="focusInbox()"><strong>▣</strong>Inbox</button>
+    <button type="button" onclick="document.getElementById('recent-section')?.scrollIntoView({behavior:'smooth'})"><strong>◫</strong>Projects</button>
+    <button type="button" onclick="document.getElementById('servers-section')?.scrollIntoView({behavior:'smooth'})"><strong>▤</strong>Servers</button>
+  </nav>
+  <div id="opencode-update-modal" class="modal-overlay hidden" data-modal-closable="1">
+    <div class="modal modal-wide">
+      <div class="modal-header"><h2>Update OpenCode</h2><button type="button" class="modal-close-x" onclick="closeOpencodeUpdates()" aria-label="Close">×</button></div>
+      <p class="sub">Official OpenCode releases. Servers update only when their OpenCode service is idle; existing sessions and drafts are preserved.</p>
+      <div id="opencode-update-summary" class="inline-note"></div>
+      <div id="opencode-update-list"></div>
+      <label>When</label>
+      <select id="opencode-update-when"><option value="now">Now, as soon as each server is idle</option><option value="0200">Tonight at 02:00 (local time)</option></select>
+      <p id="opencode-update-err" class="err"></p>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="closeOpencodeUpdates()">Close</button><button class="btn btn-primary btn-sm" type="button" id="opencode-update-submit" onclick="submitOpencodeUpdates()">Prepare selected</button></div>
     </div>
   </div>
 
@@ -1076,7 +1123,7 @@
           showApp();
           await checkFleetUpdate(false);
           await pollFleet();
-          setInterval(() => checkFleetUpdate(false), 300000);
+          setInterval(() => { if (!document.hidden) checkFleetUpdate(false); }, 1800000);
         } catch (e) { errEl.textContent = e.message; }
       });
     }
@@ -1139,14 +1186,14 @@
         if (reasons.some(r => r.code === 'disk_critical')) return 'var(--red)';
         if (reasons.some(r => r.code === 'disk_warning')) return 'var(--yellow)';
       }
-      const bounds = kind === 'cpu' ? [50, 75, 90] : [60, 75, 90];
+      const bounds = kind === 'cpu' ? [50, 75, 90] : kind === 'io' ? [50, 75, 90] : [60, 75, 90];
       if (value >= bounds[2]) return 'var(--red)';
       if (value >= bounds[1]) return 'var(--yellow)';
       if (value >= bounds[0]) return 'var(--accent)';
       return 'var(--muted)';
     }
     function metricRing(kind, value, server, detail = '') {
-      const label = kind === 'cpu' ? 'CPU' : kind === 'ram' ? 'RAM' : 'Disk';
+      const label = kind === 'cpu' ? 'CPU' : kind === 'ram' ? 'RAM' : kind === 'io' ? 'Disk I/O busy' : 'Disk';
       if (server?.paused || typeof value !== 'number' || !Number.isFinite(value)) {
         return `<span class="metric-ring missing" role="img" aria-label="${esc(label)} unavailable" title="${esc(label)} unavailable">—</span>`;
       }
@@ -1353,32 +1400,34 @@
       const showCursor=cursorEnabled();
       document.querySelectorAll('[data-cursor-col]').forEach(el=>el.classList.toggle('hidden', !showCursor));
       const tbody = document.getElementById('servers-table');
-      const colCount = showCursor ? 11 : 10;
+      const colCount = showCursor ? 10 : 9;
       if (!servers.length) {
         tbody.innerHTML = `<tr><td colspan="${colCount}" class="sub">No servers — click Add server</td></tr>`;
         return;
       }
       tbody.innerHTML = servers.map(s => {
         const sm = s.summary || {};
-        const host = s.hostname ? `${esc(s.hostname)}` : '—';
-        const ip = s.ip ? `<span class="sub"> · ${esc(s.ip)}</span>` : '';
+        const host = s.hostname ? `${esc(s.hostname)}` : (s.ip ? esc(s.ip) : '—');
+        const ip = s.hostname && s.ip ? `<span class="sub"> · ${esc(s.ip)}</span>` : '';
         const ver = s.version ? `v${esc(s.version)}${s.health?.updateAvailable ? ' <span class="badge info">update</span>' : ''}` : '—';
+        const oc = s.opencode || {};
+        const ocState = !oc.version ? '—' : (oc.healthy === false ? `<span class="badge bad" title="OpenCode unhealthy">${esc(oc.version)}</span>` : `<span title="Web ${esc(oc.web_version || 'unknown')}${oc.pinned ? ` · Panel pin ${esc(oc.pinned)}` : ''}">${esc(oc.version)}</span>`);
+        const ocDrift = oc.version && oc.pinned && oc.version !== oc.pinned ? ` <button class="btn btn-ghost btn-sm" type="button" data-opencode-update="${esc(s.id)}" title="Manage OpenCode update">Update</button>` : '';
         const badge = serverStatusBadge(s);
         const pauseLabel = s.paused ? 'Resume' : 'Pause';
         const pauseClass = s.paused ? 'btn-primary' : 'btn-warn';
         const critical = healthRank(s) >= 4;
         return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
-          <td><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}</td>
-          <td>${host}${ip}<br><a class="link sub" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(s.url)}</a></td>
-          <td>${ver}</td>
-          <td>${healthCell(s)}</td>
-          <td>${metricRing('cpu', sm.cpu, s)}</td>
-          <td>${metricRing('ram', sm.ram, s)}</td>
-          <td>${metricRing('disk', sm.disk, s, diskDetail(sm))}</td>
-          <td>${s.paused ? '—' : (sm.disk_io != null ? sm.disk_io + '%' : '—')}</td>
-          ${showCursor ? `<td>${s.paused || s.features?.cursor_enabled === false ? '—' : (sm.workers ?? 0)}</td>` : ''}
-          <td>${s.paused ? '—' : proxyBadge(s)}</td>
-          <td>
+          <td data-label="Server"><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}<div class="project-sub">${host}${ip} · <a class="link" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">panel</a></div></td>
+          <td data-label="Panel">${ver}</td>
+          <td data-label="OpenCode">${ocState}${ocDrift}</td>
+          <td data-label="Health">${healthCell(s)}</td>
+          <td data-label="CPU">${metricRing('cpu', sm.cpu, s)}</td>
+          <td data-label="RAM">${metricRing('ram', sm.ram, s)}</td>
+          <td data-label="Disk">${metricRing('disk', sm.disk, s, diskDetail(sm))}</td>
+          <td data-label="I/O busy">${metricRing('io', sm.disk_io, s, 'disk busy time')}</td>
+          ${showCursor ? `<td data-label="Workers">${s.paused || s.features?.cursor_enabled === false ? '—' : (sm.workers ?? 0)}</td>` : ''}
+          <td data-label="Actions">
             <span class="btn-group">
               <button class="btn btn-ghost btn-sm" type="button" data-open="${esc(s.id)}">Details</button>
               <details class="row-menu" onclick="event.stopPropagation()">
@@ -1401,6 +1450,9 @@
       });
       tbody.querySelectorAll('[data-open]').forEach(btn => {
         btn.addEventListener('click', e => { e.stopPropagation(); openServerModal(btn.dataset.open); });
+      });
+      tbody.querySelectorAll('[data-opencode-update]').forEach(btn => {
+        btn.addEventListener('click', e => { e.stopPropagation(); if (typeof openOpencodeUpdates === 'function') openOpencodeUpdates(btn.dataset.opencodeUpdate); });
       });
       tbody.querySelectorAll('[data-pause]').forEach(btn => {
         btn.addEventListener('click', e => { e.stopPropagation(); togglePauseServer(btn.dataset.pause); });
@@ -1443,7 +1495,10 @@
       document.getElementById('server-modal-metrics').innerHTML = `
         <div class="chart-box"><h3>CPU</h3><div class="btn-group">${metricRing('cpu', sm.cpu, s)} <span>load ${sm.load_pct ?? '—'}%</span></div></div>
         <div class="chart-box"><h3>RAM</h3><div>${metricRing('ram', sm.ram, s)}</div></div>
-        <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div><div class="sub">IO busy: ${sm.disk_io != null ? sm.disk_io + '%' : '—'}</div></div>
+        <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div></div>
+        <div class="chart-box"><h3>Disk I/O busy</h3><div class="btn-group">${metricRing('io', sm.disk_io, s)} <span>time disk is busy</span></div></div>
+        <div class="chart-box"><h3>Proxy</h3><div>${proxyBadge(s)}</div><div class="sub">${s.proxy?.enabled ? (s.proxy?.listening ? 'Listening' : 'Enabled but not listening') : 'Direct connection'}</div></div>
+        <div class="chart-box"><h3>OpenCode</h3><div>${s.opencode?.version ? esc(s.opencode.version) : '—'} ${s.opencode?.web_version ? `<span class="sub">web ${esc(s.opencode.web_version)}</span>` : ''}</div><div class="sub">${s.opencode?.healthy ? 'Healthy' : (s.opencode?.version ? 'Needs attention' : 'Not installed')}</div></div>
         ${cursorEnabled() ? `<div class="chart-box"><h3>Workers</h3><div>${sm.workers ?? 0} / ${sm.projects ?? 0} projects</div></div>` : ''}`;
       renderServerModalProjects(s);
       document.getElementById('server-modal').classList.remove('hidden');
@@ -3339,6 +3394,147 @@
     async function applyFleetUpdate() {
       await checkFleetUpdate(true);
     }
+// Central OpenCode update launcher. Server-side panel release service does all
+// verification/apply work; this UI only reads sanitized status and requests an
+// explicit selection. No automatic installation is started here.
+(function () {
+  'use strict';
+  let ocUpdateState = { loading: false, servers: [], selected: new Set(), timer: null, scheduled: null };
+
+  function render() {
+    const summary = document.getElementById('opencode-update-summary');
+    const list = document.getElementById('opencode-update-list');
+    const submit = document.getElementById('opencode-update-submit');
+    if (!summary || !list || !submit) return;
+    const eligible = ocUpdateState.servers.filter(s => s.eligible && s.data?.update_available && s.data?.verified);
+    summary.textContent = ocUpdateState.loading ? 'Checking servers…'
+      : `Official OpenCode release status · ${eligible.length} ready, ${ocUpdateState.servers.length} server${ocUpdateState.servers.length === 1 ? '' : 's'} checked`;
+    if (!ocUpdateState.loading && !ocUpdateState.servers.length) {
+      list.innerHTML = '<p class="sub">No servers are registered.</p>';
+    } else if (!ocUpdateState.loading) {
+      list.innerHTML = ocUpdateState.servers.map(s => {
+        const d = s.data || {};
+        const ready = s.eligible && d.update_available && d.verified;
+        const reason = ready ? 'Ready to prepare when idle' : (s.eligible ? (d.update_available ? 'Compatible build not verified yet' : 'Already current') : String(s.reason || 'unavailable').replaceAll('_', ' '));
+        const meta = [d.running && `running ${d.running}`, d.latest && `latest ${d.latest}`, d.verified && `verified ${d.verified}`].filter(Boolean).join(' · ');
+        const job = d.job?.stage ? ` · ${String(d.job.stage).replaceAll('_', ' ')}${d.job.error_code ? ` (${d.job.error_code})` : ''}` : '';
+        const checked = ocUpdateState.selected.has(s.id) && ready;
+        return `<label class="rollout-target-row" style="margin-bottom:8px">
+          <input type="checkbox" data-opencode-target value="${esc(s.id)}" ${checked ? 'checked' : ''} ${ready && !ocUpdateState.loading ? '' : 'disabled'} onchange="toggleOpencodeTarget(this.value,this.checked)">
+          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason)}</span><div class="sub">${esc(meta + job)}</div></span>
+        </label>`;
+      }).join('');
+    }
+    submit.textContent = ocUpdateState.loading ? 'Checking…' : (ocUpdateState.scheduled ? 'Scheduled' : 'Prepare selected');
+    submit.disabled = ocUpdateState.loading || Boolean(ocUpdateState.scheduled) || ![...ocUpdateState.selected].some(id => eligible.some(s => s.id === id));
+  }
+
+  async function refresh() {
+    ocUpdateState.loading = true; render();
+    try {
+      const res = await api('/api/fleet/opencode/readiness');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not check OpenCode updates');
+      ocUpdateState.servers = data.servers || [];
+      const ids = new Set(ocUpdateState.servers.map(s => s.id));
+      ocUpdateState.selected = new Set([...ocUpdateState.selected].filter(id => ids.has(id)));
+      const ready = ocUpdateState.servers.filter(s => s.eligible && s.data?.update_available && s.data?.verified).map(s => s.id);
+      for (const id of ready) ocUpdateState.selected.add(id);
+    } catch (e) {
+      document.getElementById('opencode-update-err').textContent = e.message || 'Could not check updates';
+    } finally { ocUpdateState.loading = false; render(); }
+  }
+
+  window.openOpencodeUpdates = async function (focusId) {
+    clearTimeout(ocUpdateState.timer); ocUpdateState.scheduled = null;
+    document.getElementById('opencode-update-modal').classList.remove('hidden');
+    document.getElementById('opencode-update-err').textContent = '';
+    document.getElementById('opencode-update-when').value = 'now';
+    ocUpdateState.selected = new Set();
+    if (focusId) ocUpdateState.selected.add(focusId);
+    await refresh();
+  };
+  window.closeOpencodeUpdates = function () {
+    clearTimeout(ocUpdateState.timer); ocUpdateState.timer = null;
+    document.getElementById('opencode-update-modal').classList.add('hidden');
+  };
+  window.toggleOpencodeTarget = function (id, checked) {
+    if (checked) ocUpdateState.selected.add(id); else ocUpdateState.selected.delete(id);
+    render();
+  };
+  window.submitOpencodeUpdates = async function () {
+    const err = document.getElementById('opencode-update-err');
+    const when = document.getElementById('opencode-update-when').value;
+    err.textContent = '';
+    const servers = ocUpdateState.servers.filter(s => ocUpdateState.selected.has(s.id) && s.eligible && s.data?.update_available && s.data?.verified);
+    if (!servers.length) { err.textContent = 'Select at least one verified server.'; return; }
+    const run = async () => {
+      err.textContent = '';
+      for (const s of servers) {
+        try {
+          const res = await api(`/api/fleet/${encodeURIComponent(s.id)}/opencode/update`, {
+            method: 'POST', body: JSON.stringify({ version: s.data.verified }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) err.textContent = `${s.name}: ${data.error || 'Prepare failed'}`;
+        } catch (e) { err.textContent = `${s.name}: ${e.message || 'Prepare failed'}`; }
+      }
+      await refresh();
+    };
+    const btn = document.getElementById('opencode-update-submit');
+    btn.disabled = true;
+    try {
+      if (when === '0200') {
+        const now = new Date(); const due = new Date(now);
+        due.setHours(2, 0, 0, 0);
+        if (due.getTime() <= now.getTime() + 5000) due.setDate(due.getDate() + 1);
+        const dueEpoch = Math.floor(due.getTime() / 1000);
+        const failures = [];
+        for (const s of servers) {
+          try {
+            const res = await api(`/api/fleet/${encodeURIComponent(s.id)}/opencode/schedule`, {
+              method: 'POST', body: JSON.stringify({ version: s.data.verified, due_at: dueEpoch }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) failures.push(`${s.name}: ${data.error || 'Schedule failed'}`);
+          } catch (e) { failures.push(`${s.name}: ${e.message || 'Schedule failed'}`); }
+        }
+        if (failures.length) err.textContent = failures.join(' · ');
+        else {
+          ocUpdateState.scheduled = dueEpoch;
+          err.textContent = `Scheduled for ${due.toLocaleString()} local time on ${servers.length} server${servers.length === 1 ? '' : 's'}. Each panel waits for idle and the schedule survives browser or device shutdown.`;
+        }
+      } else {
+        await run();
+      }
+    } finally { btn.disabled = false; render(); }
+  };
+  window.addEventListener('online', () => { if (!document.getElementById('opencode-update-modal')?.classList.contains('hidden') && ocUpdateState.servers.length) refresh(); });
+
+  window.maybeShowOpencodeUpdate = async function () {
+    const notice = document.getElementById('opencode-notice');
+    if (!notice || (currentUser && currentUser.role !== 'owner')) return;
+    try {
+      const checkedAt = Number(localStorage.getItem('fleet-opencode-notice-checked-at') || 0);
+      if (Date.now() - checkedAt < 24 * 3600 * 1000) return;
+      localStorage.setItem('fleet-opencode-notice-checked-at', String(Date.now()));
+      const res = await api('/api/fleet/opencode/readiness');
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const count = Number(data.update_count || 0);
+      if (!res.ok || count <= 0) return;
+      const versions = [...new Set((data.servers || []).filter(s => s.data?.verified && s.data?.update_available).map(s => `v${s.data.verified}`))].join(', ');
+      if (localStorage.getItem('fleet-opencode-notice-version') === versions + ':' + count) return;
+      notice.dataset.key = versions + ':' + count;
+      notice.classList.remove('hidden');
+      notice.innerHTML = `OpenCode update ${esc(versions)} is verified for ${count} server${count === 1 ? '' : 's'}. Manual confirmation is required before installation. <button class="btn btn-primary btn-sm" type="button" onclick="openOpencodeUpdates()">Review update</button> <button class="btn btn-ghost btn-sm" type="button" onclick="dismissOpencodeNotice()">Remind me later</button>`;
+    } catch (_) {}
+  };
+  window.dismissOpencodeNotice = function () {
+    document.getElementById('opencode-notice')?.classList.add('hidden');
+    try { const p = document.getElementById('opencode-notice'); localStorage.setItem('fleet-opencode-notice-version', (p?.dataset.key || '')); } catch (_) {}
+  };
+})();
 // Fleet Agent Inbox UI, smart notification settings, PWA push and source pairing.
 (function () {
   'use strict';
@@ -3366,6 +3562,8 @@
     wsBackoff: 1000,
     pollTimer: null,
     presenceTimer: null,
+    presenceLast: { at: 0, key: '' },
+    reconcileTimer: null,
     lastInteraction: Date.now(),
     detailsId: null,
     settings: null,
@@ -3998,7 +4196,7 @@
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${location.host}/api/fleet/inbox/ws`);
       inboxState.ws = ws;
-      ws.onopen = () => { inboxState.wsBackoff = 1000; try { ws.send('ping'); } catch (_) {} };
+      ws.onopen = () => { inboxState.wsBackoff = 1000; scheduleInboxReconcile(); try { ws.send('ping'); } catch (_) {} };
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
@@ -4017,9 +4215,14 @@
     } catch (_) {}
   }
 
-  function sendInboxPresence() {
+  function sendInboxPresence(force = false) {
     if (!inboxIsRunning()) return;
     const focused = document.hasFocus ? document.hasFocus() : false;
+    const key = `${document.visibilityState === 'visible'}:${focused}`;
+    const now = Date.now();
+    if (!force && key === inboxState.presenceLast.key && now - inboxState.presenceLast.at < 30000) return;
+    if (!force && key === inboxState.presenceLast.key && inboxState.presenceLast.at && now - inboxState.presenceLast.at < 1000) return;
+    inboxState.presenceLast = { at: now, key };
     fetch('/api/fleet/inbox/presence', {
       method: 'POST', credentials: 'same-origin', keepalive: true,
       headers: { 'Content-Type': 'application/json' },
@@ -4027,11 +4230,16 @@
     }).catch(() => {});
   }
   function bindInboxPresence() {
-    ['pointerdown', 'keydown', 'touchstart'].forEach((name) => window.addEventListener(name, () => { inboxState.lastInteraction = Date.now(); }, { passive: true }));
-    ['focus', 'visibilitychange', 'pageshow'].forEach((name) => window.addEventListener(name, () => { inboxState.lastInteraction = Date.now(); sendInboxPresence(); }, { passive: true }));
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) { sendInboxPresence(); syncInboxChanges(); if (inboxState.ws) connectInboxWs(); }
-    });
+    const interact = () => {
+      inboxState.lastInteraction = Date.now();
+      if (inboxState.presenceLast.key !== `${document.visibilityState === 'visible'}:${Boolean(document.hasFocus && document.hasFocus())}`) sendInboxPresence(false);
+    };
+    ['pointerdown', 'keydown', 'touchstart'].forEach((name) => window.addEventListener(name, interact, { passive: true }));
+    ['focus', 'visibilitychange', 'pageshow'].forEach((name) => window.addEventListener(name, () => {
+      inboxState.lastInteraction = Date.now();
+      sendInboxPresence(name === 'visibilitychange');
+      if (name === 'visibilitychange' && !document.hidden) { syncInboxChanges(); if (inboxState.caps?.realtime) connectInboxWs(); }
+    }, { passive: true }));
   }
 
   async function loadInboxCaps() {
@@ -4094,6 +4302,16 @@
     else await focusInboxTask(id, rev);
   }
 
+  function scheduleInboxReconcile() {
+    clearTimeout(inboxState.reconcileTimer);
+    const healthy = inboxState.caps?.realtime && inboxState.ws && inboxState.ws.readyState === WebSocket.OPEN;
+    const delay = healthy ? 600000 : 180000;
+    inboxState.reconcileTimer = setTimeout(async () => {
+      if (!inboxIsRunning()) return;
+      try { await syncInboxChanges(); if (!healthy) await refreshInbox(); } finally { scheduleInboxReconcile(); }
+    }, delay);
+  }
+
   window.initInbox = async function () {
     if (!inboxState.initialized) {
       inboxState.initialized = true;
@@ -4114,12 +4332,12 @@
       const more = document.getElementById('inbox-more-btn');
       if (more) more.addEventListener('click', loadMoreInbox);
       bindInboxPresence();
-      inboxState.presenceTimer = setInterval(sendInboxPresence, 20000);
-      inboxState.pollTimer = setInterval(() => {
-        if (inboxIsRunning()) { refreshInbox(); syncInboxChanges(); if (inboxState.caps?.realtime) connectInboxWs(); }
-      }, 60000);
-      sendInboxPresence();
-      loadInboxCaps();
+      sendInboxPresence(true);
+      loadInboxCaps().then(() => {
+        if (!inboxState.initialized) return;
+        if (inboxState.caps?.realtime) connectInboxWs();
+        scheduleInboxReconcile();
+      });
     }
     renderInboxFilters();
     renderInboxServerFilter();
@@ -4132,6 +4350,8 @@
     clearTimeout(inboxState.wsTimer);
     clearInterval(inboxState.pollTimer);
     clearInterval(inboxState.presenceTimer);
+    clearTimeout(inboxState.reconcileTimer);
+    inboxState.reconcileTimer = null;
     inboxState.pollTimer = null;
     inboxState.presenceTimer = null;
     if (inboxState.ws) { try { inboxState.ws.close(); } catch (_) {} inboxState.ws = null; }
@@ -4517,7 +4737,7 @@
   let pendingSince = 0;
   let versionTimer = null;
   let versionPollDelay = 30000;
-  const VERSION_POLL_MS = 30000;
+  const VERSION_POLL_MS = 300000;
   const ORIGINAL_TITLE = document.title;
 
   window.fleetPwa = {
@@ -4813,11 +5033,12 @@
         }
         if (typeof loadFleetConfig === 'function') await loadFleetConfig();
         showApp();
+        if (typeof maybeShowOpencodeUpdate === 'function') maybeShowOpencodeUpdate();
         const local = loadLocalCache();
         if (local) renderSnapshot(local, true);
         await checkFleetUpdate(false);
         await pollFleet();
-        setInterval(() => {if(!document.hidden)checkFleetUpdate(false);}, 300000);
+        setInterval(() => {if(!document.hidden)checkFleetUpdate(false);}, 1800000);
       } catch (e) { if (e.message !== 'unauthorized') showLogin(); }
     }
 

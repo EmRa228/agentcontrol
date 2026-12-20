@@ -36,7 +36,7 @@ jobs:
           p=Path('candidate').resolve()
           v=sys.argv[1]
           r.smoke(p,v)
-          print(json.dumps(dict(version=v,approved=False,arch=platform.machine(),revision=(p/'revision').read_text(),binary=r.checksum(p/'opencode'),web=r.web_hash(p/'web'),patch=r.checksum(Path(f'scripts/opencode-web-{v}.patch')),panel=json.loads(Path('version.json').read_text())['version'])))
+          print(json.dumps(dict(version=v,approved=False,release_kind='official',arch=platform.machine(),revision=(p/'revision').read_text(),binary=r.checksum(p/'opencode'),panel=json.loads(Path('version.json').read_text())['version'])))
           PY
       - if: failure()
         run: echo 'Unverified. Review matching patch, source, digests, build and smoke failures.' >> "$GITHUB_STEP_SUMMARY"

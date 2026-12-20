@@ -104,20 +104,8 @@ jobs:
           fi
           echo "id=${KV_ID}" >> "$GITHUB_OUTPUT"
 
-      - name: Configure optional registry D1 binding
-        working-directory: fleet
-        env:
-          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
-          CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || 'agentcontrol-fleet' }}
-        run: |
-          set -euo pipefail
-          if [ -z "${CLOUDFLARE_D1_DATABASE_ID:-}" ]; then
-            echo "CLOUDFLARE_D1_DATABASE_ID is not configured; keeping KV-only deployment."
-            exit 0
-          fi
-          node scripts/configure-d1.mjs
-
-      - name: Apply registry D1 migrations (idempotent)
+      - name: Resolve optional registry D1 binding
+        id: d1
         working-directory: fleet
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -126,10 +114,36 @@ jobs:
           CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || 'agentcontrol-fleet' }}
         run: |
           set -euo pipefail
-          if [ -z "${CLOUDFLARE_D1_DATABASE_ID:-}" ]; then
-            echo "CLOUDFLARE_D1_DATABASE_ID is not configured; skipping registry D1 migrations."
-            exit 0
+          id="${CLOUDFLARE_D1_DATABASE_ID:-}"
+          if [ -z "$id" ]; then
+            if node scripts/provision-d1.mjs --create > /tmp/d1-discover.log 2>&1; then
+              id="$(sed -n 's/^REGISTRY_D1_ID=//p' /tmp/d1-discover.log | head -n1)"
+            else
+              cat /tmp/d1-discover.log
+              echo "D1 discovery skipped; keeping current registry mode."
+            fi
           fi
+          if [ -n "$id" ]; then
+            CLOUDFLARE_D1_DATABASE_ID="$id" node scripts/configure-d1.mjs
+            echo "has_d1=true" >> "$GITHUB_OUTPUT"
+          else
+            if node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync("wrangler.jsonc","utf8"));process.exit((c.vars||{}).REGISTRY==="d1"?0:1)'; then
+              echo "REGISTRY=d1 is configured but its D1 binding could not be resolved; refusing to deploy without storage." >&2
+              exit 1
+            fi
+            echo "Registry D1 binding is not configured."
+            echo "has_d1=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply registry D1 migrations (idempotent)
+        if: ${{ steps.d1.outputs.has_d1 == 'true' }}
+        working-directory: fleet
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || 'agentcontrol-fleet' }}
+        run: |
+          set -euo pipefail
           for file in migrations/0001_registry.sql migrations/0002_rollout_guard.sql migrations/0003_multiuser.sql; do
             npx wrangler d1 execute "$CLOUDFLARE_D1_DATABASE_NAME" --file "$file" --remote
           done

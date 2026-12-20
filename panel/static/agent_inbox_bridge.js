@@ -77,7 +77,7 @@
 
   function sendPresence(force) {
     var now = Date.now();
-    if (!force && now - lastSent < 1000) return;
+    if (now - lastSent < (force ? 250 : 30000)) return;
     lastSent = now;
     var payload = {
       clientId: clientId,
@@ -103,18 +103,19 @@
   }
 
   ['pointerdown', 'keydown', 'focus', 'visibilitychange', 'pageshow'].forEach(function (name) {
-    window.addEventListener(name, function () { lastInteraction = Date.now(); sendPresence(false); }, { passive: true });
+    window.addEventListener(name, function () {
+      lastInteraction = Date.now();
+      if (name === 'visibilitychange' || name === 'focus' || name === 'pageshow') {
+        sendPresence(true);
+      } else {
+        sendPresence(false);
+      }
+    }, { passive: true });
   });
   document.addEventListener('visibilitychange', function () {
     lastInteraction = Date.now();
     sendPresence(true);
-    if (document.visibilityState === 'visible') {
-      if (!timer) timer = setInterval(function () { sendPresence(true); }, 20000);
-    } else if (timer) {
-      clearInterval(timer); timer = null;
-    }
   });
-  if (document.visibilityState === 'visible') timer = setInterval(function () { sendPresence(true); }, 20000);
   sendPresence(true);
 
   // A session query parameter is a deep-link hint. The embedded app stores its

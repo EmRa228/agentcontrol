@@ -338,7 +338,7 @@
           showApp();
           await checkFleetUpdate(false);
           await pollFleet();
-          setInterval(() => checkFleetUpdate(false), 300000);
+          setInterval(() => { if (!document.hidden) checkFleetUpdate(false); }, 1800000);
         } catch (e) { errEl.textContent = e.message; }
       });
     }

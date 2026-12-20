@@ -570,3 +570,23 @@ with the manual checkpoints:
   Network and System. Copy preview selects all available items by default,
   shows Merge/Replace labels and `N of M`, never auto-selects destinations or
   restart, and preserves hidden target selections.
+
+
+### Official OpenCode updates and central Fleet controls
+
+OpenCode releases are staged as the official binary only by
+`scripts/update-opencode.sh` (`--check`, `--version X --dry-run`, `--stage`).
+No upstream source patch or web rebuild is used. The served `/oc/` prefix is
+removed once by the Flask proxy so the official bundled UI and API work behind
+the existing panel authentication. Catalog entries with
+`release_kind: "official"` require the binary hash and immutable revision; they
+do not require `web`/`patch` hashes. Legacy catalog entries remain accepted for
+rollback.
+
+Owners get a once-per-day aggregated update notice in Fleet; actions in the
+Update OpenCode dialog require explicit selection. The panel exposes durable
+`GET/POST /api/opencode/schedule` (`version`, `due_at`, `cancel`); its monitor
+triggers the existing idle-safe release service at the scheduled time and does
+not interrupt active sessions. Fleet proxies these endpoints at
+`/api/fleet/:id/opencode/schedule`. Before production use, run the official
+two-architecture compatibility workflow and full panel proxy acceptance.

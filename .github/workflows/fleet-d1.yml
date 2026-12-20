@@ -1,0 +1,111 @@
+name: Provision or activate Fleet registry D1
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Provision schema or activate verified registry copy
+        type: choice
+        options: [provision, activate]
+        default: provision
+      confirm:
+        description: Type ACTIVATE to switch storage mode
+        required: false
+        default: ""
+permissions:
+  contents: write
+concurrency:
+  group: fleet-deploy
+  cancel-in-progress: false
+jobs:
+  registry-d1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: fleet/package-lock.json
+      - run: npm ci --prefix fleet
+      - name: Resolve and migrate optional registry D1
+        id: d1
+        working-directory: fleet
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || 'agentcontrol-fleet' }}
+        run: |
+          set -euo pipefail
+          id="${CLOUDFLARE_D1_DATABASE_ID:-}"
+          if [ -z "$id" ]; then
+            node scripts/provision-d1.mjs --create > /tmp/d1.log
+            cat /tmp/d1.log
+            id="$(sed -n 's/^REGISTRY_D1_ID=//p' /tmp/d1.log | head -n1)"
+          fi
+          test -n "$id"
+          CLOUDFLARE_D1_DATABASE_ID="$id" node scripts/configure-d1.mjs
+          for file in migrations/0001_registry.sql migrations/0002_rollout_guard.sql migrations/0003_multiuser.sql; do
+            npx wrangler d1 execute "$CLOUDFLARE_D1_DATABASE_NAME" --file "$file" --remote >/dev/null
+          done
+          echo "Registry D1 schema ready; storage mode was not switched."
+      - name: Freeze and verify registry KV source
+        if: ${{ inputs.operation == 'activate' }}
+        working-directory: fleet
+        env:
+          OPERATION_ID: verify-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          test "${{ inputs.confirm }}" = "ACTIVATE"
+          node scripts/registry-mode.mjs freeze verify "$OPERATION_ID"
+          npx wrangler deploy >/dev/null
+          sleep 95
+          echo "Freeze/verify cron tick completed; apply step revalidates counts."
+      - name: Apply verified registry copy to D1
+        if: ${{ inputs.operation == 'activate' }}
+        working-directory: fleet
+        env:
+          OPERATION_ID: apply-${{ github.run_id }}-${{ github.run_attempt }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || 'agentcontrol-fleet' }}
+        run: |
+          set -euo pipefail
+          node scripts/registry-mode.mjs freeze apply "$OPERATION_ID"
+          npx wrangler deploy >/dev/null
+          sleep 95
+          npx wrangler d1 execute "$CLOUDFLARE_D1_DATABASE_NAME" --remote --json --command "SELECT (SELECT COUNT(*) FROM registry_state) AS state_rows,(SELECT COUNT(*) FROM servers) AS servers,(SELECT COUNT(*) FROM server_credentials) AS credentials" > /tmp/d1-verify.json
+          python3 - <<'PY'
+          import json
+          rows=json.load(open("/tmp/d1-verify.json"))
+          results=rows[0].get("results",[]) if isinstance(rows,list) and rows else []
+          assert results, "No D1 verification result"
+          r=results[0]
+          assert int(r.get("state_rows") or 0)==1, "registry_state missing"
+          assert int(r.get("servers") or 0)>0, "No servers copied"
+          assert int(r.get("servers") or 0)==int(r.get("credentials") or 0), "Credential count mismatch"
+          print("Verified registry rows:", {k:int(v) for k,v in r.items()})
+          PY
+      - name: Switch registry mode to D1
+        if: ${{ inputs.operation == 'activate' }}
+        working-directory: fleet
+        run: |
+          set -euo pipefail
+          node scripts/registry-mode.mjs d1
+          npx wrangler deploy >/dev/null
+          node scripts/registry-mode.mjs persist
+      - name: Persist verified registry mode for future deploys
+        if: ${{ inputs.operation == 'activate' }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- fleet/wrangler.jsonc; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add fleet/wrangler.jsonc
+          git commit -m "chore: persist verified Fleet registry D1 mode [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main

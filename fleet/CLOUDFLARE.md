@@ -250,3 +250,27 @@ dead-letters permanent failures, and keeps bounded retention buckets.
 `INBOX_STORE` (or `INBOX_DB`) must be bound and `FLEET_ENC_KEY` must be set for
 source pairing/push subscription storage; missing VAPID keys disable Push
 cleanly without breaking the rest of Fleet.
+
+
+## 2026-12 efficiency and quota guard
+
+Fleet now treats Cloudflare Free limits as shared daily caps: target normal
+forecast <=20% of each meter and Fleet alone <=10%. Official references and
+per-invocation limits are summarized in `docs/ac-handoff/EVIDENCE.md`. Continuous
+idle polling is removed: panel watcher presence is event-driven, Fleet Inbox
+presence is sent only on visibility/focus transitions, Inbox reconciles every
+10 minutes with healthy WebSocket (3 minutes fallback), version checks every
+5 minutes max while visible, and panel update checks every 30 minutes. Hourly
+health samples are stored in the state value (one KV put instead of two);
+legacy history keys remain readable and are not rewritten on new samples.
+`python3 docs/ac-handoff/budget.py` prints a scenario estimate; it is not
+billing data. The production activation gate is a measured 24h sample against
+account counters and staging D1/DO row counts before `REGISTRY=d1`.
+
+Normal deploys resolve an existing D1 or create the named database only when
+the existing token has D1 permission; missing permission keeps the current
+mode. `fleet-d1.yml` is manual: `provision` creates/applies schema, `activate`
+runs freeze/verify/apply under the existing cron lock, verifies copied row
+counts, switches `REGISTRY=d1`, and persists only the non-secret mode in
+`wrangler.jsonc`. A deploy with `REGISTRY=d1` but no resolvable binding fails
+closed instead of reverting to KV.

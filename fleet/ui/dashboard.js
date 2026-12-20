@@ -45,14 +45,14 @@
         if (reasons.some(r => r.code === 'disk_critical')) return 'var(--red)';
         if (reasons.some(r => r.code === 'disk_warning')) return 'var(--yellow)';
       }
-      const bounds = kind === 'cpu' ? [50, 75, 90] : [60, 75, 90];
+      const bounds = kind === 'cpu' ? [50, 75, 90] : kind === 'io' ? [50, 75, 90] : [60, 75, 90];
       if (value >= bounds[2]) return 'var(--red)';
       if (value >= bounds[1]) return 'var(--yellow)';
       if (value >= bounds[0]) return 'var(--accent)';
       return 'var(--muted)';
     }
     function metricRing(kind, value, server, detail = '') {
-      const label = kind === 'cpu' ? 'CPU' : kind === 'ram' ? 'RAM' : 'Disk';
+      const label = kind === 'cpu' ? 'CPU' : kind === 'ram' ? 'RAM' : kind === 'io' ? 'Disk I/O busy' : 'Disk';
       if (server?.paused || typeof value !== 'number' || !Number.isFinite(value)) {
         return `<span class="metric-ring missing" role="img" aria-label="${esc(label)} unavailable" title="${esc(label)} unavailable">—</span>`;
       }
@@ -259,32 +259,34 @@
       const showCursor=cursorEnabled();
       document.querySelectorAll('[data-cursor-col]').forEach(el=>el.classList.toggle('hidden', !showCursor));
       const tbody = document.getElementById('servers-table');
-      const colCount = showCursor ? 11 : 10;
+      const colCount = showCursor ? 10 : 9;
       if (!servers.length) {
         tbody.innerHTML = `<tr><td colspan="${colCount}" class="sub">No servers — click Add server</td></tr>`;
         return;
       }
       tbody.innerHTML = servers.map(s => {
         const sm = s.summary || {};
-        const host = s.hostname ? `${esc(s.hostname)}` : '—';
-        const ip = s.ip ? `<span class="sub"> · ${esc(s.ip)}</span>` : '';
+        const host = s.hostname ? `${esc(s.hostname)}` : (s.ip ? esc(s.ip) : '—');
+        const ip = s.hostname && s.ip ? `<span class="sub"> · ${esc(s.ip)}</span>` : '';
         const ver = s.version ? `v${esc(s.version)}${s.health?.updateAvailable ? ' <span class="badge info">update</span>' : ''}` : '—';
+        const oc = s.opencode || {};
+        const ocState = !oc.version ? '—' : (oc.healthy === false ? `<span class="badge bad" title="OpenCode unhealthy">${esc(oc.version)}</span>` : `<span title="Web ${esc(oc.web_version || 'unknown')}${oc.pinned ? ` · Panel pin ${esc(oc.pinned)}` : ''}">${esc(oc.version)}</span>`);
+        const ocDrift = oc.version && oc.pinned && oc.version !== oc.pinned ? ` <button class="btn btn-ghost btn-sm" type="button" data-opencode-update="${esc(s.id)}" title="Manage OpenCode update">Update</button>` : '';
         const badge = serverStatusBadge(s);
         const pauseLabel = s.paused ? 'Resume' : 'Pause';
         const pauseClass = s.paused ? 'btn-primary' : 'btn-warn';
         const critical = healthRank(s) >= 4;
         return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
-          <td><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}</td>
-          <td>${host}${ip}<br><a class="link sub" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(s.url)}</a></td>
-          <td>${ver}</td>
-          <td>${healthCell(s)}</td>
-          <td>${metricRing('cpu', sm.cpu, s)}</td>
-          <td>${metricRing('ram', sm.ram, s)}</td>
-          <td>${metricRing('disk', sm.disk, s, diskDetail(sm))}</td>
-          <td>${s.paused ? '—' : (sm.disk_io != null ? sm.disk_io + '%' : '—')}</td>
-          ${showCursor ? `<td>${s.paused || s.features?.cursor_enabled === false ? '—' : (sm.workers ?? 0)}</td>` : ''}
-          <td>${s.paused ? '—' : proxyBadge(s)}</td>
-          <td>
+          <td data-label="Server"><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}<div class="project-sub">${host}${ip} · <a class="link" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">panel</a></div></td>
+          <td data-label="Panel">${ver}</td>
+          <td data-label="OpenCode">${ocState}${ocDrift}</td>
+          <td data-label="Health">${healthCell(s)}</td>
+          <td data-label="CPU">${metricRing('cpu', sm.cpu, s)}</td>
+          <td data-label="RAM">${metricRing('ram', sm.ram, s)}</td>
+          <td data-label="Disk">${metricRing('disk', sm.disk, s, diskDetail(sm))}</td>
+          <td data-label="I/O busy">${metricRing('io', sm.disk_io, s, 'disk busy time')}</td>
+          ${showCursor ? `<td data-label="Workers">${s.paused || s.features?.cursor_enabled === false ? '—' : (sm.workers ?? 0)}</td>` : ''}
+          <td data-label="Actions">
             <span class="btn-group">
               <button class="btn btn-ghost btn-sm" type="button" data-open="${esc(s.id)}">Details</button>
               <details class="row-menu" onclick="event.stopPropagation()">
@@ -307,6 +309,9 @@
       });
       tbody.querySelectorAll('[data-open]').forEach(btn => {
         btn.addEventListener('click', e => { e.stopPropagation(); openServerModal(btn.dataset.open); });
+      });
+      tbody.querySelectorAll('[data-opencode-update]').forEach(btn => {
+        btn.addEventListener('click', e => { e.stopPropagation(); if (typeof openOpencodeUpdates === 'function') openOpencodeUpdates(btn.dataset.opencodeUpdate); });
       });
       tbody.querySelectorAll('[data-pause]').forEach(btn => {
         btn.addEventListener('click', e => { e.stopPropagation(); togglePauseServer(btn.dataset.pause); });
@@ -349,7 +354,10 @@
       document.getElementById('server-modal-metrics').innerHTML = `
         <div class="chart-box"><h3>CPU</h3><div class="btn-group">${metricRing('cpu', sm.cpu, s)} <span>load ${sm.load_pct ?? '—'}%</span></div></div>
         <div class="chart-box"><h3>RAM</h3><div>${metricRing('ram', sm.ram, s)}</div></div>
-        <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div><div class="sub">IO busy: ${sm.disk_io != null ? sm.disk_io + '%' : '—'}</div></div>
+        <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div></div>
+        <div class="chart-box"><h3>Disk I/O busy</h3><div class="btn-group">${metricRing('io', sm.disk_io, s)} <span>time disk is busy</span></div></div>
+        <div class="chart-box"><h3>Proxy</h3><div>${proxyBadge(s)}</div><div class="sub">${s.proxy?.enabled ? (s.proxy?.listening ? 'Listening' : 'Enabled but not listening') : 'Direct connection'}</div></div>
+        <div class="chart-box"><h3>OpenCode</h3><div>${s.opencode?.version ? esc(s.opencode.version) : '—'} ${s.opencode?.web_version ? `<span class="sub">web ${esc(s.opencode.web_version)}</span>` : ''}</div><div class="sub">${s.opencode?.healthy ? 'Healthy' : (s.opencode?.version ? 'Needs attention' : 'Not installed')}</div></div>
         ${cursorEnabled() ? `<div class="chart-box"><h3>Workers</h3><div>${sm.workers ?? 0} / ${sm.projects ?? 0} projects</div></div>` : ''}`;
       renderServerModalProjects(s);
       document.getElementById('server-modal').classList.remove('hidden');

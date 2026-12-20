@@ -20,6 +20,7 @@ class Monitor:
         settings,
         snapshot: Callable[[], dict[str, Any]],
         update_check: Callable[[], dict[str, Any]] | None = None,
+        scheduled_task: Callable[[], Any] | None = None,
         logger=None,
     ):
         self.store = store
@@ -27,6 +28,7 @@ class Monitor:
         self.settings = settings
         self.snapshot = snapshot
         self.update_check = update_check
+        self.scheduled_task = scheduled_task
         self.logger = logger
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -86,6 +88,9 @@ class Monitor:
         self._check_health(snapshot)
         self._check_workers(snapshot)
         self._check_update(snapshot, now)
+        if self.scheduled_task:
+            try: self.scheduled_task()
+            except Exception as exc: self._log("scheduled task", str(exc))
         if now - self._last_health_save >= 300:
             try:
                 self.store.health_add({k: v for k, v in snapshot.items() if k != "workers"})

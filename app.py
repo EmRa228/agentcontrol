@@ -2381,12 +2381,18 @@ def _public_health(snapshot: dict) -> dict:
     }
 
 
+def _run_scheduled_opencode():
+    from panel import workers as _processes
+    return releases.scheduled_tick(CFG, STATE_DIR, serve_password_for_panel(), lambda: _processes.ctl('start', 'agentcontrol-oc-update.service'))
+
+
 MONITOR = Monitor(
     store=STORE,
     notifier=NOTIFIER,
     settings=SETTINGS,
     snapshot=monitor_snapshot,
     update_check=check_panel_update,
+    scheduled_task=lambda: _run_scheduled_opencode() if not os.environ.get('PANEL_DISABLE_BACKGROUND') == '1' else None,
     logger=lambda message: print(message, flush=True),
 )
 

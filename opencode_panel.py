@@ -81,7 +81,18 @@ def binary_version(path: str | Path | None) -> str:
     return result
 
 
+def official_web_enabled() -> bool:
+    active = RELEASE_ROOT / 'current'
+    try:
+        return (active / 'release-kind').read_text(encoding='utf-8').strip() == 'official'
+    except OSError:
+        return False
+
+
 def web_build_version() -> str:
+    active = RELEASE_ROOT / 'current'
+    if official_web_enabled():
+        return binary_version(active / 'opencode')
     try:
         return (opencode_web_root() / "OPENCODE_VERSION").read_text(encoding="utf-8").strip()
     except OSError:
@@ -163,7 +174,11 @@ def web_install_required(cfg: dict) -> bool:
     # A version difference from the pin is only advisory (an upgrade offer);
     # a working binary + web build pair must never be blocked or downgraded.
     binary = find_opencode_bin(cfg)
-    if not binary or not (opencode_web_root() / "index.html").is_file():
+    if not binary:
+        return True
+    if official_web_enabled():
+        return False
+    if not (opencode_web_root() / "index.html").is_file():
         return True
     return False
 

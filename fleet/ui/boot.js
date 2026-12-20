@@ -23,11 +23,12 @@
         }
         if (typeof loadFleetConfig === 'function') await loadFleetConfig();
         showApp();
+        if (typeof maybeShowOpencodeUpdate === 'function') maybeShowOpencodeUpdate();
         const local = loadLocalCache();
         if (local) renderSnapshot(local, true);
         await checkFleetUpdate(false);
         await pollFleet();
-        setInterval(() => {if(!document.hidden)checkFleetUpdate(false);}, 300000);
+        setInterval(() => {if(!document.hidden)checkFleetUpdate(false);}, 1800000);
       } catch (e) { if (e.message !== 'unauthorized') showLogin(); }
     }
 

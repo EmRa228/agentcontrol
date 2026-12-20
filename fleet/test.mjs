@@ -558,3 +558,15 @@ test('multi-user auth, roles, grants, fail-closed and audit',async()=>{
  const enroll=await ac.worker.fetch(new Request(origin+'/api/invite/totp',{method:'POST',headers:jsonHeaders,body:JSON.stringify({enrollment_token:invite.enrollment_token,totp:totpFor(invite.totp_secret),recovery_code:''})}),env);
  assert.equal(enroll.status,200);
 });
+
+test('hourly health sample stores one KV state write with bounded history',async()=>{
+ const env=fixture();const writes=[];env.KV.put=(k,v,...rest)=>{writes.push(k);return env.KV.set(k,v,...rest);};
+ const cfg=ac.defaultNotifyConfig();cfg.channels.webhook.enabled=false;cfg.channels.telegram.enabled=false;
+ const real=Date.now;let now=3_000_000_000;Date.now=()=>now;
+ try{
+  await ac.transition(env.KV,'health:state','health:history',cfg,'s','healthy',{});
+  assert.equal(writes.length,1);assert.equal(writes[0],'health:state');assert.equal(env.KV.has('health:history'),false);
+  now+=3600000;await ac.transition(env.KV,'health:state','health:history',cfg,'s','healthy',{});
+  assert.equal(writes.length,2);const state=JSON.parse(env.KV.get('health:state'));assert.equal(state.history.length,2);
+ }finally{Date.now=real;}
+});

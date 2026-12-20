@@ -1,4 +1,7 @@
-# Keep the OpenCode release assets and frontend patch in sync.
-opencode_version=2.4.6
-opencode_revision=9f37636147b5426080bb14cac524cca7ca71f116
-bun_version=1.4.4
+# Bootstrap official OpenCode stable pin. No frontend source patch or rebuild.
+opencode_version=2.6.6
+opencode_revision=bd15a6c20e7fc1af357e209f5627f184e644c40c
+opencode_x64_asset=opencode-linux-x64-baseline.tar.gz
+opencode_x64_sha256=66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e
+opencode_arm64_asset=opencode-linux-arm64.tar.gz
+opencode_arm64_sha256=503b9673ef2d38ff0ac9253388b9eb51a239d7d11af2fc8388d9872e0a67bba2

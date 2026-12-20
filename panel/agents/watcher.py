@@ -106,7 +106,6 @@ def run_watcher(
     last_sync = 0.0
     last_stall = 0.0
     last_heartbeat = 0.0
-    last_presence = 0.0
     last_prune = 0.0
     last_seen_write = 0.0
     last_send_attempt = 0.0
@@ -198,14 +197,6 @@ def run_watcher(
                         kind="heartbeat", at=now, silent=True,
                     )
                     last_heartbeat = now
-                if now - last_presence >= 20.0:
-                    try:
-                        raw_presence = json.loads(store.meta_get("presence", "{}"))
-                        if isinstance(raw_presence, dict) and raw_presence:
-                            sender.send_presence(raw_presence)
-                    except Exception:
-                        pass
-                    last_presence = now
             if now - last_prune >= 3600.0:
                 try:
                     store.prune()

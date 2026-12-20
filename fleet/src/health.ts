@@ -215,7 +215,7 @@ export function classify(status:number,body?:any):string{
 type Channel='webhook'|'telegram';
 const CHANNELS:Channel[]=['webhook','telegram'];
 interface Event{severity:'info'|'warning'|'critical';title:string;message:string;kind:'down'|'recovered';recipients:Channel[];incident:number;pending:Outcomes}
-interface State{status?:string;observed?:string;count?:number;lastSample?:number;notified?:boolean;delivery?:Outcomes;lastDelivery?:Outcomes;event?:Event}
+interface State{history?:unknown[];status?:string;observed?:string;count?:number;lastSample?:number;notified?:boolean;delivery?:Outcomes;lastDelivery?:Outcomes;event?:Event}
 function levelEnabled(config:FleetNotifyConfig,severity:string){return config.enabled&&['info','warning','critical'].indexOf(severity)>=['info','warning','critical'].indexOf(config.min_severity)}
 function channelConfigured(config:FleetNotifyConfig,channel:Channel){return channel==='webhook'?config.channels.webhook.enabled&&Boolean(config.channels.webhook.url):config.channels.telegram.enabled&&Boolean(config.channels.telegram.bot_token&&config.channels.telegram.chat_id)}
 function configuredChannels(config:FleetNotifyConfig){return CHANNELS.filter(channel=>channelConfigured(config,channel))}
@@ -304,9 +304,11 @@ export async function transition(kv:KVNamespace,key:string,historyKey:string,con
     }
   }
   if(sample||changed){
-    const history=JSON.parse(await kv.get(historyKey)||'[]');
+    // Keep samples with alert state so an hourly healthy sample costs one KV put,
+    // not two. Legacy history keys are still read and left intact.
+    const history=Array.isArray(state.history)?state.history.slice():JSON.parse(await kv.get(historyKey)||'[]');
     history.push({t:now,status:observed,availability:['offline','auth_required','permission_denied','rate_limited','credential_error','registry_error'].includes(observed)?'unavailable':observed==='unknown'?'unknown':'reachable',uptime_seconds:health?.uptime_seconds??null,workers_running:health?.workers_running??null,disk:health?.disk?.percent??null,cert_days:health?.certificate?.days_left??null});
-    await kv.put(historyKey,JSON.stringify(history.slice(-168)));
+    state.history=history.slice(-168);
     state.lastSample=now;wrote=true;
   }
   if(changed||due.length||sample||wrote||observedChanged)await kv.put(key,JSON.stringify({...state,observed,status,count,lastCheck:now}));

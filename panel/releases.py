@@ -27,10 +27,14 @@ def candidate(installed):
         valid=[]
         for entry in catalog:
             version=entry['version']
-            if (number(version)>number(installed) and entry['arch']==platform.machine() and entry['panel']==panel
+            official=entry.get('release_kind')=='official'
+            base_ok=(number(version)>number(installed) and entry['arch']==platform.machine() and entry['panel']==panel
                 and entry.get('data_compatibility')=='same-schema' and isinstance(entry['rollback_from'],list) and installed in entry['rollback_from'] and entry.get('approved') is True and not entry.get('suspended')
-                and re.fullmatch('[a-f0-9]{40}',entry['revision']) and all(re.fullmatch('[a-f0-9]{64}',entry[k]) for k in ('web','binary','patch'))
-                and checksum(ROOT/f'scripts/opencode-web-{version}.patch')==entry['patch']):valid.append(entry)
+                and bool(re.fullmatch('[a-f0-9]{40}',entry.get('revision',''))) and bool(re.fullmatch('[a-f0-9]{64}',entry.get('binary',''))))
+            if official:
+                if base_ok and entry.get('source') in (None,'anomalyco/opencode'):valid.append(entry)
+            elif base_ok and all(re.fullmatch('[a-f0-9]{64}',entry.get(k,'')) for k in ('web','patch')) and checksum(ROOT/f'scripts/opencode-web-{version}.patch')==entry['patch']:
+                valid.append(entry)
         return max(valid,key=lambda e:number(e['version']),default=None)
     except (OSError,ValueError,TypeError,KeyError):return None
 
@@ -100,9 +104,14 @@ def verify_web_files(web,version):
 
 
 def validate(path,meta):
+    if checksum(path/'opencode')!=meta['binary']:
+        raise ValueError('invalid_artifact')
+    if meta.get('release_kind')=='official':
+        if (path/'release-kind').read_text().strip()!='official' or (path/'revision').read_text().strip()!=meta['revision']:
+            raise ValueError('invalid_artifact')
+        return
     web=path/'web'
-    if (checksum(path/'opencode')!=meta['binary'] or web_hash(web)!=meta['web']
-        or (web/'OPENCODE_VERSION').read_text().strip()!=meta['version']):
+    if web_hash(web)!=meta['web']:
         raise ValueError('invalid_artifact')
     verify_web_files(web,meta['version'])
 
@@ -119,8 +128,13 @@ def data_root():
     return Path(os.environ.get('XDG_DATA_HOME',Path.home()/'.local/share'))/'opencode'
 
 
+def releases_kind(path):
+    try:return (path/'release-kind').read_text().strip()
+    except OSError:return 'legacy'
+
 def smoke(path,version,source=None):
-    verify_web_files(path/'web',version)
+    official=releases_kind(path)=='official'
+    if not official: verify_web_files(path/'web',version)
     with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
         sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
         db=Path(home)/'data/opencode/opencode.db'
@@ -141,6 +155,14 @@ def smoke(path,version,source=None):
                         if not empty_collection(api(cfg,password,'session/active')) or not empty_collection(api(cfg,password,'pty')):
                             raise ValueError('isolation_check_failed')
                         if source and schema(db)!=before:raise ValueError('migration_not_reversible')
+                        if official:
+                            import opencode_panel as oc
+                            from urllib.request import urlopen
+                            req=Request(oc.serve_base_url(cfg)+'/',headers={'Authorization':oc._basic_auth_header(password)})
+                            with urlopen(req,timeout=5) as web_response:
+                                html=web_response.read(200000).decode('utf-8','ignore')
+                                if web_response.status!=200 or '<html' not in html.lower() or not any(x in html for x in ('<script','_assets','assets/')):
+                                    raise ValueError('official_web_check_failed')
                         check_sse(cfg,password)
                         return
                     time.sleep(.5)
@@ -164,6 +186,9 @@ def check_sse(cfg,password):
         except (HTTPError,URLError,OSError):
             continue
     raise ValueError('sse_check_failed')
+
+def releases_dir(root):
+    return root/'oc-releases'
 
 def point(root,path,name="current"):
     temp=root/f'.link-{uuid.uuid4().hex}'
@@ -217,7 +242,12 @@ def execute(cfg,root,password,job):
             current=releases/'current'
             if not current.exists():
                 prev=Path(tempfile.mkdtemp(dir=releases,prefix='legacy-'))
-                shutil.copy2(oc.find_opencode_bin(cfg),prev/'opencode');shutil.copytree(oc.opencode_web_root(),prev/'web')
+                shutil.copy2(oc.find_opencode_bin(cfg),prev/'opencode')
+                current_root=releases_dir(root)/'current'
+                if releases_kind(current_root)=='official':
+                    shutil.copy2(current_root/'release-kind',prev/'release-kind'); shutil.copy2(current_root/'revision',prev/'revision')
+                elif oc.opencode_web_root().is_dir():
+                    shutil.copytree(oc.opencode_web_root(),prev/'web')
             else:prev=current.resolve()
             if not workers.main_pid('agentcontrol-opencode.service'):raise ValueError('legacy_owner')
             database=data_root()/'opencode.db'
@@ -241,3 +271,60 @@ def execute(cfg,root,password,job):
             if job['stage'] in SWITCHING:rollback(cfg,root,password,job)
             else:save(root,job,'failed')
             raise
+
+
+# ---- durable idle-safe OpenCode schedule (standalone panel; no browser timer) ----
+def schedule_path(root):
+    return root/'opencode-schedule.json'
+
+def read_schedule(root):
+    try:
+        data=json.loads(schedule_path(root).read_text())
+        return data if isinstance(data,dict) else {}
+    except (OSError,ValueError): return {}
+
+def write_schedule(root, data):
+    atomic_json(schedule_path(root), data)
+    return data
+
+def scheduled_tick(cfg, root, password, trigger):
+    """Called by the panel monitor. Only triggers the existing updater service;
+    release validation, idle checks and rollback stay in execute()."""
+    data=read_schedule(root)
+    if not data or data.get('stage') not in ('scheduled','preparing','waiting_for_idle'):
+        return None
+    try:
+        if time.time() < float(data.get('due_at') or 0):
+            return None
+        installed=runtime(cfg,password)
+        meta=candidate(installed)
+        if not meta or meta.get('version')!=data.get('version') or not integration_enabled(cfg): raise ValueError('preflight')
+        job=status(root)
+        stage=job.get('stage')
+        if job.get('version')==data['version'] and stage in ('succeeded',):
+            data.update(stage='completed', completed_at=time.time()); write_schedule(root,data); return data
+        if job.get('version')==data['version'] and stage in ('failed','rolled_back','manual_recovery_required'):
+            data.update(stage=stage, error_code=job.get('error_code') or ''); write_schedule(root,data); return data
+        if stage in SWITCHING or stage in ('queued','running','applying'):
+            if data.get('stage')!='preparing': data.update(stage='preparing'); write_schedule(root,data)
+            return data
+        if job.get('version')==data['version'] and stage in ('prepared','waiting_for_idle') and idle(cfg,password):
+            with exclusive(root):
+                current=status(root)
+                if current.get('id')==job.get('id'):
+                    current.update(stage='applying',updated_at=time.time()); atomic_json(root/'opencode-job.json',current)
+            data.update(stage='waiting_for_idle', job_id=job.get('id')); write_schedule(root,data)
+            trigger(); return data
+        if not (job.get('version')==data['version'] and stage in ('prepared','waiting_for_idle')):
+            if not idle(cfg,password): return data
+            with exclusive(root):
+                current=status(root)
+                if current.get('stage') in SWITCHING|{'queued','running','applying','prepared','waiting_for_idle'}: return data
+                created=dict(id=uuid.uuid4().hex,version=data['version'],from_version=installed,created_at=time.time())
+                save(root,created,'queued')
+            data.update(stage='preparing', job_id=created['id']); write_schedule(root,data)
+            trigger()
+        return data
+    except Exception as exc:
+        data.update(stage='failed', error_code=type(exc).__name__, updated_at=time.time()); write_schedule(root,data)
+        return data

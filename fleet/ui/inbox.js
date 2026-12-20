@@ -25,6 +25,8 @@
     wsBackoff: 1000,
     pollTimer: null,
     presenceTimer: null,
+    presenceLast: { at: 0, key: '' },
+    reconcileTimer: null,
     lastInteraction: Date.now(),
     detailsId: null,
     settings: null,
@@ -657,7 +659,7 @@
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${location.host}/api/fleet/inbox/ws`);
       inboxState.ws = ws;
-      ws.onopen = () => { inboxState.wsBackoff = 1000; try { ws.send('ping'); } catch (_) {} };
+      ws.onopen = () => { inboxState.wsBackoff = 1000; scheduleInboxReconcile(); try { ws.send('ping'); } catch (_) {} };
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
@@ -676,9 +678,14 @@
     } catch (_) {}
   }
 
-  function sendInboxPresence() {
+  function sendInboxPresence(force = false) {
     if (!inboxIsRunning()) return;
     const focused = document.hasFocus ? document.hasFocus() : false;
+    const key = `${document.visibilityState === 'visible'}:${focused}`;
+    const now = Date.now();
+    if (!force && key === inboxState.presenceLast.key && now - inboxState.presenceLast.at < 30000) return;
+    if (!force && key === inboxState.presenceLast.key && inboxState.presenceLast.at && now - inboxState.presenceLast.at < 1000) return;
+    inboxState.presenceLast = { at: now, key };
     fetch('/api/fleet/inbox/presence', {
       method: 'POST', credentials: 'same-origin', keepalive: true,
       headers: { 'Content-Type': 'application/json' },
@@ -686,11 +693,16 @@
     }).catch(() => {});
   }
   function bindInboxPresence() {
-    ['pointerdown', 'keydown', 'touchstart'].forEach((name) => window.addEventListener(name, () => { inboxState.lastInteraction = Date.now(); }, { passive: true }));
-    ['focus', 'visibilitychange', 'pageshow'].forEach((name) => window.addEventListener(name, () => { inboxState.lastInteraction = Date.now(); sendInboxPresence(); }, { passive: true }));
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) { sendInboxPresence(); syncInboxChanges(); if (inboxState.ws) connectInboxWs(); }
-    });
+    const interact = () => {
+      inboxState.lastInteraction = Date.now();
+      if (inboxState.presenceLast.key !== `${document.visibilityState === 'visible'}:${Boolean(document.hasFocus && document.hasFocus())}`) sendInboxPresence(false);
+    };
+    ['pointerdown', 'keydown', 'touchstart'].forEach((name) => window.addEventListener(name, interact, { passive: true }));
+    ['focus', 'visibilitychange', 'pageshow'].forEach((name) => window.addEventListener(name, () => {
+      inboxState.lastInteraction = Date.now();
+      sendInboxPresence(name === 'visibilitychange');
+      if (name === 'visibilitychange' && !document.hidden) { syncInboxChanges(); if (inboxState.caps?.realtime) connectInboxWs(); }
+    }, { passive: true }));
   }
 
   async function loadInboxCaps() {
@@ -753,6 +765,16 @@
     else await focusInboxTask(id, rev);
   }
 
+  function scheduleInboxReconcile() {
+    clearTimeout(inboxState.reconcileTimer);
+    const healthy = inboxState.caps?.realtime && inboxState.ws && inboxState.ws.readyState === WebSocket.OPEN;
+    const delay = healthy ? 600000 : 180000;
+    inboxState.reconcileTimer = setTimeout(async () => {
+      if (!inboxIsRunning()) return;
+      try { await syncInboxChanges(); if (!healthy) await refreshInbox(); } finally { scheduleInboxReconcile(); }
+    }, delay);
+  }
+
   window.initInbox = async function () {
     if (!inboxState.initialized) {
       inboxState.initialized = true;
@@ -773,12 +795,12 @@
       const more = document.getElementById('inbox-more-btn');
       if (more) more.addEventListener('click', loadMoreInbox);
       bindInboxPresence();
-      inboxState.presenceTimer = setInterval(sendInboxPresence, 20000);
-      inboxState.pollTimer = setInterval(() => {
-        if (inboxIsRunning()) { refreshInbox(); syncInboxChanges(); if (inboxState.caps?.realtime) connectInboxWs(); }
-      }, 60000);
-      sendInboxPresence();
-      loadInboxCaps();
+      sendInboxPresence(true);
+      loadInboxCaps().then(() => {
+        if (!inboxState.initialized) return;
+        if (inboxState.caps?.realtime) connectInboxWs();
+        scheduleInboxReconcile();
+      });
     }
     renderInboxFilters();
     renderInboxServerFilter();
@@ -791,6 +813,8 @@
     clearTimeout(inboxState.wsTimer);
     clearInterval(inboxState.pollTimer);
     clearInterval(inboxState.presenceTimer);
+    clearTimeout(inboxState.reconcileTimer);
+    inboxState.reconcileTimer = null;
     inboxState.pollTimer = null;
     inboxState.presenceTimer = null;
     if (inboxState.ws) { try { inboxState.ws.close(); } catch (_) {} inboxState.ws = null; }
