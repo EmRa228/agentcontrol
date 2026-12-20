@@ -590,3 +590,12 @@ triggers the existing idle-safe release service at the scheduled time and does
 not interrupt active sessions. Fleet proxies these endpoints at
 `/api/fleet/:id/opencode/schedule`. Before production use, run the official
 two-architecture compatibility workflow and full panel proxy acceptance.
+
+
+Disk I/O Busy now uses the peak busy percentage across distinct top-level
+backing devices sampled with a monotonic clock. Partitions, `dm-*`, loop/ram
+devices are not summed, so RAID/NVMe hosts cannot exceed 100% by double
+counting. First samples and counter resets report unavailable/null. The panel
+Browser integration can be run against a real official binary with
+`OFFICIAL_OPENCODE_BIN=/path/to/opencode python -m unittest
+tests.test_official_proxy_integration` (skipped otherwise).

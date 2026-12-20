@@ -66,5 +66,5 @@ done
 tar -xOzf "$work/opencode.tar.gz" opencode > "$work/opencode"; chmod 755 "$work/opencode"
 version="$("$work/opencode" --version 2>/dev/null | tail -n1 | sed 's/^opencode v//')"
 [[ "$version" == "$target" ]] || die "Downloaded binary reports unexpected version"
-cp -a "$work/opencode" "$stage/opencode"; printf '%s' "$revision" > "$stage/revision"; printf 'official' > "$stage/release-kind"
+cp -a "$work/opencode" "$stage/opencode"; printf '%s' "$revision" > "$stage/revision"; printf '%s' "$asset" > "$stage/asset-name"; printf '%s' "$digest" > "$stage/asset-sha256"; printf 'official' > "$stage/release-kind"
 log "Official candidate staged. Active installation unchanged."

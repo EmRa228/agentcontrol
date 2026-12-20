@@ -104,26 +104,18 @@ class Sampler:
         }
 
     def _io_busy(self) -> float:
-        """Aggregate disk busy % from /proc/diskstats field 13 (io milliseconds)."""
-        try:
-            io_ms = 0
-            with open("/proc/diskstats", encoding="utf-8") as handle:
-                for line in handle:
-                    parts = line.split()
-                    if len(parts) < 13:
-                        continue
-                    if parts[2].startswith(("loop", "ram", "dm-")):
-                        continue
-                    io_ms += int(parts[12])
-        except (OSError, ValueError, IndexError):
+        """Peak busy % across distinct top-level disks (never sum partitions)."""
+        from .diskstats import read_io_ticks, busy_percent
+        now = time.monotonic()
+        devices = read_io_ticks()
+        if devices is None:
             return 0.0
-        busy = 0.0
-        if self._io[1] > 0:
-            dt = time.time() - self._io[1]
-            if dt > 0:
-                busy = round(min(100.0, (io_ms - self._io[0]) / (dt * 1000) * 100), 1)
-        self._io = (io_ms, time.time())
-        return max(0.0, busy)
+        previous = getattr(self, "_io_devices", None)
+        at = getattr(self, "_io_at", 0.0)
+        busy = busy_percent(previous, devices, now - at) if previous is not None and now > at else None
+        self._io_devices = devices
+        self._io_at = now
+        return busy if busy is not None else 0.0
 
 
 def record_sample(store, sampler: Sampler) -> dict[str, Any]:

@@ -484,7 +484,7 @@ except Exception:
 _CPU_CACHE = {"percent": 0.0, "cores": 1, "at": 0.0}
 _DOCKER_CACHE = {"data": None, "at": 0.0}
 _NET_CACHE = {"rx": 0, "tx": 0, "at": 0.0}
-_DISK_IO_CACHE = {"io_ms": 0, "at": 0.0}
+_DISK_IO_CACHE = {"devices": None, "at": 0.0}
 app = Flask(__name__)
 # Serve template edits without requiring a process restart (static files already do).
 app.config["TEMPLATES_AUTO_RELOAD"] = True
@@ -1178,31 +1178,21 @@ def load_percent(load_1: float, cores: int) -> float:
 
 
 def disk_io_stats() -> dict:
-    """Approximate aggregate disk busy % from /proc/diskstats (between samples)."""
-    now = time.time()
-    io_ms = 0
-    try:
-        with open("/proc/diskstats", encoding="utf-8") as f:
-            for line in f:
-                parts = line.split()
-                if len(parts) < 13:
-                    continue
-                name = parts[2]
-                if name.startswith(("loop", "ram", "dm-")):
-                    continue
-                io_ms += int(parts[12])
-    except OSError:
+    """Peak busy % across distinct top-level disks over a monotonic interval.
+
+    Partitions and stacked layers are not summed, so RAID/NVMe/sd devices do not
+    report >100% or inflated busy time. First sample and counter resets return null.
+    """
+    from panel.diskstats import read_io_ticks, busy_percent
+    now = time.monotonic()
+    devices = read_io_ticks()
+    if devices is None:
         return {"busy_percent": None}
-
-    busy = None
-    if _DISK_IO_CACHE["at"] > 0:
-        dt = now - _DISK_IO_CACHE["at"]
-        if dt > 0:
-            delta = io_ms - _DISK_IO_CACHE["io_ms"]
-            busy = round(min(100.0, (delta / (dt * 1000)) * 100), 1)
-    _DISK_IO_CACHE.update({"io_ms": io_ms, "at": now})
+    previous = _DISK_IO_CACHE["devices"]
+    dt = now - _DISK_IO_CACHE["at"]
+    busy = busy_percent(previous, devices, dt) if previous is not None and dt > 0 else None
+    _DISK_IO_CACHE.update({"devices": devices, "at": now})
     return {"busy_percent": busy}
-
 
 def network_stats() -> dict:
     now = time.time()
