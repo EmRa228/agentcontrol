@@ -6,7 +6,7 @@
       "source": "anomalyco/opencode",
       "revision": "bd15a6c20e7fc1af357e209f5627f184e644c40c",
       "arch": "aarch64",
-      "panel": "1.19.1",
+      "panel": "1.19.2",
       "binary": "d5eb9afd279ce040003a899e31dbd872a8cd8c48af4310d259f771623f461712",
       "data_compatibility": "same-schema",
       "rollback_from": [
@@ -21,7 +21,7 @@
       "source": "anomalyco/opencode",
       "revision": "bd15a6c20e7fc1af357e209f5627f184e644c40c",
       "arch": "x86_64",
-      "panel": "1.19.1",
+      "panel": "1.19.2",
       "binary": "5328c4344c275168580a3c44657079ecfa4edd5d63602cf98acd3aec76463134",
       "data_compatibility": "same-schema",
       "rollback_from": [
