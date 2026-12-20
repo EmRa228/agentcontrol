@@ -9,7 +9,9 @@
       "panel": "1.19.1",
       "binary": "d5eb9afd279ce040003a899e31dbd872a8cd8c48af4310d259f771623f461712",
       "data_compatibility": "same-schema",
-      "rollback_from": [],
+      "rollback_from": [
+        "2.4.6"
+      ],
       "approved": true,
       "suspended": false
     },
@@ -22,7 +24,9 @@
       "panel": "1.19.1",
       "binary": "5328c4344c275168580a3c44657079ecfa4edd5d63602cf98acd3aec76463134",
       "data_compatibility": "same-schema",
-      "rollback_from": [],
+      "rollback_from": [
+        "2.4.6"
+      ],
       "approved": true,
       "suspended": false
     }
