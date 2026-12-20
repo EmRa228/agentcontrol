@@ -28,28 +28,43 @@ export function verified(s:any,d:any,target:string){
 
 async function resolveRelease(targetHint?: unknown): Promise<{ ok: true; sha: string; version: string } | { ok: false; status: number; error: string; code: string }> {
   let sha = '';
+  // GitHub's REST API is rate-limited per shared Cloudflare egress IP. The
+  // unauthenticated smart-HTTP ref advertisement is not subject to the same
+  // 60/hour bucket and still gives the immutable commit for main.
   try {
     const response = await fetch('https://api.github.com/repos/EmRa228/agentcontrol/commits/main', {
-      headers: {'User-Agent':'AgentControl-Fleet'}, signal: AbortSignal.timeout(10000),
+      headers: {'User-Agent':'AgentControl-Fleet'}, signal: AbortSignal.timeout(8000),
     });
     const body = await response.json().catch(() => ({})) as { sha?: unknown };
     sha = typeof body?.sha === 'string' ? body.sha : '';
-    if (!response.ok || !/^[a-f0-9]{40}$/.test(sha)) return {ok:false, status:503, error:'Release unavailable', code:'release_unavailable'};
-  } catch {
-    return {ok:false, status:503, error:'Release unavailable', code:'release_unavailable'};
+  } catch { sha = ''; }
+  if (!/^[a-f0-9]{40}$/.test(sha)) {
+    try {
+      const refs = await fetch('https://github.com/EmRa228/agentcontrol.git/info/refs?service=git-upload-pack', {
+        headers: {'User-Agent':'git/2.43.0', Accept:'*/*'}, signal: AbortSignal.timeout(10000),
+      });
+      const text = await refs.text();
+      const match = text.match(/\b([a-f0-9]{40}) refs\/heads\/main(?:\0|\r?\n|$)/);
+      if (refs.ok && match) sha = match[1];
+    } catch { sha = ''; }
   }
+  if (!/^[a-f0-9]{40}$/.test(sha)) return {ok:false, status:503, error:'Release unavailable', code:'release_unavailable'};
   if (targetHint !== undefined && (typeof targetHint !== 'string' || !/^[a-f0-9]{40}$/.test(targetHint) || targetHint !== sha)) {
     return {ok:false, status:409, error:'Release changed', code:'release_changed'};
   }
-  try {
-    const versionResponse = await fetch(`https://raw.githubusercontent.com/EmRa228/agentcontrol/${sha}/version.json`, {signal: AbortSignal.timeout(10000)});
-    const versionBody = await versionResponse.json().catch(() => ({})) as { version?: unknown };
-    const version = typeof versionBody?.version === 'string' ? versionBody.version : '';
-    if (!versionResponse.ok || !/^\d+\.\d+\.\d+$/.test(version)) return {ok:false, status:503, error:'Release metadata unavailable', code:'release_unavailable'};
-    return {ok:true, sha, version};
-  } catch {
-    return {ok:false, status:503, error:'Release metadata unavailable', code:'release_unavailable'};
+  const candidates = [
+    `https://raw.githubusercontent.com/EmRa228/agentcontrol/${sha}/version.json`,
+    `https://cdn.jsdelivr.net/gh/EmRa228/agentcontrol@${sha}/version.json`,
+  ];
+  for (const url of candidates) {
+    try {
+      const versionResponse = await fetch(url, {headers:{'User-Agent':'AgentControl-Fleet'}, signal: AbortSignal.timeout(8000)});
+      const versionBody = await versionResponse.json().catch(() => ({})) as { version?: unknown };
+      const version = typeof versionBody?.version === 'string' ? versionBody.version : '';
+      if (versionResponse.ok && /^\d+\.\d+\.\d+$/.test(version)) return {ok:true, sha, version};
+    } catch { /* try next immutable metadata source */ }
   }
+  return {ok:false, status:503, error:'Release metadata unavailable', code:'release_unavailable'};
 }
 
 export async function enqueueOpencode(env:Env,body:any){
