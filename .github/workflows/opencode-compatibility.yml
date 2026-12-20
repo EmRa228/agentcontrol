@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/opencode-compatibility.yml'
+      - 'version.json'
+      - 'fleet/version.json'
 permissions:
   contents: read
 jobs:
