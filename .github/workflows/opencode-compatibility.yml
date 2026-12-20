@@ -87,7 +87,9 @@ jobs:
           catalog=json.loads(catalog_path.read_text())
           releases=[r for r in catalog.get('releases',[]) if (r.get('arch'),r.get('version')) not in by_key]
           pinned=next((line.split('=',1)[1].strip() for line in Path('scripts/opencode-versions.sh').read_text().splitlines() if line.startswith('opencode_version=')), '')
-          old_versions=sorted({r['version'] for r in catalog.get('releases',[])} | {r['version'] for r in rows} | ({pinned} if pinned else set()))
+          legacy_line=next((line.split('=',1)[1].strip() for line in Path('scripts/opencode-versions.sh').read_text().splitlines() if line.startswith('opencode_rollback_versions=')), '')
+          legacy={v.strip() for v in legacy_line.split(',') if v.strip()}
+          old_versions=sorted({r['version'] for r in catalog.get('releases',[])} | {r['version'] for r in rows} | ({pinned} if pinned else set()) | legacy)
           for r in rows:
             version=r['version']
             rollback=[v for v in old_versions if v!=version]

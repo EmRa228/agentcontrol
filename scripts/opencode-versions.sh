@@ -1,5 +1,6 @@
 # Bootstrap official OpenCode stable pin. No frontend source patch or rebuild.
 opencode_version=2.6.6
+opencode_rollback_versions=2.4.6
 opencode_revision=bd15a6c20e7fc1af357e209f5627f184e644c40c
 opencode_x64_asset=opencode-linux-x64-baseline.tar.gz
 opencode_x64_sha256=66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e
