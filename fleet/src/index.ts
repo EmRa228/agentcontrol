@@ -7,7 +7,7 @@ import {
   preflightCapabilities,
   SETTINGS_SYNC_PATH,
 } from './capabilities';
-import {advance,enqueue,jobStatus,enqueueCopy,fingerprint,history,rolloutReadiness,type CopyRef} from './jobs';
+import {advance,enqueue,jobStatus,enqueueCopy,enqueueOpencode,opencodePlans,fingerprint,history,rolloutReadiness,type CopyRef} from './jobs';
 import {classify, safeHealthView, snapshotHealthView, rolloutEligibility, rolloutRegression, transition, type NormalizedHealth} from './health';
 import fleetVersion from "../version.json";
 import {
@@ -1916,6 +1916,15 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     });
     const count = results.filter(r => r.data?.update_available && r.data?.verified).length;
     return json({ ok: true, servers: results, update_count: count });
+  }
+  if (path === '/api/fleet/opencode/schedule' && (request.method === 'GET' || request.method === 'POST')) {
+    if (request.method === 'GET') return opencodePlans(env);
+    const response = await enqueueOpencode(env, await request.json().catch(() => ({})));
+    await recordAudit(env, actor?.userId || 'legacy', 'opencode.schedule.plan', { result: response.ok ? 'ok' : 'failed' });
+    return response;
+  }
+  if (path === '/api/fleet/opencode/schedule' && request.method === 'DELETE') {
+    return json({ error: 'Cancel via operation job ID cancellation endpoint' }, 400);
   }
   const ocUpdateMatch = path.match(/^\/api\/fleet\/([^/]+)\/opencode\/update$/);
   if (ocUpdateMatch && request.method === 'POST') {

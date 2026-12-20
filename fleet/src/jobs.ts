@@ -52,6 +52,40 @@ async function resolveRelease(targetHint?: unknown): Promise<{ ok: true; sha: st
   }
 }
 
+export async function enqueueOpencode(env:Env,body:any){
+  const db=database(env);
+  if(!db||env.REGISTRY!=='d1'||!env.DB)return json({error:'D1 registry required for orchestrated OpenCode updates',code:'d1_missing'},409);
+  if(!body||typeof body!=='object'||Array.isArray(body))return json({error:'Invalid request'},400);
+  if(typeof body.request_id!=='string'||!REQUEST_ID.test(body.request_id))return json({error:'Request ID required'},400);
+  if(typeof body.version!=='string'||!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(body.version))return json({error:'Verified version required'},400);
+  if(!Array.isArray(body.servers)||!body.servers.length||body.servers.length>200||body.servers.some((x:unknown)=>typeof x!=='string'||!x)||new Set(body.servers).size!==body.servers.length)return json({error:'Unique explicit targets required'},400);
+  if(typeof body.canary!=='string'||!body.servers.includes(body.canary))return json({error:'Canary must be one of the selected targets'},400);
+  const due=Number(body.due_at ?? Math.floor(Date.now()/1000));
+  if(!Number.isFinite(due)||due<Math.floor(Date.now()/1000)-30||due>Math.floor(Date.now()/1000)+35*86400)return json({error:'Invalid schedule time'},400);
+  const prev=await db.prepare('SELECT id,stage,target FROM jobs WHERE request_key=?').bind(body.request_id).first<any>();
+  if(prev)return json(prev);
+  const active=await db.prepare("SELECT id FROM jobs WHERE kind='opencode' AND stage IN ('queued','running') LIMIT 1").first<any>();
+  if(active)return json({error:'An OpenCode update plan is already active',code:'plan_active'},409);
+  const all=await readServers(env.KV,env);
+  if(body.servers.some((id:string)=>!all.some(s=>s.id===id&&!s.paused)))return json({error:'Unknown or paused target'},400);
+  const ordered=[body.canary,...body.servers.filter((id:string)=>id!==body.canary)];
+  const id=uid(),now=Date.now();
+  await db.batch([
+    db.prepare(`INSERT INTO jobs(id,kind,request_key,created_at,updated_at,stage,target,options) VALUES(?,'opencode',?,?,?,'queued',?,?)`).bind(id,body.request_id,now,now,body.version,JSON.stringify({version:body.version,due_at:due,deadline:due+3*3600,canary:body.canary})),
+    ...ordered.map((serverId:string,i:number)=>db.prepare(`INSERT INTO job_targets(job_id,server_id,ordinal,stage,detail) VALUES(?,?,?,'queued','{}')`).bind(id,serverId,i)),
+  ]);
+  return json({id,stage:'queued',version:body.version,due_at:due,canary:body.canary},202);
+}
+
+export async function opencodePlans(env:Env){
+  const db=database(env);
+  if(!db||env.REGISTRY!=='d1')return json({plans:[],d1:false});
+  const {results}=await db.prepare("SELECT id,stage,target,created_at,updated_at,options FROM jobs WHERE kind='opencode' ORDER BY created_at DESC LIMIT 10").all<any>();
+  const plans=[];
+  for(const job of results||[]){const o=parseDetail(job.options);plans.push({id:job.id,stage:job.stage,version:job.target,due_at:o.due_at,deadline:o.deadline,canary:o.canary,created_at:job.created_at,updated_at:job.updated_at});}
+  return json({plans,d1:true});
+}
+
 export async function enqueue(env:Env,body:any){
   const db=database(env);
   if(!db||env.REGISTRY!=='d1'||!env.DB)return json({error:'D1 migration required for verified rollouts',code:'d1_missing'},409);
@@ -221,6 +255,7 @@ export async function advance(env:Env,proxy:Proxy,copy?:CopyTask){
   const job=await db.prepare(`UPDATE jobs SET lease=?,stage='running',updated_at=? WHERE id=(SELECT id FROM jobs WHERE stage IN ('queued','running') ORDER BY created_at LIMIT 1) AND lease<? RETURNING id,target,kind,options`).bind(now+240000,now,now).first<{id:string;target:string;kind:string;options:string}>();
   if(!job)return;
   if(job.kind==='copy'){if(copy)await advanceCopy(db,job,copy);return;}
+  if(job.kind==='opencode'){await advanceOpencode(env,db,job,proxy);return;}
   const {version}=JSON.parse(job.options);
   const servers=await readServers(env.KV,env);
   const rows=async()=> (await db.prepare('SELECT * FROM job_targets WHERE job_id=? ORDER BY ordinal').bind(job.id).all<any>()).results;
@@ -328,4 +363,60 @@ async function advanceCopy(db:D1Database,job:{id:string;options:string},copy:Cop
  const hardFailure=states.some(s=>!['applied','partial','cancelled'].includes(s));
  const stage=states.includes('queued')?'running':states.includes('unknown')?'unknown':states.every(s=>s==='applied')?'succeeded':states.every(s=>s==='cancelled')?'cancelled':!hardFailure&&states.some(s=>s==='applied'||s==='partial')?'partial':'failed';
  await q('UPDATE jobs SET stage=?,lease=0,updated_at=? WHERE id=?',stage,Date.now(),job.id).run();
+}
+
+
+async function advanceOpencode(env:Env,db:D1Database,job:{id:string;target:string;options:string},proxy:Proxy){
+  const now=Date.now(),opts=parseDetail(job.options),version=String(opts.version||job.target);
+  const release=async(stage:string)=>{await db.prepare('UPDATE jobs SET stage=?,lease=0,updated_at=? WHERE id=?').bind(stage,Date.now(),job.id).run();};
+  if(now < Number(opts.due_at||0)*1000){await release('queued');return;}
+  const {results}=await db.prepare('SELECT server_id,ordinal,stage,detail FROM job_targets WHERE job_id=? ORDER BY ordinal').bind(job.id).all<any>();
+  const rows=results||[];
+  const set=async(row:any,stage:string,detail:Record<string,unknown>)=>{const next=JSON.stringify({...parseDetail(row.detail),...detail});await db.prepare('UPDATE job_targets SET stage=?,detail=? WHERE job_id=? AND server_id=?').bind(stage,next,job.id,row.server_id).run();row.stage=stage;row.detail=next;};
+  const failedStates=new Set(['failed','rolled_back','manual_recovery_required','unknown','deferred','already_current']);
+  if(rows.some(r=>r.stage==='failed'||r.stage==='rolled_back'||r.stage==='manual_recovery_required'||r.stage==='unknown')){
+    await db.prepare("UPDATE job_targets SET stage='skipped' WHERE job_id=? AND stage='queued'").bind(job.id).run();
+    await release('failed');return;
+  }
+  let active=rows.find(r=>['requested','applying'].includes(r.stage));
+  if(!active){
+    active=rows.find(r=>r.stage==='queued');
+    if(!active){await release(rows.length&&rows.every(r=>['verified','already_current'].includes(r.stage))?'succeeded':rows.some(r=>r.stage==='deferred')?'failed':'running');return;}
+  }
+  const server=(await readServers(env.KV,env)).find(s=>s.id===active.server_id&&!s.paused);
+  if(!server){await set(active,'failed',{reason:'server_missing'});await release('failed');return;}
+  const getVersions=async()=>{const r=await proxy(server,'/api/opencode/versions?refresh=1','GET',undefined,env);if(!r.ok)throw Error('versions_http');return r.json<any>();};
+  try{
+    const d=parseDetail(active.detail);const data=await getVersions();const pj=data.job||{};
+    if(active.stage==='queued'){
+      if(data.installed===version&&data.running===version){await set(active,'already_current',{reason:'current'});await release('running');return;}
+      if(data.eligible!==true){await set(active,'failed',{reason:typeof data.reason_code==='string'?data.reason_code:'not_eligible'});await release('failed');return;}
+      const res=await proxy(server,'/api/opencode/update','POST',{version},env);const body=await res.json<any>().catch(()=>({}));
+      if(!res.ok||!body||typeof body.id!=='string'){await set(active,'failed',{reason:'prepare_rejected'});await release('failed');return;}
+      await set(active,'requested',{panel_job:body.id});
+      await release('running');return;
+    }
+    if(pj.id&&d.panel_job&&pj.id!==d.panel_job){/* wait for the panel job we created or report ambiguity */}
+    const pstage=String(pj.stage||'');
+    if(['failed','rolled_back','manual_recovery_required'].includes(pstage)){
+      if(now>Number(opts.deadline||0)*1000&&['waiting_for_idle','prepared'].includes(pstage)){await set(active,'deferred',{reason:'busy_window_expired'});await db.prepare("UPDATE job_targets SET stage='skipped' WHERE job_id=? AND stage='queued'").bind(job.id).run();await release('failed');return;}
+      await set(active,'failed',{reason:typeof pj.error_code==='string'?pj.error_code:pstage});await release('failed');return;
+    }
+    if(['prepared','waiting_for_idle'].includes(pstage)){
+      if(now>Number(opts.deadline||0)*1000){await set(active,'deferred',{reason:'busy_window_expired'});await db.prepare("UPDATE job_targets SET stage='skipped' WHERE job_id=? AND stage='queued'").bind(job.id).run();await release('failed');return;}
+      const id=String(pj.id||d.panel_job||'');
+      const res=await proxy(server,'/api/opencode/update','POST',{version,id,apply:true},env);
+      if(res.ok)await set(active,'applying',{panel_job:id});
+      await release('running');return;
+    }
+    if(pstage==='succeeded'){
+      if(data.running!==version||data.installed!==version){await set(active,'failed',{reason:'version_mismatch'});await release('failed');return;}
+      await set(active,'verified',{verified_at:Date.now()});await release('running');return;
+    }
+    if(now>Number(opts.deadline||0)*1000){await set(active,'deferred',{reason:'busy_window_expired'});await db.prepare("UPDATE job_targets SET stage='skipped' WHERE job_id=? AND stage='queued'").bind(job.id).run();await release('failed');return;}
+    await release('running');
+  }catch{
+    if(active.stage==='queued'){await set(active,'failed',{reason:'unreachable'});await release('failed');}
+    else await release('running');
+  }
 }

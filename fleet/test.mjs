@@ -570,3 +570,35 @@ test('hourly health sample stores one KV state write with bounded history',async
   assert.equal(writes.length,2);const state=JSON.parse(env.KV.get('health:state'));assert.equal(state.history.length,2);
  }finally{Date.now=real;}
 });
+test('orchestrated OpenCode canary is sequential and defers busy target after its window',async()=>{
+ const env=fixture();env.KV.set('servers',JSON.stringify({servers:['a','b'].map(server)}));await ac.migrateRegistry(env,false);env.REGISTRY='d1';
+ const realNow=Date.now;let now=5_000_000_000;Date.now=()=>now;const events=[];
+ try{
+  const created=await ac.enqueueOpencode(env,{request_id:'a'.repeat(32),version:'2.6.6',servers:['a','b'],canary:'a',due_at:Math.floor(now/1000)});
+  assert.equal(created.status,202);const body=await created.json();
+  let aStage='queued',bStage='queued',aApplied=false,bApplied=false;
+  const proxy=async(s,path,method,req)=>{events.push(`${s.id}:${method}:${path}`);
+   if(path.startsWith('/api/opencode/versions')){
+    if(s.id==='a')return Response.json({installed:aStage==='succeeded'?'2.6.6':'2.4.6',running:aStage==='succeeded'?'2.6.6':'2.4.6',eligible:true,job:{id:'job-a',stage:aStage}});
+    return Response.json({installed:'2.4.6',running:'2.4.6',eligible:true,job:{id:bApplied?'job-b':'',stage:bStage}});
+   }
+   if(path==='/api/opencode/update'){
+    if(req.id){if(s.id==='a'){aStage='succeeded'}else{bStage='waiting_for_idle'}}else if(s.id==='a'){aStage='prepared'}else{bStage='prepared'}
+    if(req.id===undefined&&s.id==='a')return Response.json({id:'job-a',stage:'queued'},{status:202});
+    if(req.id===undefined&&s.id==='b')return Response.json({id:'job-b',stage:'queued'},{status:202});
+    return Response.json({id:req.id,stage:'applying'},{status:202});
+   }
+   if(path==='/api/opencode/versions')return Response.json({});
+   return Response.json({});
+  };
+  // At t0 canary prepares; once prepared it receives an explicit apply and is then verified.
+  for(let i=0;i<5;i++){await ac.advance(env,proxy);now+=60000;}
+  const mid=await (await ac.jobStatus(env,body.id)).json();assert.equal(mid.results.find(x=>x.server_id==='a').stage,'verified');
+  assert.equal(mid.results.find(x=>x.server_id==='b').stage,'applying');
+  assert(events.some(x=>x.startsWith('a:'))&&events.some(x=>x.startsWith('b:')));
+  // b stays busy past its 3h window and is deferred, not interrupted or retried forever.
+  for(let i=0;i<190;i++){await ac.advance(env,proxy);now+=60000;}
+  const end=await (await ac.jobStatus(env,body.id)).json();
+  assert.equal(end.results.find(x=>x.server_id==='b').stage,'deferred');
+ }finally{Date.now=realNow;}
+});

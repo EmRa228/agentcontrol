@@ -599,3 +599,14 @@ counting. First samples and counter resets report unavailable/null. The panel
 Browser integration can be run against a real official binary with
 `OFFICIAL_OPENCODE_BIN=/path/to/opencode python -m unittest
 tests.test_official_proxy_integration` (skipped otherwise).
+
+
+Fleet now offers a D1-backed sequential OpenCode canary plan
+(`POST /api/fleet/opencode/schedule` with `version`, `servers`, `canary`,
+`due_at`, `request_id`). The cron promotes only one target at a time, applies
+after the panel prepares it, verifies running/installed version before moving
+on, stops remaining targets on failure, and defers a busy target after the
+default 3-hour window without interrupting active agents. The Fleet Update
+OpenCode dialog uses this plan for both immediate and 02:00 schedules and shows
+a canary selector; standalone per-panel scheduling remains available through
+`/api/fleet/:id/opencode/schedule`.
