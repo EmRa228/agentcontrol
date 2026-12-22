@@ -29,6 +29,38 @@
       ],
       "approved": true,
       "suspended": false
+    },
+    {
+      "version": "2.6.7",
+      "release_kind": "official",
+      "source": "anomalyco/opencode",
+      "revision": "e78283a2217c8c7501c5b45a4687ab1781f8e8c2",
+      "arch": "aarch64",
+      "panel": "1.19.5",
+      "binary": "1eeba81d810fff55f6cfbbacbeb566ee8b39c542b21650137000879294643634",
+      "data_compatibility": "same-schema",
+      "rollback_from": [
+        "2.4.6",
+        "2.6.6"
+      ],
+      "approved": true,
+      "suspended": false
+    },
+    {
+      "version": "2.6.7",
+      "release_kind": "official",
+      "source": "anomalyco/opencode",
+      "revision": "e78283a2217c8c7501c5b45a4687ab1781f8e8c2",
+      "arch": "x86_64",
+      "panel": "1.19.5",
+      "binary": "e92f7128630d206bd32ae5a8e9adfed106b1c97082ffdc591e742ae6a396d34f",
+      "data_compatibility": "same-schema",
+      "rollback_from": [
+        "2.4.6",
+        "2.6.6"
+      ],
+      "approved": true,
+      "suspended": false
     }
   ]
 }
