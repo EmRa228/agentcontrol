@@ -238,6 +238,25 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(code,500)
             self.assertFalse(updates.token_path(state).exists())
 
+    def test_untargeted_ui_update_can_bootstrap_non_isolated_legacy_panel(self):
+        state=self.root/'state';state.mkdir()
+        scripts=self.root/'scripts';scripts.mkdir();(scripts/'panel-update.sh').write_text('#!/bin/bash\n')
+        lock=state/'update.lock'
+        with patch.object(app,'STATE_DIR',state),patch.object(app,'INSTALL_DIR',self.root),patch.object(app,'UPDATE_LOCK',lock), \
+             patch.object(app,'releases') as releases, \
+             patch.object(app.processes,'enabled',return_value=False), \
+             patch.object(app,'reconcile_state',return_value={'legacy':{'pid':123}}), \
+             patch.object(app.opencode_panel,'load_serve_state',return_value={'pid':456}), \
+             patch.object(app,'running_inside_docker',return_value=False), \
+             patch.object(app.shutil,'which',return_value='/usr/bin/systemd-run'), \
+             patch.object(app.subprocess,'Popen',return_value=Mock()) as popen:
+            releases.status.return_value={}
+            result,code=app.start_panel_update()
+            self.assertEqual(code,202,result)
+            cmd=popen.call_args.args[0]
+            self.assertIn('--setenv=AC_TARGET=',cmd)
+            self.assertIn('--setenv=AC_JOB_ID=',cmd)
+
     def test_generation(self):
         store=db.Store(self.root/'workers.db');store.initialize()
         old=dict(pid=1,identity='first',worker_id='w',log_file='x',started_at='1',mgmt_port=32000)

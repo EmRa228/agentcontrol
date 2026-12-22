@@ -240,8 +240,6 @@ def start_panel_update(target="", request_id="") -> tuple[dict, int]:
         return {'error':'request ID required'},400
     if releases.status(STATE_DIR).get('stage') in releases.SWITCHING|{'queued','running','applying'}:
         return {'error':'OpenCode operation in progress'},409
-    if not target and not processes.enabled() and (reconcile_state() or opencode_panel.load_serve_state(STATE_DIR).get('pid')):
-        return {'error':'Drain legacy workers and OpenCode before restarting the panel'},409
     if update_in_progress():
         return {"status": "already_running", "in_progress": True}, 409
 

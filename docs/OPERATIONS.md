@@ -43,20 +43,21 @@ lock released and three healthy samples. Only after verification does the script
 refresh Caddy/logrotate/fail2ban. A failure resets to the previous SHA and marks
 the job `rolled_back` or `failed`; it never deploys a different latest commit.
 
-The panel starts the updater outside its cgroup via `systemd-run`. A targeted
-rollout carries owner approval via `AC_TARGET`/`AC_JOB_ID`; the updater runs
-`scripts/bootstrap_isolation.py` from `enable-caddy.sh` when the panel is not yet
+The panel starts the updater outside its cgroup via `systemd-run`. Owner-approved
+UI, manual, and Fleet updates all run `panel-update.sh`; after resetting to the
+resolved commit, the script passes that SHA plus a job ID to `enable-caddy.sh`,
+so the updater runs `scripts/bootstrap_isolation.py` when the panel is not yet
 isolated. The helper backs up `/etc/agentcontrol/env`, unit files,
 `state_dir/panel.db` and `sessions.db` under `state_dir/isolation-backup-*`,
 stops legacy workers/OpenCode in the panel cgroup (active OpenCode sessions are
 interrupted), installs the isolated units, atomically enables
 `AGENTCONTROL_UNITS=1`, and logs to `state_dir/isolation-bootstrap.log`. Repeated
 calls are no-ops; the following panel restart starts isolated services and
-preserves data/sessions. Never run this helper manually against a live panel
-cgroup. Untargeted manual updates still refuse to restart while legacy
-workers/OpenCode share the cgroup. Back up `/etc/agentcontrol` and state before a
-risky rollout. Lock/PID: `state_dir/rollout.flock`, `update.lock`; output:
-`update.log`. It rewrites SSH origins to HTTPS because SSH is often blocked.
+preserves data/sessions. Direct `enable-caddy.sh` calls without updater env
+remain no-ops. Never run this helper manually against a live panel cgroup. Back
+up `/etc/agentcontrol` and state before a risky rollout. Lock/PID:
+`state_dir/rollout.flock`, `update.lock`; output: `update.log`. It rewrites SSH
+origins to HTTPS because SSH is often blocked.
 
 Fleet `POST /api/fleet/update-all` creates a durable D1 job: one canary must reach
 the exact target SHA with three stable healthy samples over at least 30 seconds;
@@ -138,8 +139,8 @@ Units `agentcontrol-worker@.service`, `agentcontrol-opencode.service`, and
 read root-owned descriptors from `/run/agentcontrol-services` and receive
 secrets through the service environment, not unit text or command lines.
 The runtime switch is `AGENTCONTROL_UNITS=1`; migrate in a maintenance window
-(or let an owner-approved targeted panel rollout perform the one-time bootstrap
-described above; active OpenCode sessions are interrupted and data is preserved):
+(or let an owner-approved panel update perform the one-time bootstrap described
+above; active OpenCode sessions are interrupted and data is preserved):
 
 1. Back up state and verify `systemd-analyze verify` on the two installed units.
 2. Wait until no Worker or OpenCode session is active; do not run both owners.
@@ -152,12 +153,14 @@ described above; active OpenCode sessions are interrupted and data is preserved)
    reconciled before new starts. Never run the old and new managers together.
 
 Panels older than 1.19.3 reject a targeted update before the updater runs when
-isolation is off; those hosts need one local root update/bootstrap to reach code
-that includes the automatic migration hook.
+isolation is off; older untargeted UI updates (for example v1.18.0) also refuse
+while legacy workers/OpenCode share the panel cgroup. Those hosts need one local
+root update/bootstrap to reach code that includes the automatic migration hook.
 
 Restarting only OpenCode does not restart panel login, but interrupts active
-OpenCode sessions. Panel rollout refuses to restart Flask while legacy children
-are active.
+OpenCode sessions. An owner-approved panel update now bootstraps isolation and
+replaces legacy panel-cgroup children on restart; direct updater/UI updates on
+current code no longer require a separate drain step.
 
 ## Shared settings / OpenCode credential transfer
 

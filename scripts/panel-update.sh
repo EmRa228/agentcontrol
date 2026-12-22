@@ -120,7 +120,14 @@ sync_main_branch() {
   fi
 
   if [[ -x "${INSTALL_DIR}/scripts/enable-caddy.sh" ]]; then
+    # Every panel update runs after the owner-approved reset; pass the
+    # resolved commit + job ID so enable-caddy.sh may perform the one-time
+    # isolation bootstrap. The helper itself is idempotent and still refuses
+    # to run for ordinary manual Caddy refreshes without both values.
+    BOOTSTRAP_TARGET="${AC_TARGET:-$(git rev-parse HEAD 2>/dev/null || true)}"
+    BOOTSTRAP_JOB="${AC_JOB_ID:-$(python3 -c 'import secrets; print(secrets.token_hex(16))')}"
     INSTALL_DIR="${INSTALL_DIR}" CONFIG_DIR="${CONFIG_DIR:-/etc/agentcontrol}" STATE_DIR="${STATE_DIR}" \
+      AC_TARGET="${BOOTSTRAP_TARGET}" AC_JOB_ID="${BOOTSTRAP_JOB}" \
       bash "${INSTALL_DIR}/scripts/enable-caddy.sh" >> "${LOG_FILE}" 2>&1 \
       || log "Could not enable the bundled Caddy layout"
   fi

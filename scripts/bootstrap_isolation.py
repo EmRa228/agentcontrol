@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """One-time, update-authorized migration to isolated systemd services.
 
-Invoked from scripts/enable-caddy.sh only while an explicitly requested panel
-rollout (AC_TARGET + AC_JOB_ID) is running. It backs up configuration/databases,
+Invoked from scripts/enable-caddy.sh only while a panel updater run passes a
+resolved commit target and job ID. It backs up configuration/databases,
 stops legacy OpenCode/Worker children in the panel cgroup, installs the three
 isolated units and enables AGENTCONTROL_UNITS for the following panel restart.
 Data and sessions are not deleted. Repeated calls are safe no-ops.

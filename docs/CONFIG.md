@@ -119,11 +119,11 @@ and drives monitor alerts. CLI: `scripts/backup.py run [--maintain|--verify-only
 `XRAY_CONFIG`, `XRAY_CLIENT_FILE`, `XRAY_STATUS_FILE`, `GIT_FETCH_TIMEOUT`,
 `NOTIFICATIONS_FILE`, `PANEL_DISABLE_BACKGROUND`, `AGENTCONTROL_UNITS` (`1` opts
 into independent systemd services for workers/OpenCode; drain legacy processes
-before enabling, or let one owner-approved targeted panel update bootstrap it
-with backup/stop/atomic flag via `scripts/bootstrap_isolation.py`),
-`AC_TARGET`/`AC_JOB_ID`/`AC_ISOLATED` (set by the panel for the isolated updater;
-target+job authorize the one-time isolation bootstrap), `AC_REVISION`/`AC_BINARY_HASH`
-(candidate staging checks).
+before enabling, or let one owner-approved panel update bootstrap it with
+backup/stop/atomic flag via `scripts/bootstrap_isolation.py`),
+`AC_TARGET`/`AC_JOB_ID`/`AC_ISOLATED` (set by the panel/updater;
+target+job authorize the one-time isolation bootstrap during panel updates),
+`AC_REVISION`/`AC_BINARY_HASH` (candidate staging checks).
 
 Fleet Worker variables (operator-only, not exposed through API): `MULTIUSER`
 (multi-user gate; default off; requires registry D1 and `0003_multiuser.sql`),

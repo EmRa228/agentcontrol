@@ -8,19 +8,21 @@ connects a local OpenCode watcher to Fleet tasks and device notifications.
 
 - **Panel update path:** route `POST /api/update/apply` (`panel/routes/system.py`) →
   `start_panel_update` (`app.py`) → `scripts/panel-update.sh` under `systemd-run`.
-  Updater passes `AC_TARGET` + `AC_JOB_ID`; target must match fetched
-  `origin/main`. Script resets hard, installs units, runs `enable-caddy.sh`,
-  restarts `agentcontrol`, verifies runtime SHA + job via
-  `scripts/verify_panel_update.py`, then rolls back to `PREV_SHA` on failure.
+  Fleet rollouts pass `AC_TARGET` + `AC_JOB_ID`; UI/manual updates resolve the
+  fetched `origin/main` SHA and generate a job ID after reset. Script resets
+  hard, installs units, runs `enable-caddy.sh` with those values, restarts
+  `agentcontrol`, verifies runtime SHA + job via
+  `scripts/verify_panel_update.py` when targeted, then rolls back to `PREV_SHA`
+  on failure.
 - **Isolation bootstrap:** `scripts/enable-caddy.sh` invokes
   `scripts/bootstrap_isolation.py` only when both `AC_TARGET` and `AC_JOB_ID` are
-  valid (owner-approved targeted rollout). Helper backs up env/units/DBs under
-  `state_dir/isolation-backup-*`, stops legacy panel-cgroup children, installs the
-  three isolated units, atomically sets `AGENTCONTROL_UNITS=1`, logs to
-  `state_dir/isolation-bootstrap.log`; repeated calls are no-ops. Omit target on a
-  manual update and legacy-drain guards still apply. Tests MUST mock
-  `stop_legacy_processes` and `subprocess.run` so they never signal the live
-  panel/agent cgroup.
+  valid (supplied by a panel updater run, including UI/manual updates). Helper
+  backs up env/units/DBs under `state_dir/isolation-backup-*`, stops legacy
+  panel-cgroup children, installs the three isolated units, atomically sets
+  `AGENTCONTROL_UNITS=1`, logs to `state_dir/isolation-bootstrap.log`; repeated
+  calls are no-ops. Direct `enable-caddy.sh` invocations without those env values
+  remain no-ops. Tests MUST mock `stop_legacy_processes` and `subprocess.run` so
+  they never signal the live panel/agent cgroup.
 - **Fleet rollouts:** `fleet/src/jobs.ts` resolves immutable `version.json` at
   `main` SHA, stores jobs in D1 (`REGISTRY=d1`), canary-first then up to 3 parallel.
   Protocol-2 targets without isolation are eligible for the one-time bootstrap.
