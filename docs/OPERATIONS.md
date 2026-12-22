@@ -47,7 +47,8 @@ The panel starts the updater outside its cgroup via `systemd-run`. Owner-approve
 UI, manual, and Fleet updates all run `panel-update.sh`; after resetting to the
 resolved commit, the script passes that SHA plus a job ID to `enable-caddy.sh`,
 so the updater runs `scripts/bootstrap_isolation.py` when the panel is not yet
-isolated. The helper backs up `/etc/agentcontrol/env`, unit files,
+isolated. Legacy updater scripts that only set `AC_ISOLATED=1` are also covered:
+`enable-caddy.sh` resolves the current checkout SHA and mints a job ID itself. The helper backs up `/etc/agentcontrol/env`, unit files,
 `state_dir/panel.db` and `sessions.db` under `state_dir/isolation-backup-*`,
 stops legacy workers/OpenCode in the panel cgroup (active OpenCode sessions are
 interrupted), installs the isolated units, atomically enables
