@@ -4,6 +4,49 @@ Host systemd only. Flask manages Cursor workers and proxies one shared OpenCode
 server. Optional Fleet is a Cloudflare Worker managing many panels. Agent Inbox
 connects a local OpenCode watcher to Fleet tasks and device notifications.
 
+## Project map (read once, saves searches)
+
+- **Panel update path:** route `POST /api/update/apply` (`panel/routes/system.py`) →
+  `start_panel_update` (`app.py`) → `scripts/panel-update.sh` under `systemd-run`.
+  Updater passes `AC_TARGET` + `AC_JOB_ID`; target must match fetched
+  `origin/main`. Script resets hard, installs units, runs `enable-caddy.sh`,
+  restarts `agentcontrol`, verifies runtime SHA + job via
+  `scripts/verify_panel_update.py`, then rolls back to `PREV_SHA` on failure.
+- **Isolation bootstrap:** `scripts/enable-caddy.sh` invokes
+  `scripts/bootstrap_isolation.py` only when both `AC_TARGET` and `AC_JOB_ID` are
+  valid (owner-approved targeted rollout). Helper backs up env/units/DBs under
+  `state_dir/isolation-backup-*`, stops legacy panel-cgroup children, installs the
+  three isolated units, atomically sets `AGENTCONTROL_UNITS=1`, logs to
+  `state_dir/isolation-bootstrap.log`; repeated calls are no-ops. Omit target on a
+  manual update and legacy-drain guards still apply. Tests MUST mock
+  `stop_legacy_processes` and `subprocess.run` so they never signal the live
+  panel/agent cgroup.
+- **Fleet rollouts:** `fleet/src/jobs.ts` resolves immutable `version.json` at
+  `main` SHA, stores jobs in D1 (`REGISTRY=d1`), canary-first then up to 3 parallel.
+  Protocol-2 targets without isolation are eligible for the one-time bootstrap.
+  `advance()` checks runtime/protocol/preflight/health and 3 stable samples over
+  30s. `GET /api/fleet/rollout/readiness` mirrors eligibility. Panel updates use
+  `version.json`; Fleet auto-deploys on `fleet/**` pushes. TOTP-enabled panels
+  reject legacy `X-Fleet-Password` (401 `totp_required`); owner must run Panel
+  updates from the signed-in dashboard.
+- **OpenCode releases:** `scripts/opencode-versions.sh` pins the official release
+  and x64/arm64 SHA256; `scripts/update-opencode.sh` stages official binary only
+  (no source patch/build). Compatibility workflow smokes x64+arm64 and commits
+  `scripts/opencode-verified.json` entries matching current `version.json` panel
+  version; push a version bump first, then wait for the bot catalog commit.
+  `panel/releases.py` `candidate()` = upgrade target; `current_release()` = already
+  installed verified entry; `/api/opencode/versions` returns `already_current`.
+  OpenCode update requires isolation + idle sessions and restarts only OpenCode.
+- **Frontend/UI:** Panel is `templates/index.html` + `static/panel.js` (external JS,
+  CSP). Fleet UI source is `fleet/ui/*`, bundled to `fleet/public/index.html` via
+  `npm --prefix fleet run build`; never edit generated HTML. Multi-user/SSE/WS
+  browser fixtures: `tests/{browser,multiuser,loopback}.mjs`.
+- **Test safety:** `tests/test_bootstrap_isolation.py` is mocked; never run helper
+  scripts with real env/state. Use `PANEL_DISABLE_BACKGROUND=1 STATE_DIR=$(mktemp -d)`.
+  For live checkout on an isolated host, do not restart panel or run helper
+  directly unless explicitly performing the rollout; OpenCode restart interrupts
+  active sessions. Keep private config/DBs/credentials out of Git and output.
+
 ## Work efficiently
 
 - Check `git status -sb` first. Preserve unrelated edits. Make the smallest

@@ -289,8 +289,10 @@ def api_opencode_versions():
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
     approved=releases.candidate(installed)
+    current_release=releases.current_release(installed)
     running=releases.runtime(CFG,serve_password_for_panel()) if installed else None
     eligible=bool(approved and running==web==installed and processes.enabled())
+    up_to_date=bool(current_release and running==web==installed)
     job=releases.status(STATE_DIR)
     patch_file = INSTALL_DIR / "scripts" / f"opencode-web-{latest}.patch"
     return jsonify(
@@ -301,8 +303,11 @@ def api_opencode_versions():
             "latest": latest or None,
             "patch_available": patch_file.is_file(),
             "update_available": releases.number(latest)>releases.number(installed),
-            'running':running,'verified':approved['version'] if approved else None,'eligible':eligible,
-            'reason_code':None if eligible else 'unverified' if not approved else 'preflight_required',
+            'running':running,
+            'verified':approved['version'] if approved else (current_release['version'] if current_release else None),
+            'already_current':up_to_date,
+            'eligible':eligible,
+            'reason_code':None if eligible else ('already_current' if up_to_date else ('unverified' if not approved else 'preflight_required')),
             'checked_at':float(checked) if checked else None,
             'job':{k:job.get(k) for k in ('id','version','stage','error_code','updated_at')},
         }

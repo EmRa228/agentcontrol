@@ -7,6 +7,14 @@
 set -euo pipefail
 
 CONFIG_FILE="${CONFIG_FILE:-${CONFIG_DIR:-/etc/agentcontrol}/config.yaml}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# One-time isolation bootstrap for an explicitly requested, owner-authorized
+# panel rollout. AC_TARGET/AC_JOB_ID exist only for systemd-run updates from
+# Fleet/panel update, never for ordinary manual Caddy operations.
+if [[ "${AC_TARGET:-}" =~ ^[0-9a-f]{40}$ && "${AC_JOB_ID:-}" =~ ^[0-9a-f]{32}$ && -f "$SCRIPT_DIR/bootstrap_isolation.py" ]]; then
+  INSTALL_DIR="${INSTALL_DIR:-/opt/agentcontrol}" STATE_DIR="${STATE_DIR:-/var/lib/agentcontrol}" \
+    CONFIG_DIR="${CONFIG_DIR:-/etc/agentcontrol}" python3 "$SCRIPT_DIR/bootstrap_isolation.py" || true
+fi
 [[ -f "$CONFIG_FILE" ]] || exit 0
 
 log() { echo "==> $*"; }

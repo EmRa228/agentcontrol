@@ -26,7 +26,7 @@
       list.innerHTML = ocUpdateState.servers.map(s => {
         const d = s.data || {};
         const ready = s.eligible && d.update_available && d.verified;
-        const reason = ready ? 'Ready to prepare when idle' : (s.eligible ? (d.update_available ? 'Compatible build not verified yet' : 'Already current') : String(s.reason || 'unavailable').replaceAll('_', ' '));
+        const reason = ready ? 'Ready to prepare when idle' : (s.eligible ? (d.update_available ? 'Compatible build not verified yet' : 'Already current') : (s.reason === 'already_current' ? 'Already current' : String(s.reason || 'unavailable').replaceAll('_', ' ')));
         const meta = [d.running && `running ${d.running}`, d.latest && `latest ${d.latest}`, d.verified && `verified ${d.verified}`].filter(Boolean).join(' · ');
         const job = d.job?.stage ? ` · ${String(d.job.stage).replaceAll('_', ' ')}${d.job.error_code ? ` (${d.job.error_code})` : ''}` : '';
         const checked = ocUpdateState.selected.has(s.id) && ready;

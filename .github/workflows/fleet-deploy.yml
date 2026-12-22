@@ -227,6 +227,11 @@ jobs:
           body="$(jq -nc --arg target "${GITHUB_SHA}" --arg request_id "$(openssl rand -hex 16)" '{target:$target,request_id:$request_id}')"
           status="$(curl -sS -o "$response" -w '%{http_code}' -X POST "${FLEET_URL%/}/api/fleet/update-all" \
             -H "X-Fleet-Password: ${FLEET_PASSWORD}" -H "Content-Type: application/json" --data "${body}")"
+          if [ "$status" = "401" ] && grep -q '"code"[[:space:]]*:[[:space:]]*"totp_required"' "$response"; then
+            echo "::warning title=Panel rollout needs dashboard::Fleet TOTP is enabled; complete Update all panels while signed in with password + TOTP"
+            printf '### Panel rollout\n- Status: **manual** — TOTP enabled; use Fleet dashboard Update all panels\n' >> "$summary"
+            exit 0
+          fi
           if [ "$status" != "202" ]; then
             detail="$(head -c 400 "$response" | tr '\n' ' ')"
             echo "::error title=Panel rollout rejected::Fleet returned HTTP ${status}: ${detail}"

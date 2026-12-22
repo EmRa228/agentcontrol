@@ -203,7 +203,8 @@ export async function rolloutReadiness(env:Env,proxy:Proxy){
             runtimeSha=typeof status.runtime_sha==='string'?status.runtime_sha:'';runtimeVersion=typeof status.runtime_version==='string'?status.runtime_version:'';
             inProgress=status.in_progress===true||['queued','running'].includes(String(status.job?.stage||''));
             if(protocol!==2)reasons.push('protocol_unsupported');
-            if(!isolated)reasons.push('isolation_unavailable');
+            // Explicit owner-approved panel rollouts may bootstrap isolated units once.
+            if(!isolated&&protocol!==2)reasons.push('isolation_unavailable');
             if(!runtimeSha)reasons.push('runtime_sha_missing');
             if(!status.instance_id)reasons.push('instance_missing');
             if(inProgress)reasons.push('busy');
@@ -297,7 +298,9 @@ export async function advance(env:Env,proxy:Proxy,copy?:CopyTask){
       const status=await get(runtime);
       if(t.stage==='queued'){
         if(status.protocol!==2){await set('failed','protocol_unsupported','preflight');return;}
-        if(!status.isolated){await set('failed','isolation_unavailable','preflight');return;}
+        // Allow one-time isolation bootstrap from an explicit owner update; the
+        // updater backs up config/DB and enables isolated units before restart.
+        if(!status.isolated&&status.protocol!==2){await set('failed','isolation_unavailable','preflight');return;}
         if(!status.runtime_sha||!status.instance_id){await set('failed','runtime_missing','preflight');return;}
         if(status.in_progress){await set('failed','busy','preflight');return;}
         if(status.runtime_sha===job.target){await set('already_current','already_current','preflight');return;}

@@ -48,3 +48,16 @@ class OfficialReleaseTests(unittest.TestCase):
                 self.assertTrue(opencode_panel.official_web_enabled())
                 self.assertEqual(opencode_panel.web_build_version(),'2.6.6')
                 self.assertFalse(opencode_panel.web_install_required({'state_dir':tmp}))
+
+class CurrentReleaseTests(unittest.TestCase):
+    def test_current_release_recognized_without_upgrade_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'scripts').mkdir();(root/'version.json').write_text('{"version":"1.0.0"}')
+            entry=dict(version='2.6.6',release_kind='official',source='anomalyco/opencode',revision='a'*40,
+                arch=releases.platform.machine(),panel='1.0.0',binary='b'*64,data_compatibility='same-schema',
+                rollback_from=['2.4.6'],approved=True,suspended=False)
+            (root/'scripts/opencode-verified.json').write_text(__import__('json').dumps({'releases':[entry]}))
+            with patch.object(releases,'ROOT',root):
+                self.assertIsNone(releases.candidate('2.6.6'))
+                self.assertEqual(releases.current_release('2.6.6')['version'],'2.6.6')
+                self.assertIsNone(releases.current_release('2.4.1'))

@@ -1903,6 +1903,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             latest: typeof body.latest === 'string' ? body.latest : '',
             verified: typeof body.verified === 'string' ? body.verified : '',
             update_available: body.update_available === true,
+            already_current: body.already_current === true,
             checked_at: typeof body.checked_at === 'number' ? body.checked_at : null,
             job: body.job && typeof body.job === 'object' ? {
               id: typeof body.job.id === 'string' ? body.job.id : '',

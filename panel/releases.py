@@ -39,6 +39,24 @@ def candidate(installed):
     except (OSError,ValueError,TypeError,KeyError):return None
 
 
+def current_release(installed):
+    """Catalog entry matching the already-installed version (not an upgrade)."""
+    if not number(installed): return None
+    try:
+        catalog=json.loads((ROOT/'scripts/opencode-verified.json').read_text())['releases']
+        panel=json.loads((ROOT/'version.json').read_text())['version']
+        for entry in catalog:
+            official=entry.get('release_kind')=='official'
+            if not (entry.get('version')==installed and entry.get('arch')==platform.machine()
+                    and entry.get('panel')==panel and entry.get('data_compatibility')=='same-schema'
+                    and entry.get('approved') is True and not entry.get('suspended')
+                    and re.fullmatch('[a-f0-9]{40}',entry.get('revision',''))
+                    and re.fullmatch('[a-f0-9]{64}',entry.get('binary',''))):continue
+            if official and entry.get('source') in (None,'anomalyco/opencode'):return entry
+            if not official and all(re.fullmatch('[a-f0-9]{64}',entry.get(k,'')) for k in ('web','patch')) and checksum(ROOT/f'scripts/opencode-web-{installed}.patch')==entry['patch']:return entry
+        return None
+    except (OSError,ValueError,TypeError,KeyError):return None
+
 def status(root):
     try:return json.loads((root/'opencode-job.json').read_text())
     except FileNotFoundError:return {}

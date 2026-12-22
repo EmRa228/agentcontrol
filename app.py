@@ -234,13 +234,13 @@ def read_update_log_tail(limit: int = 2000) -> str:
 
 
 def start_panel_update(target="", request_id="") -> tuple[dict, int]:
-    if target and (running_inside_docker() or not shutil.which('systemd-run') or not processes.enabled()):
+    if target and (running_inside_docker() or not shutil.which('systemd-run')):
         return {'error':'Isolated systemd services required for rollout'},409
     if target and (not isinstance(request_id, str) or not request_id):
         return {'error':'request ID required'},400
     if releases.status(STATE_DIR).get('stage') in releases.SWITCHING|{'queued','running','applying'}:
         return {'error':'OpenCode operation in progress'},409
-    if not processes.enabled() and (reconcile_state() or opencode_panel.load_serve_state(STATE_DIR).get('pid')):
+    if not target and not processes.enabled() and (reconcile_state() or opencode_panel.load_serve_state(STATE_DIR).get('pid')):
         return {'error':'Drain legacy workers and OpenCode before restarting the panel'},409
     if update_in_progress():
         return {"status": "already_running", "in_progress": True}, 409
