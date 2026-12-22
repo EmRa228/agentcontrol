@@ -12,7 +12,7 @@ Cloudflare-hosted **Fleet** dashboard.
 - Lists project folders under a configurable root (default `/root`)
 - **Start / Stop / Restart** a worker (`agentcontrol-<folder>`) and open Cursor
 - Project search, filters, sorting, git details, live worker logs (tail/download)
-- Shared **OpenCode serve** with a patched web UI at `/oc/` after sign-in
+- Shared **OpenCode serve** with the official bundled web UI proxied at `/oc/` after sign-in
 - Server stats, charts (live/1h/6h/24h/7d), per-project readiness
 - Optional **proxy pool** (xray) and **Cursor edge bridge** for restricted networks
 - **Password (Argon2) + optional TOTP**, server-side sessions, scoped API tokens
@@ -20,8 +20,8 @@ Cloudflare-hosted **Fleet** dashboard.
 - **HTTPS by default** — bundled Caddy behind a same-port front; HTTP redirects
 - **Public status page** (`/status`), Prometheus metrics (`/metrics`), audit log
 - **Admin terminal** in the browser (can be disabled in config)
-- **Fleet** — optional multi-server dashboard on Cloudflare Workers + KV, with
-  health badges, drift detection, down/recovery alerts and canary panel updates
+- **Fleet** — optional multi-server dashboard on Cloudflare Workers (KV + optional D1 registry/jobs + Durable Objects for Inbox), with
+  health badges, drift detection, down/recovery alerts, shared settings copy and canary panel/OpenCode rollouts
 
 ## Requirements
 
@@ -131,13 +131,16 @@ proxy, set `tls_cert_file` / `tls_key_file` instead. Details:
 ## OpenCode
 
 One shared `opencode serve` on loopback `4096`, opened per project from the panel
-(button → `/oc/?directory=…`). The binary and patched frontend are pinned (see
-`scripts/opencode-versions.sh`; currently OpenCode 2.4.6 + Bun 1.4.4) and installed
-on demand; check `/var/lib/agentcontrol/opencode-install.log` if it fails. Provider
-keys are managed in Settings → OpenCode; ChatGPT Plus/Pro uses OpenCode's headless
-OAuth flow. OpenCode V2 credentials live in `~/.local/share/opencode/opencode.db`
-(not the legacy `auth.json`), and can be copied between servers from Fleet Shared
-settings.
+(button → `/oc/?directory=…`). The bootstrap official release binary with its
+upstream bundled web UI is pinned in `scripts/opencode-versions.sh` (currently
+OpenCode 2.6.6; no source patch/frontend build) and installed/staged on demand;
+check `/var/lib/agentcontrol/opencode-install.log` if it fails. Verified upgrades
+(newer official releases; currently 2.6.7 for panel 1.19.5) are published by the
+compatibility workflow to `scripts/opencode-verified.json` and applied through
+the panel/Fleet; an installed verified release reports `already_current`. Provider keys are managed in Settings → OpenCode; ChatGPT
+Plus/Pro uses OpenCode's headless OAuth flow. OpenCode V2 credentials live in
+`~/.local/share/opencode/opencode.db` (not the legacy `auth.json`), and can be
+copied between servers from Fleet Shared settings.
 
 ## Backup
 
@@ -186,7 +189,8 @@ One dashboard for all servers, no central VPS. Deploy steps:
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | processes, auth, worker/OpenCode/Fleet flows |
 | [docs/SHARED_SETTINGS.md](docs/SHARED_SETTINGS.md) | Fleet Shared settings, OpenCode credential transfer, safety rules, troubleshooting |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | local dev, tests, release checklist |
-| [AGENTS.md](AGENTS.md) | guide for coding agents |
+| [docs/CODE_MAP.md](docs/CODE_MAP.md) | dense module/route/state/flow map for coding agents |
+| [AGENTS.md](AGENTS.md) | short always-read guide and safety contract for coding agents |
 
 ## License
 

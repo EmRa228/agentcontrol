@@ -23,14 +23,17 @@ Firewall: allow the public `port` (30228) and **80** for ACME HTTP-01. Keep
 
 ## Update
 
-Three equivalent paths (all run `scripts/panel-update.sh`):
+Three owner-approved update paths, with two different entrypoints:
 
-- UI **Update panel** / `POST /api/update/apply`
-- `sudo /opt/agentcontrol/bootstrap.sh` (fetch + reset + install)
-- Fleet **Update all panels** (explicit target selection + canary; see below)
+- UI **Update panel** / `POST /api/update/apply` → `scripts/panel-update.sh`
+- Fleet **Update all panels** (explicit target selection + canary; see below) →
+  `/api/update/apply {target, request_id}` → `scripts/panel-update.sh`
+- `sudo /opt/agentcontrol/bootstrap.sh` → fetch/reset current checkout +
+  `install.sh` (full host install; does not run the updater verification journal)
 
-`panel-update.sh` resolves a fetched `origin/main` commit and checks it equals
-the immutable `AC_TARGET` passed by Fleet/the panel before `git reset --hard`.
+For the first two, `panel-update.sh` resolves a fetched `origin/main` commit and
+checks it equals the immutable `AC_TARGET` passed by Fleet/the panel before
+`git reset --hard`.
 It installs/refreshes units (including backup verify timer), upgrades pip deps,
 refreshes backup timer drop-ins, runs `enable-caddy.sh`, restarts the unit, then
 verifies the **running process SHA**, matching durable job ID, updater lock PID
@@ -44,11 +47,12 @@ refresh Caddy/logrotate/fail2ban. A failure resets to the previous SHA and marks
 the job `rolled_back` or `failed`; it never deploys a different latest commit.
 
 The panel starts the updater outside its cgroup via `systemd-run`. Owner-approved
-UI, manual, and Fleet updates all run `panel-update.sh`; after resetting to the
-resolved commit, the script passes that SHA plus a job ID to `enable-caddy.sh`,
-so the updater runs `scripts/bootstrap_isolation.py` when the panel is not yet
-isolated. Legacy updater scripts that only set `AC_ISOLATED=1` are also covered:
-`enable-caddy.sh` resolves the current checkout SHA and mints a job ID itself. The helper backs up `/etc/agentcontrol/env`, unit files,
+UI and Fleet updates run `panel-update.sh`; after resetting to the resolved
+commit, the script passes that SHA plus a job ID to `enable-caddy.sh`, so the
+updater runs `scripts/bootstrap_isolation.py` when the panel is not yet isolated.
+Legacy updater scripts that only set `AC_ISOLATED=1` are also covered:
+`enable-caddy.sh` resolves the current checkout SHA and mints a job ID itself. The
+helper backs up `/etc/agentcontrol/env`, unit files,
 `state_dir/panel.db` and `sessions.db` under `state_dir/isolation-backup-*`,
 stops legacy workers/OpenCode in the panel cgroup (active OpenCode sessions are
 interrupted), installs the isolated units, atomically enables
@@ -330,7 +334,7 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | Update busy | PID in `state_dir/update.lock`; stale lock is ignored if the PID is gone |
 | Update fails | `update.log`; origin must reach `origin/main`; venv exists |
 | OpenCode button returns `install_required` repeatedly | `opencode-install.log`; needs GitHub + package registry; pinned version/build mismatch |
-| `/oc/` is blank | web build missing/mismatched; run `scripts/install-opencode.sh`; hard reload assets |
+| `/oc/` is blank | binary missing or OpenCode serve unhealthy; check `opencode-install.log`/`opencode-serve.log`, run `scripts/install-opencode.sh` if binary missing, hard reload; official releases use upstream bundled UI |
 | OpenRouter returns `401 No cookie auth credentials found` | Request had no `Authorization` header: active `openrouter` credential is missing from `~/.local/share/opencode/opencode.db` (restoring `auth.json` will not help after v1→v2 migration). Copy it via Fleet Shared settings or run `opencode auth export/import`/login against the panel's serve; verify with `opencode auth list --server http://127.0.0.1:4096`. |
 | Fleet Shared settings preview shows no credentials | Source/target `opencode serve` is down or its `/api/credential` API failed; check `opencode_credentials_error` warning, port 4096, `state_dir/opencode-serve.log`, `systemctl status agentcontrol`. |
 | Fleet sync succeeded but target still uses old provider key/OAuth | Credential was inactive on source, activation failed (`results[].body.errors`), or OpenCode serve needs refresh/restart; check target `opencode auth list` and DB credential `active`. |
@@ -351,19 +355,24 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   `fail2ban-client status agentcontrol`.
 - Prefer scoped API tokens (Settings → API tokens) for Fleet/automation instead of
   the panel password.
-- OpenCode updates: `scripts/update-opencode.sh --check` only reports upstream;
-  `--version X --dry-run` is a CI compatibility build; `--version X --stage
-  EMPTY_DIR` builds a candidate without touching the active pair. Activation
-  requires a reviewed matching entry in `scripts/opencode-verified.json`
-  (version, revision, arch, panel version, binary/web/patch SHA-256,
-  `same-schema`, `approved`). The UI exposes only that approved target and
-  shows Running / Latest verified / Upstream / Last checked. An already-installed
-  verified release is reported as `already_current` (UI: Already current), not
-  `unverified`, and is not offered as an upgrade. Apply waits for no
-  active sessions (`session/active` and PTY checks), snapshots OpenCode data in a
-  quiescent state, switches the single `oc-releases/current` pointer atomically,
-  restarts only the OpenCode service, verifies live version/API/web and rolls
-  back on failure. Active sessions are never killed to force an update.
+- OpenCode updates: `scripts/opencode-versions.sh` pins the bootstrap official
+  release and x64/arm64 binary SHA-256 (currently `2.6.6`); `scripts/update-opencode.sh
+  --check` only reports upstream, `--version X --dry-run` validates a candidate
+  without touching active binaries, and `--version X --stage EMPTY_DIR` stages
+  the official binary (upstream bundles its own web UI; no source patch/rebuild).
+  Activation requires a reviewed matching entry in
+  `scripts/opencode-verified.json` (`release_kind: "official"` with revision,
+  arch, panel version, binary SHA-256, `same-schema`, `approved`, `rollback_from`;
+  legacy entries additionally require web/patch digests). The compatibility
+  workflow smokes x64+arm64 and bot-commits catalog entries matching the current
+  panel version. The UI exposes only that approved target and shows Running /
+  Latest verified / Upstream / Last checked. An already-installed verified release
+  is reported as `already_current` (UI: Already current), not `unverified`, and is
+  not offered as an upgrade. Apply waits for no active sessions (`session/active`
+  and PTY checks), snapshots OpenCode data in a quiescent state, switches the
+  single `oc-releases/current` pointer atomically, restarts only the OpenCode
+  service, verifies live version/API/web and rolls back on failure. Active
+  sessions are never killed to force an update.
 - `agentcontrol-maintenance.timer` runs daily at 04:00: retention, `/etc` + SQLite
   backups (`state_dir/backups`), verified-build cleanup guarded by the update
   lock, disk/cert/version alerts. Its version notice only reports upstream; it
@@ -461,12 +470,12 @@ Known operational constraints: sessions are matched to allowed panel project
 directories (`scan_root`/`list_folders`), Cursor workers report end-of-task as
 unsupported because there is no verified task outcome API, and WebPush delivery
 is at-least-once across provider timeouts (use stable tags and Inbox state).
-OpenCode `2.4.6` is pinned while the local built web assets may report `2.4.1`;
-the watcher negotiates via `/api/info` and the documented V2 event schema and does
-not force an upgrade. OpenCode intentionally persists unsent per-session drafts
-(text and attachments) in browser storage; once the composer toolbar is visible
-they can be sent or removed, and notification deep links open that same session
-with its existing timeline and draft.
+Official OpenCode releases use the upstream bundled web UI (no local source
+patch/build); the watcher negotiates via `/api/info` and the documented V2 event
+schema and does not force an upgrade. OpenCode intentionally persists unsent
+per-session drafts (text and attachments) in browser storage; once the composer
+toolbar is visible they can be sent or removed, and notification deep links open
+that same session with its existing timeline and draft.
 
 ## Multi-user Fleet (phase 3, opt-in)
 
@@ -598,10 +607,15 @@ OpenCode releases are staged as the official binary only by
 `scripts/update-opencode.sh` (`--check`, `--version X --dry-run`, `--stage`).
 No upstream source patch or web rebuild is used. The served `/oc/` prefix is
 removed once by the Flask proxy so the official bundled UI and API work behind
-the existing panel authentication. Catalog entries with
+the existing panel authentication. `scripts/opencode-versions.sh` currently pins
+bootstrap official `2.6.6`; `.github/workflows/opencode-compatibility.yml` smokes
+both arches and publishes `scripts/opencode-verified.json` entries for the current
+panel version (catalog currently includes `2.6.7` for panel `1.19.5`) (falling back to GitHub `releases/latest` redirect and published
+`SHA256SUMS` when shared-runner API quota is exhausted). Catalog entries with
 `release_kind: "official"` require the binary hash and immutable revision; they
 do not require `web`/`patch` hashes. Legacy catalog entries remain accepted for
-rollback.
+rollback; an installed verified entry reports `already_current` rather than
+`unverified`.
 
 Owners get a once-per-day aggregated update notice in Fleet; actions in the
 Update OpenCode dialog require explicit selection. The panel exposes durable

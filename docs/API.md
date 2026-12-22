@@ -52,13 +52,13 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | POST | `/api/start/<name>` | session/header | start worker |
 | POST | `/api/restart/<name>` | session/header | stop + start |
 | POST | `/api/stop/<name>` | session/header | Stop worker and wait for confirmed exit |
-| POST | `/api/hide/<name>` | session/header | write `.agentcontrol-ignore` |
+| POST | `/api/hide/<name>` | session/header | stop worker if running, write `.agentcontrol-ignore` |
 | POST | `/api/projects/touch/<name>` | session/header | bump recent activity |
 | GET | `/api/ready/<name>` | session/header | readiness probe; 409 when Cursor disabled |
 | GET | `/api/projects/<name>/details` | session/header | git branch/dirty/ahead-behind + worker details |
 | GET | `/api/logs/<name>` | session/header | `?tail=&bytes=&q=` worker log tail |
 | GET | `/api/logs/<name>/download` | session/header | download worker log |
-| POST | `/api/hide/<name>`, `/api/unhide/<name>` | session/header | hide/restore a project |
+| POST | `/api/unhide/<name>` | session/header | remove `.agentcontrol-ignore` |
 | GET | `/api/hidden` | session/header | hidden projects |
 | GET/POST | `/api/settings/flags` | admin | boolean integration flags; GET/POST return effective flags |
 | GET | `/api/status` | session/header | workers + effective config |
@@ -72,8 +72,10 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | GET | `/api/notifications/history` | admin | recent notification deliveries |
 | POST | `/api/notifications/test` | admin | `{channel}` test send |
 | GET | `/api/agent/status`, `POST /api/agent/update` | admin | agent CLI version/update |
-| GET | `/api/opencode/versions` | session/header | installed/web/pinned/latest |
-| POST | `/api/opencode/update`, `/api/opencode/restart` | admin | run update pipeline / restart serve |
+| GET | `/api/opencode/versions` | session/header | installed/web/running/latest, verified, eligible, `already_current`, reason/job (`?refresh=1` refreshes upstream latest) |
+| POST | `/api/opencode/update` | admin | prepare/apply an explicitly approved compatible release (official or legacy catalog entry); never auto-applies an unverified release |
+| GET/POST | `/api/opencode/schedule` | session/header | idle-safe standalone update schedule (`{version,due_at}` or `{cancel:true}`); monitor triggers existing release service |
+| POST | `/api/opencode/restart` | admin | restart only shared OpenCode serve under exclusive lock |
 | GET | `/api/openapi.json` | open | route list/schema |
 | GET | `/api/public/status`, `/status` | open | read-only status page |
 | GET | `/metrics` | token or loopback | Prometheus text (public if `metrics_public`) |
@@ -95,12 +97,13 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | GET | `/api/opencode/status` | session/header | serve + install state |
 | POST | `/api/opencode/ensure` | session/header | start serve |
 | GET/POST | `/api/opencode/install` | session/header | async install/build |
-| GET | `/api/opencode/versions` | session/header | binary/web/pin/running/verified/eligible/check time and durable job |
-| POST | `/api/opencode/update` | admin | prepare/apply an explicitly approved compatible pair |
+| GET | `/api/opencode/versions` | session/header | installed/web/running/latest, verified, eligible, `already_current`, reason/job; `?refresh=1` refreshes upstream latest |
+| POST | `/api/opencode/update` | admin | prepare/apply an explicitly approved compatible release (official or legacy catalog entry); never auto-applies an unverified release |
+| GET/POST | `/api/opencode/schedule` | session/header | idle-safe standalone update schedule (`{version,due_at}` or `{cancel:true}`); monitor triggers existing release service |
 | POST | `/api/opencode/restart` | admin | restart only the isolated OpenCode service under the shared lock |
 | POST | `/api/opencode/open/<name>` | session/header | ensure serve + launch path |
-| GET | `/api/settings/totp` | session/header | TOTP status |
-| POST | `/api/settings/totp/{begin,enable,rotate,disable}` | session/header | TOTP lifecycle |
+| GET | `/api/settings/totp` | session/header | TOTP state/status |
+| POST | `/api/settings/totp/{begin,enable,rotate,disable}` | session/header | TOTP lifecycle (enable/disable/rotate revoke sessions) |
 | GET | `/api/settings/sync` | admin | full OpenCode settings + credentials blob; `?capabilities=1` returns `{version,enabled}` without secrets |
 | POST | `/api/settings/sync` | admin | apply selected OpenCode settings/credentials (`applied`/`errors`); optional `request_id` (32 hex) makes retries idempotent and skips already-applied components/restart; same ID with different payload returns 409 |
 | GET/POST | `/api/opencode/model-store` | session/header | model favorites/recent store (browser merge) |
@@ -111,7 +114,7 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | POST | `/api/backup/test-alert` | admin | force a `backup` event through channels |
 | GET | `/api/update/check` | session/header | compare with GitHub version |
 | GET | `/api/update/status` | session/header | local/remote/log; `?runtime=1` returns process SHA, instance ID, version and durable job (internal updater check additionally requires the 0600 token header, loopback, `internal=1`, matching `job_id` and live `updater_pid`) |
-| POST | `/api/update/apply` | admin | legacy simple update or `{target, request_id}` immutable isolated rollout |
+| POST | `/api/update/apply` | admin | empty body = UI/manual update; `{target, request_id}` = targeted Fleet rollout; updater runs outside panel cgroup and on current code bootstraps isolation automatically (`AC_ISOLATED` fallback covers legacy updater env) |
 | GET | `/api/fleet/bundle` | session/header | trimmed Fleet payload including per-server `features` |
 | GET | `/api/fleet/sso?token=` | **open** (single-use) | consume launch token |
 | GET | `/api/caddy/allow?domain=` | loopback only | On-Demand TLS approval |
@@ -124,11 +127,22 @@ Notes:
 
 - `<name>` is a direct child folder name; `/` and `.`/`..` are rejected.
 - Errors are `{"error": "message"}` with 4xx/5xx; OpenCode install uses
-  `409 {"status":"install_required"}` (only when the binary or web build is
-  missing — a version difference from the pin is an optional upgrade offer via
-  `/api/opencode/versions` + `/api/opencode/update`).
-- `/api/fleet/sso` token TTL is 180 s and single use; when TOTP is enabled the
-  endpoint redirects to `/` instead of creating a session.
+  `409 {"status":"install_required"}` only when the managed binary/web pair is
+  missing. A different installed version is not forced to downgrade; official
+  upgrades are offered only when `candidate()` finds an approved catalog entry
+  matching current panel version/architecture/rollback compatibility.
+- `GET /api/opencode/versions` returns `already_current: true` + `reason_code:
+  "already_current"` for an installed verified release (UI **Already current**),
+  distinct from `unverified`. Official entries are published by the compatibility
+  workflow; legacy entries require web/patch digests.
+- `/api/fleet/sso` consumes a one-time launch token (60 s runtime TTL) and signs
+  the browser in; with TOTP enabled it redirects to `/` unless
+  `opencode_sso_with_totp` is true (default). Scoped multi-user entries use the
+  separate `/api/fleet/scoped-launch/*` endpoints and `ac_scoped` cookie.
+- Panel `/api/update/apply` with empty body is allowed on current non-isolated
+  code; the updater bootstraps isolation. Panels older than 1.19.3 (v1.18.0)
+  reject the request before the updater runs and require one local root bootstrap;
+  this cannot be fixed remotely by a new release.
 
 ## Shared settings sync contract (OpenCode only)
 
@@ -206,7 +220,7 @@ passwords or credential secret values.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/version` | open; active Fleet UI version from KV |
+| GET | `/api/version` | open; active Fleet UI version (KV/bundled) |
 | GET | `/api/update/check` | open; compare local vs GitHub |
 | POST | `/api/login` | open; `{password, totp?}` or TOTP step `{login_token, totp}` → session cookie |
 | POST | `/api/login/totp` | complete TOTP login with `{login_token, totp}` |
@@ -232,9 +246,15 @@ passwords or credential secret values.
 | GET | `/api/fleet/:sid/ready/:project` | readiness |
 | GET/POST | `/api/fleet/:sid/opencode-install` | install OpenCode |
 | POST | `/api/fleet/:sid/opencode/:project` | open OpenCode (returns `fleet_opencode_url`) |
-| GET/POST | `/api/notifications` | Fleet alert config (webhook/telegram, threshold) |
+| GET/POST | `/api/notifications` | Fleet alert config (webhook/telegram, threshold); history/test endpoints below |
 | POST | `/api/notifications/test` | send a test alert |
 | GET | `/api/fleet/health/:id` | hourly health history samples |
+| GET/POST | `/api/fleet/config` | Fleet-level Cursor integration switch (default off) and config; changing does not kill workers |
+| GET | `/api/fleet/opencode/readiness` | read-only OpenCode eligibility snapshot / per-server versions status |
+| GET/POST/DELETE | `/api/fleet/opencode/schedule` | list/enqueue durable sequential OpenCode canary plan; DELETE returns guidance to cancel via job ID (cancel queued targets via jobs endpoint) |
+| POST | `/api/fleet/:sid/opencode/update` | proxy OpenCode prepare/apply for one server (admin/role-gated, paused rejected) |
+| GET/POST | `/api/fleet/:sid/opencode/schedule` | read/set standalone panel OpenCode schedule |
+| GET | `/api/fleet/rollout/readiness` | read-only D1 migration/release/per-server rollout eligibility and reasons |
 | GET/POST | `/api/fleet/settings` | deprecated legacy saved entries (kept for compatibility; not used by UI) |
 | DELETE | `/api/fleet/settings/:key` | delete a shared entry |
 | GET | `/api/fleet/settings/preview?server=:id` | metadata of transferable OpenCode items/credentials (no secrets) |
@@ -242,21 +262,26 @@ passwords or credential secret values.
 | POST | `/api/fleet/settings/transfer` | direct copy to explicit targets; optional `request_id` (32 hex) is forwarded to targets for idempotent retry; max 3 inline, larger selection requires encrypted D1 job and returns 202; per-target `step`/`code`/`retryable` classify status |
 | POST | `/api/fleet/settings/pull` | deprecated legacy encrypted KV entry (never auto-deleted) |
 | POST | `/api/fleet/settings/push` | deprecated legacy saved-entry push |
-
 | GET | `/api/fleet/jobs` | recent durable job summaries |
-| GET/DELETE | `/api/fleet/jobs/:id` | job and target states / cancel only queued targets |
-| GET | `/api/fleet/server/:id` (refresh) | read outside request for long operations |
-| GET/POST | `/api/fleet/settings/transfer` | large jobs read fresh source on each batch and stop on change (no secrets in job) |
+| GET/DELETE | `/api/fleet/jobs/:id` | job and target states / cancel only queued targets (never cancels active/completed) |
+| GET | `/api/fleet/server/:id` (refresh) | single-server refresh outside long request (optional `?persist=1`) |
+| POST | `/api/servers/touch` | bump server `lastAccessedAt` |
+| GET/POST/DELETE | `/api/fleet/roles`, `/api/fleet/users*`, `/api/fleet/audit` | multi-user management/audit (Owner-only; details in Multi-user section) |
+| GET/POST | `/api/me*`, `/api/login*`, `/api/invite*`, `/api/bootstrap`, `/api/auth/device/*` | multi-user auth/device routes (details below) |
 
-Storage is opt-in via `REGISTRY` (`kv` default, `freeze`, `d1`, `rotate`) and a D1
-`DB` binding. Fleet write API calls enforce same-origin checks. Static: `/`,
-`/index.html`, `/version.json` from the built single-file artifact.
+Storage is selected via `REGISTRY` (`kv` legacy default, `d1`, `freeze`, `rotate`)
+with a D1 `DB` binding; `jobs`/rollouts/copy require `d1`. Inbox defaults to
+Durable Objects (`INBOX_STORE` + `INBOX_SCHEDULER`) with optional independent
+`INBOX_DB`. Fleet write API calls enforce same-origin checks. Static `/`,
+`/index.html`, `/version.json` come from the built single-file artifact or KV UI
+cache; missing registry/key/schema fails closed.
 
 ## Error contract
 
 - Panel: JSON `{"error": "..."}`. Fleet transparently forwards upstream status/body
   and adds `fleet_opencode_url` / `fleet_panel_url` for OpenCode launches.
-- No versioned API prefix and no OpenAPI schema; treat these paths as the contract
+- Panel routes are also exposed under `/api/v1/*` aliases (except WebSockets).
+  Fleet has no versioned prefix/OpenAPI schema; treat these paths as the contract
   and update this file with any change.
 
 ## Agent Inbox (Fleet + panel)

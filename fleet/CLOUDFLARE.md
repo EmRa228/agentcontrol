@@ -252,25 +252,31 @@ source pairing/push subscription storage; missing VAPID keys disable Push
 cleanly without breaking the rest of Fleet.
 
 
-## 2026-12 efficiency and quota guard
+## Current polling and quota guards
 
-Fleet now treats Cloudflare Free limits as shared daily caps: target normal
-forecast <=20% of each meter and Fleet alone <=10%. Official references and
-per-invocation limits are summarized in `docs/ac-handoff/EVIDENCE.md`. Continuous
-idle polling is removed: panel watcher presence is event-driven, Fleet Inbox
-presence is sent only on visibility/focus transitions, Inbox reconciles every
-10 minutes with healthy WebSocket (3 minutes fallback), version checks every
-5 minutes max while visible, and panel update checks every 30 minutes. Hourly
-health samples are stored in the state value (one KV put instead of two);
-legacy history keys remain readable and are not rewritten on new samples.
-`python3 docs/ac-handoff/budget.py` prints a scenario estimate; it is not
-billing data. The production activation gate is a measured 24h sample against
-account counters and staging D1/DO row counts before `REGISTRY=d1`.
+Cloudflare Free quotas are shared daily caps; treat normal forecast as a small
+fraction of each meter and measure the account counters before enabling D1/DO on
+a new account. Implemented guards:
 
-Normal deploys resolve an existing D1 or create the named database only when
-the existing token has D1 permission; missing permission keeps the current
-mode. `fleet-d1.yml` is manual: `provision` creates/applies schema, `activate`
-runs freeze/verify/apply under the existing cron lock, verifies copied row
-counts, switches `REGISTRY=d1`, and persists only the non-secret mode in
-`wrangler.jsonc`. A deploy with `REGISTRY=d1` but no resolvable binding fails
-closed instead of reverting to KV.
+- Visible Fleet UI samples one server every 60 seconds and runs a full snapshot
+  only on explicit Refresh; hidden tabs pause polling. Inbox `presence` is sent
+  on visibility/focus transitions, not on an idle timer. Inbox reconciles every
+  10 minutes with a healthy WebSocket (3-minute fallback); Fleet UI version
+  checks run at most every 5 minutes while visible, and panel update checks every
+  30 minutes/6 hours by configuration.
+- Hourly health samples are stored in the per-server state value (one KV put
+  instead of separate history keys); legacy history keys remain readable and are
+  not rewritten on new samples.
+- D1 mode uses row revisions and leased jobs instead of rewriting the full KV
+  server list on every touch; KV still stores UI/snapshot/alerts. Inbox state is
+  in Durable Objects (or optional `INBOX_DB`) and is never treated as KV data.
+- Deploy workflow resolves an existing D1 or creates the named database only
+  when the existing token has D1 permission; missing permission keeps the
+  current mode and a deploy with `REGISTRY=d1` but no resolvable binding fails
+  closed instead of reverting to KV. The deploy applies idempotent registry
+  migrations `0001`–`0003` when a binding is resolvable.
+- `fleet-d1.yml` is manual: `provision` creates/applies schema; `activate` runs
+  freeze/verify/apply under the existing cron lock, verifies copied row counts,
+  switches `REGISTRY=d1`, and persists only the non-secret mode in
+  `wrangler.jsonc`. Keep a measured 24-hour account-counter sample and staging
+  D1/DO row-count check before enabling D1 on a new account.

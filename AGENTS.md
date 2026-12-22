@@ -4,64 +4,91 @@ Host systemd only. Flask manages Cursor workers and proxies one shared OpenCode
 server. Optional Fleet is a Cloudflare Worker managing many panels. Agent Inbox
 connects a local OpenCode watcher to Fleet tasks and device notifications.
 
+**Read `docs/CODE_MAP.md` for the full module/route/state map and exact flow
+chains; use it as a router instead of reading the whole repo.** It is dense by
+design and current against `1.19.5` (trust `version.json`). `AGENTS.md` is the
+short always-read contract; `docs/*.fa.md` are historical reports, not current
+instructions.
+
 ## Project map (read once, saves searches)
 
-- **Panel update path:** route `POST /api/update/apply` (`panel/routes/system.py`) →
-  `start_panel_update` (`app.py`) → `scripts/panel-update.sh` under `systemd-run`.
-  Fleet rollouts pass `AC_TARGET` + `AC_JOB_ID`; UI/manual updates resolve the
-  fetched `origin/main` SHA and generate a job ID after reset. Script resets
-  hard, installs units, runs `enable-caddy.sh` with those values, restarts
-  `agentcontrol`, verifies runtime SHA + job via
+- **Panel update path:** route `POST /api/update/apply` (`panel/routes/system.py`)
+  → `start_panel_update` (`app.py`) → `scripts/panel-update.sh` under `systemd-run`.
+  Fleet rollouts pass immutable `AC_TARGET` + `AC_JOB_ID`; UI/manual updates
+  resolve fetched `origin/main` and generate a job ID after reset. Script resets
+  hard, installs units/deps, runs `enable-caddy.sh` with those values, restarts
+  `agentcontrol`, verifies running process SHA + job via
   `scripts/verify_panel_update.py` when targeted, then rolls back to `PREV_SHA`
-  on failure.
+  on failure. `bootstrap.sh` is the install path (`fetch/reset` + `install.sh`),
+  not `panel-update.sh`.
 - **Isolation bootstrap:** `scripts/enable-caddy.sh` invokes
   `scripts/bootstrap_isolation.py` only during a panel updater run: newer
   updaters pass `AC_TARGET` + `AC_JOB_ID`; legacy updaters set `AC_ISOLATED=1`,
-  from which `enable-caddy.sh` resolves the just-reset commit and mints a job ID.
-  Helper backs up env/units/DBs under `state_dir/isolation-backup-*`, stops
-  legacy panel-cgroup children, installs the three isolated units, atomically
-  sets `AGENTCONTROL_UNITS=1`, logs to `state_dir/isolation-bootstrap.log`;
-  repeated calls are no-ops. Direct `enable-caddy.sh` invocations without those
-  updater env values remain no-ops. Tests MUST mock `stop_legacy_processes` and
-  `subprocess.run` so they never signal the live panel/agent cgroup.
-- **Fleet rollouts:** `fleet/src/jobs.ts` resolves immutable `version.json` at
-  `main` SHA, stores jobs in D1 (`REGISTRY=d1`), canary-first then up to 3 parallel.
-  Protocol-2 targets without isolation are eligible for the one-time bootstrap.
-  `advance()` checks runtime/protocol/preflight/health and 3 stable samples over
-  30s. `GET /api/fleet/rollout/readiness` mirrors eligibility. Panel updates use
-  `version.json`; Fleet auto-deploys on `fleet/**` pushes. TOTP-enabled panels
-  reject legacy `X-Fleet-Password` (401 `totp_required`); owner must run Panel
-  updates from the signed-in dashboard.
-- **OpenCode releases:** `scripts/opencode-versions.sh` pins the official release
-  and x64/arm64 SHA256; `scripts/update-opencode.sh` stages official binary only
-  (no source patch/build). Compatibility workflow smokes x64+arm64 and commits
-  `scripts/opencode-verified.json` entries matching current `version.json` panel
-  version; push a version bump first, then wait for the bot catalog commit.
-  `panel/releases.py` `candidate()` = upgrade target; `current_release()` = already
-  installed verified entry; `/api/opencode/versions` returns `already_current`.
-  OpenCode update requires isolation + idle sessions and restarts only OpenCode.
-- **Frontend/UI:** Panel is `templates/index.html` + `static/panel.js` (external JS,
-  CSP). Fleet UI source is `fleet/ui/*`, bundled to `fleet/public/index.html` via
-  `npm --prefix fleet run build`; never edit generated HTML. Multi-user/SSE/WS
-  browser fixtures: `tests/{browser,multiuser,loopback}.mjs`.
-- **Test safety:** `tests/test_bootstrap_isolation.py` is mocked; never run helper
-  scripts with real env/state. Use `PANEL_DISABLE_BACKGROUND=1 STATE_DIR=$(mktemp -d)`.
-  For live checkout on an isolated host, do not restart panel or run helper
-  directly unless explicitly performing the rollout; OpenCode restart interrupts
-  active sessions. Keep private config/DBs/credentials out of Git and output.
+  so the hook resolves the just-reset HEAD and mints a job ID. Direct
+  `enable-caddy.sh` calls without those env values stay no-ops. Helper backs up
+  env/units/DBs under `state_dir/isolation-backup-*`, stops legacy panel-cgroup
+  children, installs the three isolated units, atomically sets
+  `AGENTCONTROL_UNITS=1`, logs `state_dir/isolation-bootstrap.log`; repeated
+  calls are no-ops. Tests MUST mock `stop_legacy_processes` and `subprocess.run`
+  so they never signal the live panel/agent cgroup. Panels older than 1.19.3
+  (e.g. v1.18.0) reject update before the updater runs; they need one local root
+  bootstrap/update to receive current code (see `docs/OPERATIONS.md`).
+- **Fleet:** `fleet/src/index.ts` owns Worker routes/auth/proxy; `registry.ts`
+  handles KV vs D1 (`REGISTRY=d1` + `DB`, migrations `0001`–`0003`); `jobs.ts`
+  owns durable canary rollouts (`POST /api/fleet/update-all`), OpenCode sequential
+  plans and large settings copies; `index.ts` + `inbox.ts`/`inbox_store.ts` own
+  Agent Inbox (Durable Objects default, optional `INBOX_DB`); `identity.ts` +
+  `multi_http.ts` own opt-in multi-user (`MULTIUSER=1`). TOTP-enabled panels
+  reject legacy `X-Fleet-Password` (`401 totp_required`); owner runs signed-in
+  dashboard updates. `fleet/CLOUDFLARE.md` documents quota/polling rules.
+- **OpenCode releases:** `scripts/opencode-versions.sh` pins the bootstrap
+  official release (currently 2.6.6) + x64/arm64 SHA-256; `scripts/update-opencode.sh`
+  stages the official binary only (upstream bundled web UI, no source patch or
+  rebuild). `.github/workflows/opencode-compatibility.yml` smokes both arches and
+  bot-commits `scripts/opencode-verified.json` entries matching current
+  `version.json` panel version (`release_kind: "official"`); the catalog may
+  publish newer verified releases (currently 2.6.7 for panel 1.19.5). `panel/releases.py`
+  `candidate()` = upgrade target; `current_release()` = already-installed verified
+  entry; `/api/opencode/versions` exposes `already_current` (UI **Already
+  current**, not `unverified`). Apply/schedule requires isolation + idle sessions
+  and restarts only OpenCode; journal/rollback in `opencode-job.json`.
+- **Panel UI:** `templates/index.html` + external `static/panel.js` (CSP, delegated
+  `data-action`, `TEMPLATES_AUTO_RELOAD` + no-store). **Fleet UI:** edit
+  `fleet/ui/*`, bundle to `fleet/public/index.html` via
+  `npm --prefix fleet run build`; never edit generated HTML. Browser fixtures:
+  `tests/{browser,multiuser,loopback}.mjs` with `BROWSER_DEPS=/tmp/ac-browser`
+  (Playwright/Chromium).
+- **Core subsystems:** worker lifecycle (`app.py` + `panel/workers.py` +
+  `scripts/service-exec.py`); OpenCode serve/proxy/credentials
+  (`opencode_panel.py` + `panel/routes/opencode.py`); Shared settings sync
+  (`fleet/ui/copy.js` → `fleet/src/{index,settings,capabilities,jobs}.ts` →
+  `routes/settings.py` → `opencode_panel.py`); Inbox local watcher
+  (`panel/agents/*` + `scripts/agent-inbox.py`) and Fleet hub
+  (`fleet/src/{inbox,inbox_store,device,webpush}.ts`); backup/health/notify
+  (`panel/{backup_config,backup_files,health,metrics,monitor,notify,db}.py`,
+  `scripts/backup.py`, `scripts/maintenance.py`); multi-user ownership
+  (`panel/ownership.py`, `routes/scoped.py`, `fleet/src/identity.ts`).
+- **Test safety:** use `PANEL_DISABLE_BACKGROUND=1 STATE_DIR="$(mktemp -d)"` for
+  panels; never run helper/updater scripts or real migration against live
+  config/state. Keep private config/DBs/credentials out of Git and output. On the
+  live host do not restart panel/OpenCode or run bootstrap unless explicitly
+  performing that rollout; active sessions are interrupted.
 
 ## Work efficiently
 
-- Check `git status -sb` first. Preserve unrelated edits. Make the smallest
-  correct change; start once you have enough context. No unsolicited refactors.
-- Pick one row below. Search the named files for a route, symbol or DOM id;
-  read only matching sections. Batch independent reads. For depth, search
-  headings (`rg -n '^##' docs/OPERATIONS.md`) then read one relevant section.
-- Avoid generated HTML, lockfiles, vendor trees and versioned patches in broad
-  searches. `docs/*.fa.md` are historical plans/reports, not current instructions.
-- Run targeted checks; broaden for shared code, security, migrations and critical
-  paths. Review the final diff once. Repeat only after changes or failures.
-  Report actual checks, failures and remaining risks; stop when criteria are met.
+- Check `git status -sb` first. Preserve unrelated edits (including known local
+  ignored/untracked files); stage explicit paths only. Make the smallest correct
+  change; reuse existing helpers; no unsolicited refactors.
+- Pick the owning row below, then use `docs/CODE_MAP.md` for modules/flows or
+  `rg -n` for the named symbol/route. Read only matching sections. Search headings
+  with `rg -n '^#'` before reading a long doc.
+- `docs/*.fa.md` are historical plans/reports, not current instructions (local
+  ignored handoff notes are also not source of truth). Avoid broad searches in
+  generated HTML, lockfiles, vendor trees, `.opencode-web-builds`, and versioned
+  legacy patches.
+- Run targeted checks first; broaden for shared code, auth/security, migrations,
+  update/bootstrap, OpenCode releases, and Fleet storage. Report actual checks,
+  failures, and remaining risks; stop when criteria are met.
 
 ## Task → entry points → checks
 
@@ -70,51 +97,69 @@ Python test names omit `tests/test_` and `.py`. Fleet checks are below.
 
 | Task | Start here, follow only the affected layer | Checks / deeper reference |
 |---|---|---|
+| Need orientation / module map | `docs/CODE_MAP.md`; `version.json`, `git status` | `docs/ARCHITECTURE.md` |
 | Panel request, login, permissions | `app.py` hooks → `routes/{auth,_live}.py`, `panel/security.py`, `panel_{sessions,totp}.py` | `security`, `panel_totp`, `web_routes`; `docs/API.md` |
 | Panel UI | `templates/index.html` + `static/panel.js` | `web_routes`, `tests/browser.mjs` |
 | Cursor lifecycle, git, networking | `routes/workers.py`, `panel/workers.py`, `worker_git.py`, `cursor_bridge.py`, `proxy_pool.py`, `xray_client.py` | `lifecycle`, `worker_*`, `proxy_*` |
-| OpenCode serve, proxy, mobile composer | `opencode_panel.py`, `routes/opencode.py`, `panel/static/agent_inbox_bridge.js` | `opencode_panel`, `opencode_network`, `tests/loopback.mjs` |
-| Copy OpenCode settings | `fleet/ui/copy.js` → `fleet/src/{index,settings,jobs}.ts` → `routes/settings.py` → `opencode_panel.py` | `settings_sync`, Fleet; `docs/SHARED_SETTINGS.md` |
-| Inbox missing task | `panel/agents/{watcher,opencode_v2,tracker,store,outbox}.py` → `fleet/src/{inbox,inbox_store,inbox_schema}.ts` | `agent_inbox`, Fleet; `docs/ARCHITECTURE.md` § Agent Inbox |
-| Inbox push, ntfy, deep link | `fleet/src/{inbox,device,webpush}.ts`, `fleet/ui/inbox.js`, `fleet/public/sw.js`, `routes/inbox.py` | `agent_inbox_routes`, Fleet; `docs/OPERATIONS.md` § Agent Inbox |
-| Fleet dashboard, reload, registry, rollout | `fleet/ui/{index.html,boot.js,dashboard.js,pwa.js}`, `fleet/src/{index,auth,registry,jobs}.ts` | Fleet; `fleet/README.md` |
-| Health, alerts, audit | `panel/{monitor,health,metrics,notify,audit,db}.py`; Fleet `fleet/src/{health,notify}.ts` | `notifications`, `panel_db`, Fleet |
-| Config, state, backup | `panel/{config,backup_config,backup_files}.py`, `routes/backup.py`, `scripts/backup.py` | `backup*`; `docs/CONFIG.md` |
-| Install, TLS, update, recovery | `install.sh`, `scripts/{tls_front.py,panel-update.sh}`, `panel/{updates,releases}.py` | `host_runtime`, `tls_front`, `caddy_allow`; `docs/OPERATIONS.md` |
+| OpenCode serve, proxy, credentials | `opencode_panel.py`, `routes/opencode.py`, `panel/static/agent_inbox_bridge.js` | `opencode_panel`, `opencode_network`, `tests/loopback.mjs` |
+| OpenCode updates/schedules | `panel/releases.py`, `scripts/{opencode-versions,update-opencode,install-opencode}.sh`, workflow `opencode-compatibility.yml` | `official_*`, `lifecycle` |
+| Copy OpenCode settings | `fleet/ui/copy.js` → `fleet/src/{index,settings,capabilities,jobs}.ts` → `routes/settings.py` → `opencode_panel.py` | `settings_sync`, Fleet; `docs/SHARED_SETTINGS.md` |
+| Inbox missing task / push / deep link | `panel/agents/{watcher,opencode_v2,tracker,store,outbox}.py` → `fleet/src/{inbox,inbox_store,device,webpush}.ts` + `fleet/ui/inbox.js` | `agent_inbox*`, Fleet; `docs/ARCHITECTURE.md` § Agent Inbox |
+| Fleet dashboard, reload, registry, rollout | `fleet/ui/{index.html,boot.js,dashboard.js,operations.js,pwa.js}`, `fleet/src/{index,auth,registry,jobs}.ts` | Fleet `npm test`/`tsc`/dry-run, browser; `fleet/CLOUDFLARE.md` |
+| Multi-user scoped launch / migration | `panel/ownership.py`, `routes/scoped.py`, `fleet/src/{identity,multi_http}.ts`, `fleet/scripts/migrate-multiuser.mjs` | `scoped_launch`, `multiuser_migration`, `tests/multiuser.mjs`; `docs/OPERATIONS.md` § Multi-user |
+| Health, alerts, audit, backup | `panel/{monitor,health,metrics,diskstats,notify,audit,db,backup_config,backup_files}.py`; `scripts/backup.py`; `fleet/src/{health,notify}.ts` | `notifications`, `backup*`, `panel_db`, `diskstats`, Fleet |
+| Install, TLS, update, recovery | `install.sh`, `scripts/{panel-update,enable-caddy,install-caddy,bootstrap_isolation,tls_front}.sh/py`, `panel/{updates,releases}.py` | `bootstrap_isolation`, `host_runtime`, `tls_front`, `caddy_allow`; `docs/OPERATIONS.md` |
+| Docs only | `AGENTS.md`, `docs/CODE_MAP.md`, `docs/{ARCHITECTURE,API,CONFIG,OPERATIONS,DEVELOPMENT,SHARED_SETTINGS}.md`, READMEs | Version bump not required |
 
 ## Constraints that prevent costly mistakes
 
-- Public repo: keep private domains configurable. Never print, log or commit
-  credentials, cookies, pairing data, local config/DBs, `PUSH.local.md` or local
-  patches. Check status before staging; stage explicit files only.
-- Default path: `:30228` TLS front → loopback Caddy `:30443` → Flask `:30328`
-  → `/oc/` → loopback `:4096`. Run `scripts/enable-caddy.sh` before Flask restart
-  and `scripts/install-caddy.sh` after. Document runtime changes in `docs/OPERATIONS.md`.
-- Before restarting, check active workers, sessions and unit ownership. Legacy
-  children share Flask's cgroup; isolated units are optional. Restarting OpenCode
-  interrupts sessions. Preserve `agentcontrol-<folder>` and UUIDv5 `WORKER_NAMESPACE`.
-- Enforce roles and same-origin rules; audit mutations. Panel CSP requires
-  external JS and delegated `data-action` for refreshed lists. Fleet has its own UI.
-- Copy **only OpenCode** data, never panel auth/config or Cursor settings. Use
-  loopback `/api/credential` via `opencode_panel.py`, never direct SQLite writes
-  or OAuth delete-to-replace. Read pins from `scripts/opencode-versions.sh`;
-  use `scripts/update-opencode.sh` for upgrades.
-- Fleet needs hostnames. Check `fleet/CLOUDFLARE.md` before polling/cache/KV
-  changes. Edit `fleet/ui/*`, never generated `fleet/public/index.html`.
-  `fleet/public/sw.js` is Fleet's worker; panel `/oc/sw.js` is a separate route.
+- Public repo: keep private domains/tokens/IPs configurable. Never print, log or
+  commit credentials, cookies, pairing data, local config/DBs, `PUSH.local.md`
+  or local patches. Check status before staging; stage explicit files only.
+- Default layout: `:30228` TLS front → loopback Caddy `:30443` → Flask `:30328`
+  → `/oc/` → loopback `:4096`. Machine API paths (`/api/`, `/health`, `/metrics`,
+  `/readyz`) stay plain HTTP to Flask; browser pages redirect to HTTPS. Run
+  `scripts/enable-caddy.sh` before Flask restart and `scripts/install-caddy.sh`
+  after. Document runtime changes in `docs/OPERATIONS.md`.
+- Before restarting, check active workers/sessions and unit ownership. Isolated
+  units (`AGENTCONTROL_UNITS=1`) do not auto-start after intentional stop/idle and
+  keep panel restart from interrupting worker/OpenCode PIDs; legacy children share
+  Flask's cgroup. Restarting OpenCode interrupts sessions. Preserve stable
+  `agentcontrol-<folder>` and UUIDv5 `WORKER_NAMESPACE`; never kill unverified PIDs.
+- Enforce roles/same-origin/audit on every mutation. Panel CSP requires external
+  JS and delegated `data-action`; Fleet has its own single-file UI. No secret
+  values in Fleet previews/snapshots/logs; keep operator-only D1 registry
+  migrations/rotation/rollback out of public HTTP routes.
+- Copy **only OpenCode** data/settings, never panel auth/config/Cursor settings.
+  Use loopback `/api/credential` via `opencode_panel.py`, never direct SQLite
+  writes or OAuth delete-to-replace. Read OpenCode pins from
+  `scripts/opencode-versions.sh`; use `scripts/update-opencode.sh` for staging.
+- Fleet needs hostnames (no raw IP fetch) and quota discipline; read
+  `fleet/CLOUDFLARE.md` before polling/cache/KV/D1 changes. Missing D1 binding/key/
+  schema fails closed. Never provision an empty D1 and set `REGISTRY=d1`.
 
 ## Verify and release
 
-- Panel (repo root): `PANEL_DISABLE_BACKGROUND=1 STATE_DIR="$(mktemp -d)" ./venv/bin/python -m unittest tests.test_agent_inbox_routes` (replace module).
-  For full coverage replace `tests.test_agent_inbox_routes` with `discover -s tests`.
-- Fleet (inside `fleet/`, Node 22): `npm run build` after UI/version edits;
-  `npm test` checks generated HTML, inline syntax and Worker behavior. Run
-  `npx tsc --noEmit` and `npx wrangler deploy --dry-run --outdir /tmp/fleet-dryrun-dist`.
-  Browser fixtures (saved session, assets, SSE, terminal WS): `docs/DEVELOPMENT.md` § Fleet.
-- User-visible changes require `version.json` version/date, then
-  `python3 scripts/sync-versions.py` **then** `npm --prefix fleet run build`.
-  Include generated files and update relevant docs. Docs-only: no bump.
+- Panel targeted: `PANEL_DISABLE_BACKGROUND=1 STATE_DIR="$(mktemp -d)"
+  ./venv/bin/python -m unittest tests.test_settings_sync`. Full:
+  `... -m unittest discover -s tests` (currently ~211 tests, 1 skipped).
+- Fleet (inside `fleet/`, Node 22): `npm test` (build drift + Worker/Inbox tests),
+  `npx tsc --noEmit`, `npx wrangler deploy --dry-run --outdir /tmp/fleet-dryrun-dist`;
+  `npm run build` after `fleet/ui/*` or version edits.
+- Browser: `BROWSER_DEPS=/tmp/ac-browser node tests/browser.mjs`,
+  `... node tests/multiuser.mjs`, `PYTHON=/opt/agentcontrol/venv/bin/python
+  BROWSER_DEPS=/tmp/ac-browser node tests/loopback.mjs` (synthetic fixtures only).
+- Shell/Python: `bash -n scripts/*.sh`, `python3 -m compileall -q app.py panel`,
+  `git diff --check`, `python3 scripts/sync-versions.py --check`.
+- User-visible change: update `version.json` (`version`, `updated`), run
+  `python3 scripts/sync-versions.py`, **then** `npm --prefix fleet run build`.
+  Docs-only: no version bump. Include generated UI/lock/version files only when
+  changed; do not stage local preexisting edits.
 - Release: run full checks, push verified commit to `main` before rollout
-  (updater uses hard reset). Fleet CI deploys Worker/UI on `fleet/**` changes;
-  panel rollout is separate, canary first. Verify `/api/version`, panel `/health`
-  and `update.log`. See `docs/DEVELOPMENT.md` § Versioning & release.
+  (updater uses hard reset). CI tests panel + Fleet/browser; `fleet-deploy.yml`
+  deploys Worker/UI + D1 migrations; `opencode-compatibility.yml` publishes the
+  catalog bot commit (wait for it after panel version bumps); `fleet-d1.yml` is
+  manual operator D1 activation. Verify exact-SHA Actions, `/health`,
+  `/api/version`, running process SHA, `update.log`, and live OpenCode/worker PIDs
+  for panel updates. See `docs/DEVELOPMENT.md` § Versioning & release and
+  `docs/OPERATIONS.md` § Update.

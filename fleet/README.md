@@ -1,6 +1,6 @@
 # AgentControl Fleet (Cloudflare Workers)
 
-One dashboard for all your AgentControl servers. No central VPS — runs on **Cloudflare Workers** + **KV**.
+One dashboard for all your AgentControl servers. No central VPS — runs on **Cloudflare Workers** with KV, optional D1 registry/jobs, and Durable Objects for Agent Inbox.
 
 Each server stays as-is (public hostname + port + panel password/scoped token). You
 add them from the fleet UI; Fleet exchanges the panel password (+ TOTP when enabled)
@@ -203,8 +203,10 @@ npm run deploy
 ```
 
 Pushing `fleet/**` to `main` triggers CI deployment; feature branches run CI but
-do not deploy. Apply D1 migrations only as a separate operator step with a freeze
-window and verified backup/rollback (see `CLOUDFLARE.md`).
+do not deploy. The deploy workflow applies idempotent registry D1 migrations
+(`0001`–`0003`) when a D1 binding is resolvable and syncs UI HTML/version to KV.
+Schema-changing cutovers, key rotation and KV↔D1 migration/rollback remain
+operator-only steps with freeze window and verified backups (see `CLOUDFLARE.md`).
 
 ## Security notes
 
@@ -275,7 +277,7 @@ Only needed if you want CI to create a durable Fleet canary rollout job for **ev
 
 Use the **same password** you chose in the Fleet setup UI. This is independent of Cloudflare `wrangler secret put FLEET_PASSWORD` (KV password from setup is what matters for login).
 
-For a manual rollout, push the verified panel release to `main`, open Fleet and choose **Update all panels**, and select the canary server. Fleet creates a durable job, sends the immutable commit target, and shows requested vs verified per target. Check the panel's `/health` (running process version/SHA) and `/var/lib/agentcontrol/update.log`. A job stops after any canary failure/rollback/unknown and marks remaining targets skipped; retries only target failed/rolled-back servers on the same commit. Restart panel access does not occur while legacy workers/OpenCode still share the panel cgroup—enable isolated units and drain first.
+For a manual rollout, push the verified panel release to `main`, open Fleet and choose **Update all panels**, and select the canary server. Fleet creates a durable job, sends the immutable commit target, and shows requested vs verified per target. Check the panel's `/health` (running process version/SHA) and `/var/lib/agentcontrol/update.log`. A job stops after any canary failure/rollback/unknown and marks remaining targets skipped; retries only target failed/rolled-back servers on the same commit. On current panels (≥1.19.4) an owner-approved update automatically bootstraps isolated units with backups; panels older than 1.19.3 (e.g. v1.18.0) reject updates before the updater runs and need one local root bootstrap/update. If Fleet TOTP is enabled, complete rollout from the signed-in dashboard (CI's `X-Fleet-Password` receives `401 totp_required`).
 
 ### Step 5 — Verify
 

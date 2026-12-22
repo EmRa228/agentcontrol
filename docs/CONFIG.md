@@ -121,9 +121,12 @@ and drives monitor alerts. CLI: `scripts/backup.py run [--maintain|--verify-only
 into independent systemd services for workers/OpenCode; drain legacy processes
 before enabling, or let one owner-approved panel update bootstrap it with
 backup/stop/atomic flag via `scripts/bootstrap_isolation.py`),
-`AC_TARGET`/`AC_JOB_ID`/`AC_ISOLATED` (set by the panel/updater;
-target+job authorize the one-time isolation bootstrap during panel updates),
-`AC_REVISION`/`AC_BINARY_HASH` (candidate staging checks).
+`AC_TARGET`/`AC_JOB_ID`/`AC_ISOLATED` (set by the panel/updater; newer updaters
+pass target+job, legacy updaters only `AC_ISOLATED=1` and the hook resolves HEAD
++ mints a job ID to authorize the one-time isolation bootstrap),
+`AC_REVISION`/`AC_BINARY_HASH` (OpenCode candidate staging checks).
+`AGENTCONTROL_PROXY_MODE`/`CURSOR_BRIDGE_*`/`CURSOR_API_ENDPOINT` are runtime
+routing values managed by xray/bridge settings and `/etc/agentcontrol/.env`.
 
 Fleet Worker variables (operator-only, not exposed through API): `MULTIUSER`
 (multi-user gate; default off; requires registry D1 and `0003_multiuser.sql`),
@@ -161,11 +164,21 @@ Installer-only: `CURSOR_API_KEY`, `PANEL_PASSWORD`, `AGENTCONTROL_REPO`,
 
 ## OpenCode data and credentials (`~/.config/opencode`, `~/.local/share/opencode`)
 
+The bootstrap official OpenCode pin and x64/arm64 SHA-256 live in
+`scripts/opencode-versions.sh` (currently `2.6.6`); the upstream binary bundles
+its own web UI, so no source patch or frontend build is required. The reviewed
+compatibility catalog is `scripts/opencode-verified.json`
+(`release_kind: "official"` entries carry revision + binary digest + panel
+version; legacy entries also carry `web`/`patch` digests) and may include newer
+verified releases (currently `2.6.7` for panel `1.19.5`).
+
 | Path | Purpose |
 |---|---|
 | `~/.config/opencode/opencode.json` | global OpenCode config (providers/default model/permissions; synced by Fleet) |
 | `~/.local/share/opencode/opencode.db` | OpenCode SQLite DB; table `credential` stores V2 integration credentials (OpenRouter API keys, OAuth accounts) |
 | `~/.local/share/opencode/auth.json` | legacy V1 credentials; imported once by migration `20260805200742_import_legacy_credentials`, ignored afterwards |
+| `state_dir/oc-releases/current/` | active verified pair (official: `opencode`, `release-kind`, `revision`; legacy: `opencode`, `web/`, etc.) |
+| `state_dir/oc-releases/previous/` | previous verified pair used for rollback |
 | `state_dir/opencode-model-store.json` | panel-managed model favorites/recent store (synced by Fleet) |
 
 Never write `opencode.db` directly while `opencode serve` is running and never rely
@@ -184,7 +197,7 @@ covers selective credential copies; see `docs/SHARED_SETTINGS.md`.
 
 | Path | Purpose |
 |---|---|
-| `panel.db` | SQLite: workers, audit, tokens, metrics, health, incidents |
+| `panel.db` | SQLite: workers, audit, tokens, metrics, health, incidents, notify_log, backup_runs, meta, scoped ownership tables (`launch_grants`, `scoped_sessions`, `session_ownership`, `run_ownership`) and local Agent Inbox `agent_*` tables |
 | `workers.json` | legacy worker state (imported once) |
 | `sessions.db` | SQLite browser sessions (hashes only, WAL) |
 | `auth.log` | failed logins for fail2ban |
@@ -192,15 +205,18 @@ covers selective credential copies; see `docs/SHARED_SETTINGS.md`.
 | `recent-touches.json` | last manual/UI activity per project |
 | `<project>.log` | worker stdout/stderr (appended per start, marker-separated) |
 | `worker-data/<project>/` | `--data-dir` for the Cursor agent |
-| `update.log`, `update.lock` | panel update output and PID lock |
-| `opencode-bin/`, `opencode-serve.json`, `opencode-serve.log` | legacy managed OpenCode pair |
-| `oc-releases/current`, `oc-releases/previous`, `oc-releases/<job>`, `oc-releases/snapshot-<job>` | verified staged/active/previous OpenCode pairs and quiescent data snapshots |
-| `opencode-job.json` | durable OpenCode prepare/apply/verify/rollback journal |
-| `update-job.json`, `update.log`, `update.lock`, `rollout.flock` | panel rollout state and log |
-| `update-runtime-token` | one-shot 0600 token for the isolated updater's local process verification; removed on exit |
+| `update.log`, `update.lock`, `rollout.flock` | panel update output/locks |
+| `update-job.json`, `update-runtime-token` | durable protocol-2 rollout job and one-shot 0600 loopback verification token |
+| `isolation-backup-*`, `isolation-bootstrap.log` | pre-migration env/unit/DB backups and bootstrap audit log |
+| `opencode-bin/`, `opencode-serve.json`, `opencode-serve.log` | legacy managed OpenCode pair and serve state/log |
+| `oc-releases/current`, `oc-releases/previous`, `oc-releases/<job>`, `oc-releases/snapshot-<job>`, `oc-releases/legacy-*` | verified active/previous/staged OpenCode pairs, quiescent data snapshots and pre-release legacy backup |
+| `opencode-job.json`, `opencode-schedule.json` | durable OpenCode prepare/apply/verify/rollback journal and standalone idle-safe schedule |
+| `opencode-model-store.json` | panel OpenCode model favorites/recent store |
 | `opencode-install.log`, `opencode-install.lock` | async installer |
 | `bin/caddy`, `caddy/` | bundled Caddy binary + data |
-| `proxy-pool-status.json`, `xray-status.json` | proxy status caches |
+| `backup-status.json`, `backup.log`, `backup.lock.flock` | backup status/log/lock |
+| `proxy-pool-status.json`, `xray-status.json`, `opencode-network.json` | proxy/xray/OpenCode network status caches |
+| `agent-inbox.json` (in `/etc/agentcontrol`), `panel.db` `agent_*` tables | local Inbox pairing/outbox state |
 
 Disk growth watch: worker logs are never rotated by the panel (largest files in
 practice), and `caddy/` keeps ACME state. Back up `/etc/agentcontrol` plus
