@@ -52,15 +52,21 @@ target="${target#v}"; log "Official OpenCode $target"
 case "$(uname -m)" in x86_64|amd64) asset=opencode-linux-x64-baseline.tar.gz ;; aarch64|arm64) asset=opencode-linux-arm64.tar.gz ;; *) die "Unsupported architecture" ;; esac
 work="$(mktemp -d)"; trap 'rm -rf -- "$work"' EXIT
 release_json="$work/release.json"
-curl -fsS --max-time 30 "https://api.github.com/repos/anomalyco/opencode/releases/tags/v$target" -o "$release_json"
-read -r revision digest < <(python3 - "$release_json" "$asset" <<'PY'
+digest=""
+if curl -fsS --max-time 30 "https://api.github.com/repos/anomalyco/opencode/releases/tags/v$target" -o "$release_json" 2>/dev/null; then
+  digest="$(python3 - "$release_json" "$asset" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1]))
 a=next((x for x in d.get('assets',[]) if x.get('name')==sys.argv[2]),None)
-digest=((a or {}).get('digest') or '').removeprefix('sha256:')
-print(((d.get('target_commitish') or '')[:40] if False else '') or 'pending',digest)
+print(((a or {}).get('digest') or '').removeprefix('sha256:'))
 PY
-)
+)"
+fi
+if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+  # Shared CI egress IPs can hit unauthenticated API rate limits; the published
+  # release SHA256SUMS asset is the same digest source without API quota.
+  digest="$(curl -fsSL --max-time 30 "https://github.com/anomalyco/opencode/releases/download/v$target/SHA256SUMS" 2>/dev/null | awk -v a="$asset" '$2==a {print $1; exit}' || true)"
+fi
 # Resolve immutable tag commit through the git ref API (not a moving branch).
 revision="$(git ls-remote "https://github.com/anomalyco/opencode.git" "refs/tags/v$target" | awk '{print $1}' | head -n1)"
 [[ "$revision" =~ ^[0-9a-f]{40}$ && "$revision" == "${AC_REVISION:-$revision}" ]] || die "Unexpected source revision"
