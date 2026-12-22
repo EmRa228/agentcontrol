@@ -9,6 +9,8 @@ on:
       - '.github/workflows/opencode-compatibility.yml'
       - 'version.json'
       - 'fleet/version.json'
+      - 'scripts/update-opencode.sh'
+      - 'scripts/opencode-versions.sh'
 permissions:
   contents: read
 jobs:

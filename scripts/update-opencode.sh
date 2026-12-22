@@ -21,15 +21,25 @@ done
 log() { echo "==> $*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 resolve_latest() {
-  curl -fsS --max-time 20 "https://api.github.com/repos/anomalyco/opencode/releases?per_page=30" \
-    | python3 -c 'import json,sys
+  local api latest effective
+  # API is preferred (it also filters unusual tags); the releases/latest
+  # redirect is a non-rate-limited fallback for shared CI egress IPs.
+  api="$(curl -fsS --max-time 20 "https://api.github.com/repos/anomalyco/opencode/releases?per_page=30" 2>/dev/null || true)"
+  if [[ -n "$api" ]]; then
+    latest="$(printf '%s' "$api" | python3 -c 'import json,sys
 rows=[]
 for rel in json.load(sys.stdin):
     tag=(rel.get("tag_name") or "").lstrip("v")
     if rel.get("prerelease") or rel.get("draft") or len(tag.split("."))!=3: continue
     try: rows.append((tuple(int(p) for p in tag.split(".")), tag))
     except ValueError: pass
-print(max(rows)[1] if rows else "")'
+print(max(rows)[1] if rows else "")' 2>/dev/null || true)"
+    if [[ -n "$latest" ]]; then printf '%s\n' "$latest"; return 0; fi
+  fi
+  effective="$(curl -fsSL --max-time 20 -o /dev/null -w '%{url_effective}' "https://github.com/anomalyco/opencode/releases/latest" 2>/dev/null || true)"
+  if [[ "$effective" =~ /releases/tag/v?([0-9]+\.[0-9]+\.[0-9]+)([?#].*)?$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
 }
 if [[ "$dry_run" == 2 ]]; then
   latest="$(resolve_latest)"; [[ -n "$latest" ]] || die "could not resolve latest release"
