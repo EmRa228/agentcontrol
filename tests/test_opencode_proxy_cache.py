@@ -160,6 +160,7 @@ class OfficialProxyRouteTests(unittest.TestCase):
             mock.patch.object(opencode_routes.opencode_panel, "official_web_enabled", return_value=True),
             mock.patch.object(opencode_routes.opencode_panel, "proxy_request", side_effect=fake_proxy),
             mock.patch.object(opencode_routes.opencode_panel, "web_build_token", return_value="abc12345"),
+            mock.patch.object(opencode_routes, "serve_password_for_panel", return_value="fixture-serve-password"),
         ):
             nav = self.client.get("/oc/", headers={"Accept": "text/html"})
             self.assertEqual(nav.status_code, 200)

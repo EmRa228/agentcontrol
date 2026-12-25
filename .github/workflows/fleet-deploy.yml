@@ -6,12 +6,22 @@ on:
     paths:
       - "fleet/**"
       - "templates/**"
+      - "panel/**"
       - "app.py"
+      - "opencode_panel.py"
       - "version.json"
+      - "requirements.txt"
+      - "install.sh"
       - "scripts/panel-update.sh"
+      - "scripts/install.sh"
+      - "scripts/install-opencode.sh"
+      - "scripts/update-opencode.sh"
+      - "scripts/enable-caddy.sh"
+      - "scripts/bootstrap_isolation.py"
+      - "scripts/activate-opencode.py"
+      - "agentcontrol*.service"
       - "proxy_pool.py"
       - "xray_client.py"
-      - "requirements.txt"
       - ".github/workflows/fleet-deploy.yml"
   workflow_dispatch:
 

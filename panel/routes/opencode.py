@@ -689,7 +689,10 @@ def opencode_proxy(subpath: str):
             supplied = (query.get("v") or [""])[0].strip()
             token = getattr(g, "opencode_build_token", "")
             if not token:
-                token = opencode_panel.web_build_token(CFG, serve_password_for_panel())
+                try:
+                    token = opencode_panel.web_build_token(CFG, serve_password_for_panel())
+                except OSError:
+                    token = ""
                 g.opencode_build_token = token
             immutable = bool(token and supplied == token)
             cache_control = "private, max-age=31536000, immutable" if immutable else "private, no-cache"
