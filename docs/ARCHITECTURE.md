@@ -124,8 +124,11 @@ remain stable UUIDv5 values across migration.
   validates archive/binary digests, revision, schema compatibility and smoke,
   requires no active sessions/PTY (`idle()`), snapshots OpenCode data, atomically
   flips `oc-releases/current`, restarts only OpenCode, verifies live
-  version/API/web, and rolls back to `previous` on failure. Ambiguous state is
-  `manual_recovery_required`; recovery never loops blindly.
+  version/API/web, and rolls back to `previous` on failure. Smoke accepts
+  additive SQLite migrations only when the previous binary still starts on the
+  migrated disposable copy; the target schema hash is journaled so rollback can
+  keep additive data. Ambiguous state is `manual_recovery_required`; recovery
+  never loops blindly.
 - `/oc` and `/oc/<path>` proxy to OpenCode with prefix handling, auth/same-origin,
   SSE/WS and same-origin bridge injection (`__agentcontrol_bridge.js`) for mobile
   composer/deep links/presence. Official mode proxies OpenCode's own bundled web

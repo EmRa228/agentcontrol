@@ -13,6 +13,7 @@ def install(panel_app):
 
 @bp.get("/")
 def index():
+    opencode_enabled = bool(integration_flags().get("opencode_enabled"))
     ctx = {
         "port": CFG["port"],
         "scan_root": CFG["scan_root"],
@@ -21,6 +22,8 @@ def index():
         "ip": primary_ip() or "",
         "host_label": request.host or socket.gethostname(),
         "csp_nonce": g.csp_nonce,
+        "opencode_enabled": opencode_enabled,
+        "opencode_version": opencode_panel.latest_installed_version(CFG) if opencode_enabled else "",
     }
     if not auth_enabled():
         resp = render_template("gate_setup.html", **ctx)

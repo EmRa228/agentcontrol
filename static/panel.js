@@ -658,7 +658,17 @@ import {settingsNavigation} from './settings-nav.js';
     function closeSettingsModal() { document.getElementById('settings-modal').classList.add('hidden'); }
 
     let featureFlags = { cursor_enabled: false, opencode_enabled: false };
+    let opencodeHeaderInfo = null;
     let flagRevision = 0, savingFlag = false, currentFolders = [], refreshing = false;
+    function renderOpencodeHeader(data) {
+      if (data) opencodeHeaderInfo = data;
+      const el = document.getElementById('opencode-header-version');
+      if (!el) return;
+      el.classList.toggle('hidden', !featureFlags.opencode_enabled);
+      if (!featureFlags.opencode_enabled || !opencodeHeaderInfo) return;
+      const version = opencodeHeaderInfo.running || opencodeHeaderInfo.installed || '';
+      el.textContent = version ? ` · OpenCode v${version}` : ' · OpenCode —';
+    }
     function applyFlags(flags) {
       if (!flags || typeof flags.cursor_enabled !== 'boolean' || typeof flags.opencode_enabled !== 'boolean') return;
       const changed = Object.keys(featureFlags).some(k => flags[k] !== featureFlags[k]);
@@ -668,6 +678,7 @@ import {settingsNavigation} from './settings-nav.js';
         document.body.classList.toggle(k.split('_')[0] + '-off', !flags[k]);
       }
       if (!changed) return;
+      renderOpencodeHeader();
       if (!flags.cursor_enabled) {
         pendingAgentUrl = null;
         projectFilter = 'all';
@@ -2908,7 +2919,10 @@ import {settingsNavigation} from './settings-nav.js';
         banner.textContent=`OpenCode v${data.installed} → v${data.verified} update in progress (${stage.replaceAll('_',' ')}${data.job?.error_code?` · ${data.job.error_code}`:''})…`;
         return;
       }
-      banner.textContent=`OpenCode v${data.installed} → v${data.verified} available. `;
+      const failed=['failed','rolled_back'].includes(stage)&&data.job?.version===data.verified;
+      banner.textContent=failed
+        ? `OpenCode v${data.installed} → v${data.verified} update failed${data.job?.error_code?`: ${data.job.error_code}`:''}. `
+        : `OpenCode v${data.installed} → v${data.verified} available. `;
       const nowBtn=document.createElement('button');
       nowBtn.type='button';nowBtn.className='btn btn-sm btn-primary';nowBtn.textContent='Update now';
       nowBtn.title='Update OpenCode immediately; active sessions will be interrupted';
@@ -2933,6 +2947,7 @@ import {settingsNavigation} from './settings-nav.js';
         const data = await res.json();
         if(seq!==ocCheckSequence)return;
         if (!res.ok) throw Error('Version check failed');
+        renderOpencodeHeader(data);
         renderOpencodeUpdateBanner(data);
         document.getElementById('oc-build-details').textContent=`Binary ${data.installed||'missing'} · Web ${data.web||'missing'}`;
         const stage=data.job?.stage;
@@ -3050,7 +3065,10 @@ import {settingsNavigation} from './settings-nav.js';
     const ACTIONS = {
       addPoolLinks,
       addPoolSubscription,
-      checkAndApplyUpdate: (on) => checkAndApplyUpdate(Boolean(on)),
+      checkAndApplyUpdate: (on) => {
+        if (featureFlags.opencode_enabled) checkOpencodeUpdate();
+        return checkAndApplyUpdate(Boolean(on));
+      },
       checkOpencodeUpdate,
       saveOpencodeAutoUpdate,
       closeAuditModal,

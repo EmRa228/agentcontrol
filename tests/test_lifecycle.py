@@ -212,6 +212,29 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(releases.status(state)['stage'],'rolled_back')
         self.assertEqual(restart.call_args_list[1].args[3],'1.0.0')
 
+    def test_execute_records_and_accepts_additive_migration_schema(self):
+        state=self.root/'state';state.mkdir();releases_root=state/'oc-releases';releases_root.mkdir()
+        previous=releases_root/'old-release';previous.mkdir();dst=releases_root/'job-1';dst.mkdir()
+        data=self.root/'data';data.mkdir();sqlite3.connect(data/'opencode.db').close()
+        releases.point(releases_root,previous)
+        job=dict(id='job-1',version='2.0.0',from_version='1.0.0',stage='prepared',force=True)
+        meta={'version':'2.0.0'}
+        schemas=iter(['schema-old','schema-old','schema-new'])
+        with patch.object(releases,'candidate',return_value=meta),patch.object(releases,'validate'), \
+             patch.object(releases,'schema',side_effect=lambda _:next(schemas)), \
+             patch.object(releases,'smoke',return_value={'schema':'schema-new','migrated':True}), \
+             patch.object(releases,'data_root',return_value=data),patch.object(releases,'runtime',return_value='1.0.0'), \
+             patch.object(releases,'restart'),patch.object(releases.workers,'enabled',return_value=True), \
+             patch.object(releases.workers,'main_pid',return_value=123),patch.object(releases,'idle',return_value=True), \
+             patch.object(opencode_panel,'web_build_version',return_value='1.0.0'), \
+             patch.object(opencode_panel,'kill_serve_process'),patch.object(opencode_panel,'find_opencode_bin',return_value='/old/opencode'):
+            releases.execute({'opencode_enabled':True},state,'',job)
+        saved=releases.status(state)
+        self.assertEqual(saved['stage'],'succeeded')
+        self.assertEqual(saved['target_schema'],'schema-new')
+        self.assertEqual((releases_root/'current').resolve(),dst)
+        self.assertEqual((releases_root/'previous').resolve(),previous)
+
     def test_start_panel_update_writes_private_token_and_cleans_on_launch_failure(self):
         state=self.root/'state';state.mkdir()
         scripts=self.root/'scripts';scripts.mkdir();(scripts/'panel-update.sh').write_text('#!/bin/bash\n')

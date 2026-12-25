@@ -84,6 +84,23 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, path)
             self.assertIn(marker, response.data, path)
 
+
+    def test_header_shows_opencode_version_only_when_enabled(self):
+        from unittest.mock import patch
+        with patch.object(app, "integration_flags", return_value={"cursor_enabled": False, "opencode_enabled": True}), \
+             patch.object(app.opencode_panel, "latest_installed_version", return_value="2.4.6"):
+            html = self.client.get("/").data.decode("utf-8")
+        self.assertIn('id="opencode-header-version"', html)
+        self.assertIn("OpenCode v2.4.6", html)
+        self.assertNotIn('id="opencode-header-version" class="hidden"', html)
+        self.assertIn("Check panel and OpenCode updates", html)
+        with patch.object(app, "integration_flags", return_value={"cursor_enabled": False, "opencode_enabled": False}):
+            hidden = self.client.get("/").data.decode("utf-8")
+        self.assertIn('id="opencode-header-version" class="hidden"', hidden)
+        js = self.client.get("/static/panel.js").data.decode("utf-8")
+        self.assertIn("renderOpencodeHeader(data)", js)
+        self.assertIn("if (featureFlags.opencode_enabled) checkOpencodeUpdate();", js)
+
     def test_opencode_update_and_restart_buttons_are_visible(self):
         html = self.client.get("/").data.decode("utf-8")
         configure = html.index("OpenCode service")

@@ -373,7 +373,11 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   (`session/active` and PTY checks), snapshots OpenCode data in a quiescent
   state, switches the single `oc-releases/current` pointer atomically, restarts
   only the OpenCode service, verifies live version/API/web and rolls back on
-  failure. An explicit **Update now** action (`force: true`) bypasses the idle
+  failure. Additive SQLite migrations are allowed when the previous binary still
+  starts against the migrated copy; incompatible migrations are rejected as
+  `migration_not_reversible`. When OpenCode is enabled, the panel header shows
+  its version and the ⟳ refresh button also checks OpenCode updates. An explicit
+  **Update now** action (`force: true`) bypasses the idle
   wait, interrupts active OpenCode sessions and restarts OpenCode immediately;
   automatic and scheduled `Update when idle` paths never force-restart active
   sessions. When OpenCode is not installed yet but the integration is enabled,

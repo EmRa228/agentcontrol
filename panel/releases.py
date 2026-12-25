@@ -258,45 +258,216 @@ def releases_kind(path):
     try:return (path/'release-kind').read_text().strip()
     except OSError:return 'legacy'
 
-def smoke(path,version,source=None):
-    official=releases_kind(path)=='official'
+
+def _norm_sql(sql):
+    text=str(sql or '').strip().rstrip(';').strip()
+    out=[];i=0;n=len(text);quote=None
+    while i<n:
+        ch=text[i]
+        if quote:
+            out.append(ch)
+            if ch==quote:
+                if quote!=']' and i+1<n and text[i+1]==quote:
+                    out.append(text[i+1]);i+=2;continue
+                quote=None
+            i+=1;continue
+        if ch in ("'",'"','`'):quote=ch;out.append(ch);i+=1;continue
+        if ch=='[':quote=']';out.append(ch);i+=1;continue
+        if ch.isspace():
+            while i<n and text[i].isspace():i+=1
+            if out and out[-1]!=' ':out.append(' ')
+            continue
+        out.append(ch);i+=1
+    return ''.join(out).strip()
+
+
+def _table_sql_parts(sql):
+    text=str(sql or '').strip().rstrip(';').strip()
+    quote=None;i=0;open_at=None;n=len(text)
+    while i<n:
+        ch=text[i]
+        if quote:
+            if ch==quote:
+                if quote!=']' and i+1<n and text[i+1]==quote:i+=2;continue
+                quote=None
+            i+=1;continue
+        if ch in ("'",'"','`'):quote=ch;i+=1;continue
+        if ch=='[':quote=']';i+=1;continue
+        if ch=='(':open_at=i;break
+        i+=1
+    if open_at is None:return None
+    depth=0;quote=None;i=open_at;close_at=None
+    while i<n:
+        ch=text[i]
+        if quote:
+            if ch==quote:
+                if quote!=']' and i+1<n and text[i+1]==quote:i+=2;continue
+                quote=None
+            i+=1;continue
+        if ch in ("'",'"','`'):quote=ch;i+=1;continue
+        if ch=='[':quote=']';i+=1;continue
+        if ch=='(':depth+=1
+        elif ch==')':
+            depth-=1
+            if depth==0:close_at=i;break
+        i+=1
+    if close_at is None:return None
+    body=text[open_at+1:close_at];defs=[];start=0;depth=0;quote=None;i=0;m=len(body)
+    while i<m:
+        ch=body[i]
+        if quote:
+            if ch==quote:
+                if quote!=']' and i+1<m and body[i+1]==quote:i+=2;continue
+                quote=None
+            i+=1;continue
+        if ch in ("'",'"','`'):quote=ch;i+=1;continue
+        if ch=='[':quote=']';i+=1;continue
+        if ch=='(':depth+=1
+        elif ch==')':depth=max(0,depth-1)
+        elif ch==',' and depth==0:
+            defs.append(_norm_sql(body[start:i]));start=i+1
+        i+=1
+    defs.append(_norm_sql(body[start:]))
+    return _norm_sql(text[:open_at]),[d for d in defs if d],_norm_sql(text[close_at+1:])
+
+
+def _definition_column(definition):
+    text=str(definition or '').strip()
+    if not text:return None
+    quoted=text[0] in ('`','"','[')
+    if text[0] in ('`','"'):
+        q=text[0];i=1;buf=[]
+        while i<len(text):
+            if text[i]==q:
+                if i+1<len(text) and text[i+1]==q:buf.append(q);i+=2;continue
+                break
+            buf.append(text[i]);i+=1
+        else:return None
+        name=''.join(buf);rest=text[i+1:].strip()
+    elif text[0]=='[':
+        end=text.find(']')
+        if end<0:return None
+        name=text[1:end];rest=text[end+1:].strip()
+    else:
+        match=re.match(r'([A-Za-z_][A-Za-z0-9_$]*)(.*)$',text,re.S)
+        if not match:return None
+        name=match.group(1);rest=match.group(2).strip()
+    if not name or not rest or (not quoted and name.upper() in {'CONSTRAINT','PRIMARY','UNIQUE','CHECK','FOREIGN'}):
+        return None
+    return name
+
+
+def _quote_ident(name):
+    return '"'+str(name).replace('"','""')+'"'
+
+
+def schema_backward_compatible(old_db,new_db):
+    """Allow additive migrations that keep the previous binary usable on the DB."""
+    old_db=Path(old_db);new_db=Path(new_db)
+    with closing(sqlite3.connect(old_db.as_uri()+'?mode=ro',uri=True)) as old,closing(sqlite3.connect(new_db.as_uri()+'?mode=ro',uri=True)) as new:
+        if old.execute('pragma user_version').fetchone()!=new.execute('pragma user_version').fetchone():
+            return False
+        def objects(conn):
+            return {(kind,name):(table,sql) for kind,name,table,sql in conn.execute(
+                "select type,name,tbl_name,sql from sqlite_master where name not like 'sqlite_%' order by name")}
+        before=objects(old);after=objects(new)
+        for key,(table,sql) in before.items():
+            if key not in after:return False
+            new_table,new_sql=after[key]
+            if table!=new_table:return False
+            if key[0]!='table':
+                if _norm_sql(sql)!=_norm_sql(new_sql):return False
+                continue
+            if _norm_sql(sql)==_norm_sql(new_sql):continue
+            old_parts=_table_sql_parts(sql);new_parts=_table_sql_parts(new_sql)
+            if not old_parts or not new_parts:return False
+            old_prefix,old_defs,old_suffix=old_parts
+            new_prefix,new_defs,new_suffix=new_parts
+            if old_prefix!=new_prefix or old_suffix!=new_suffix:return False
+            cursor=0;extras=[]
+            for definition in new_defs:
+                if cursor<len(old_defs) and definition==old_defs[cursor]:
+                    cursor+=1
+                else:
+                    extras.append(definition)
+            if cursor!=len(old_defs):return False
+            extra_names=[]
+            for definition in extras:
+                name=_definition_column(definition)
+                if not name:return False
+                extra_names.append(name)
+            table_name=key[1]
+            old_cols=list(old.execute(f'pragma table_xinfo({_quote_ident(table_name)})'))
+            new_cols=list(new.execute(f'pragma table_xinfo({_quote_ident(table_name)})'))
+            old_by_name={row[1]:row for row in old_cols}
+            new_by_name={row[1]:row for row in new_cols}
+            if any(new_by_name.get(name)!=row for name,row in old_by_name.items()):return False
+            added=[row for row in new_cols if row[1] not in old_by_name]
+            if [row[1] for row in added]!=extra_names:return False
+            for row in added:
+                _,_,_,notnull,default,primary,hidden=row
+                if hidden!=0 or primary!=0:return False
+                if notnull and (default is None or str(default).strip().upper()=='NULL'):return False
+        return True
+
+
+def _smoke_runtime(binary,version,home,port,password,*,official=False,schema_db=None,baseline_db=None,before=None):
+    env=dict(HOME=str(home),PATH='/usr/bin:/bin',OPENCODE_SERVER_PASSWORD=password,XDG_DATA_HOME=str(Path(home)/'data'),XDG_CONFIG_HOME=str(Path(home)/'config'),XDG_CACHE_HOME=str(Path(home)/'cache'))
+    with subprocess.Popen([str(binary),'serve','--hostname','127.0.0.1','--port',str(port)],cwd=str(home),env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as proc:
+        try:
+            for _ in range(60):
+                if proc.poll() is not None:break
+                cfg={'opencode_port':port}
+                if runtime(cfg,password)==version:
+                    if runtime(cfg,'invalid') is not None:raise ValueError('auth_required')
+                    if not empty_collection(api(cfg,password,'session/active')) or not empty_collection(api(cfg,password,'pty')):
+                        raise ValueError('isolation_check_failed')
+                    after=schema(schema_db) if schema_db else None
+                    if baseline_db and schema_db and after!=before:
+                        if not schema_backward_compatible(baseline_db,schema_db):raise ValueError('migration_not_reversible')
+                    if official:
+                        import opencode_panel as oc
+                        req=Request(oc.serve_base_url(cfg)+'/',headers={'Authorization':oc._basic_auth_header(password)})
+                        with urlopen(req,timeout=5) as web_response:
+                            html=web_response.read(200000).decode('utf-8','ignore')
+                            if web_response.status!=200 or '<html' not in html.lower() or not any(x in html for x in ('<script','_assets','assets/')):
+                                raise ValueError('official_web_check_failed')
+                    check_sse(cfg,password)
+                    return after
+                time.sleep(.5)
+            raise ValueError('smoke_failed')
+        finally:
+            proc.terminate()
+            try:proc.wait(5)
+            except subprocess.TimeoutExpired:proc.kill()
+
+
+def smoke(path,version,source=None,rollback_binary=None,rollback_version=None):
+    path=Path(path);official=releases_kind(path)=='official'
     if not official: verify_web_files(path/'web',version)
     with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
         sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
-        db=Path(home)/'data/opencode/opencode.db'
+        db=Path(home)/'data/opencode/opencode.db';before=None;source=Path(source) if source else None
         if source:
             db.parent.mkdir(parents=True,mode=0o700)
             with closing(sqlite3.connect(source.as_uri()+'?mode=ro',uri=True)) as src,closing(sqlite3.connect(db)) as dest:
                 src.backup(dest)
             before=schema(db)
         password=uuid.uuid4().hex
-        env=dict(HOME=home,PATH='/usr/bin:/bin',OPENCODE_SERVER_PASSWORD=password,XDG_DATA_HOME=home+'/data',XDG_CONFIG_HOME=home+'/config',XDG_CACHE_HOME=home+'/cache')
-        with subprocess.Popen([str(path/'opencode'),'serve','--hostname','127.0.0.1','--port',str(port)],cwd=home,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as proc:
-            try:
-                for _ in range(60):
-                    if proc.poll() is not None:break
-                    cfg={'opencode_port':port}
-                    if runtime(cfg,password)==version:
-                        if runtime(cfg,'invalid') is not None:raise ValueError('auth_required')
-                        if not empty_collection(api(cfg,password,'session/active')) or not empty_collection(api(cfg,password,'pty')):
-                            raise ValueError('isolation_check_failed')
-                        if source and schema(db)!=before:raise ValueError('migration_not_reversible')
-                        if official:
-                            import opencode_panel as oc
-                            from urllib.request import urlopen
-                            req=Request(oc.serve_base_url(cfg)+'/',headers={'Authorization':oc._basic_auth_header(password)})
-                            with urlopen(req,timeout=5) as web_response:
-                                html=web_response.read(200000).decode('utf-8','ignore')
-                                if web_response.status!=200 or '<html' not in html.lower() or not any(x in html for x in ('<script','_assets','assets/')):
-                                    raise ValueError('official_web_check_failed')
-                        check_sse(cfg,password)
-                        return
-                    time.sleep(.5)
-                raise ValueError('smoke_failed')
-            finally:
-                proc.terminate()
-                try:proc.wait(5)
-                except subprocess.TimeoutExpired:proc.kill()
+        after=_smoke_runtime(path/'opencode',version,Path(home),port,password,
+            official=official,schema_db=db if source else None,baseline_db=source,before=before)
+        migrated=bool(source and after!=before)
+        if migrated and rollback_binary:
+            rollback_home=Path(home)/'rollback';rdb=rollback_home/'data/opencode/opencode.db'
+            rdb.parent.mkdir(parents=True,mode=0o700)
+            with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as src,closing(sqlite3.connect(rdb)) as dest:
+                src.backup(dest)
+            with socket.socket() as rsock:
+                rsock.bind(('127.0.0.1',0));rport=rsock.getsockname()[1]
+            rollback_after=_smoke_runtime(Path(rollback_binary),rollback_version or version,rollback_home,rport,password,
+                schema_db=rdb)
+            if rollback_after!=after:raise ValueError('migration_not_reversible')
+        return {'schema':after,'migrated':migrated}
 
 
 def check_sse(cfg,password):
@@ -337,7 +508,9 @@ def rollback(cfg,root,password,job):
     try:
         import opencode_panel as oc
         oc.kill_serve_process(root)
-        if schema(data_root()/'opencode.db')!=job['schema']:raise ValueError('incompatible_data')
+        allowed={job['schema']} if 'schema' in job else set()
+        if 'target_schema' in job:allowed.add(job['target_schema'])
+        if schema(data_root()/'opencode.db') not in allowed:raise ValueError('incompatible_data')
         point(root/'oc-releases',Path(job['previous']))
         restart(cfg,root,password,job['from_version'])
         save(root,job,'rolled_back')
@@ -388,7 +561,10 @@ def execute(cfg,root,password,job):
             database=data_root()/'opencode.db'
             if not database.is_file():raise ValueError('unknown_database')
             job['schema']=schema(database)
-            smoke(dst,version,database)
+            previous_binary=oc.find_opencode_bin(cfg)
+            smoke_result=smoke(dst,version,database,rollback_binary=previous_binary,rollback_version=old)
+            if isinstance(smoke_result,dict) and smoke_result.get('schema'):
+                job['target_schema']=smoke_result['schema']
             if schema(database)!=job['schema']:raise ValueError('schema_changed')
             job['previous']=str(prev)
             point(releases,prev,'previous')
@@ -399,7 +575,9 @@ def execute(cfg,root,password,job):
             if data.exists():shutil.copytree(data,releases/('snapshot-'+job['id']),symlinks=True)
             point(releases,dst);save(root,job,'verifying')
             restart(cfg,root,password,version)
-            if schema(database)!=job['schema']:raise ValueError('schema_changed')
+            allowed={job['schema']}
+            if 'target_schema' in job:allowed.add(job['target_schema'])
+            if schema(database) not in allowed:raise ValueError('schema_changed')
             save(root,job,'succeeded')
         except Exception as exc:
             job['error_code']=_error_code(exc)

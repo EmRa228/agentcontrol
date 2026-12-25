@@ -112,9 +112,15 @@ Flask `30328`, OpenCode `4096`.
   the latest stable official release directly from GitHub (asset digest/
   `SHA256SUMS` fallback, immutable tag revision), caches it in
   `state_dir/opencode-upstream.json`, and local `validate()`/`smoke()` gate
-  activation. Auto-update waiting/policy and retry state live in
+  activation. Smoke accepts additive schema migrations only after verifying the
+  previous binary still starts on the migrated disposable copy, and records the
+  target schema hash in `opencode-job.json` so rollback can keep additive data;
+  destructive schema changes still fail as `migration_not_reversible`.
+  Auto-update waiting/policy and retry state live in
   `opencode-update-policy.json`, `opencode-auto.json`, `opencode-schedule.json`
-  and `opencode-job.json`.
+  and `opencode-job.json`. When OpenCode is enabled, the panel header shows its
+  version next to the panel version and the ⟳ refresh button checks both panel
+  and OpenCode updates.
 - `panel/releases.candidate(installed, root)` returns the cached upstream release
   only when it is newer; `current_release(installed, root)` recognizes an
   installed version matching that release. `/api/opencode/versions` returns

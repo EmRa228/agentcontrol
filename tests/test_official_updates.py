@@ -1,4 +1,4 @@
-import json, tempfile, unittest, time, hashlib
+import json, sqlite3, tempfile, unittest, time, hashlib
 from pathlib import Path
 from unittest.mock import patch
 import opencode_panel
@@ -51,6 +51,82 @@ class OfficialReleaseTests(unittest.TestCase):
                 self.assertTrue(opencode_panel.official_web_enabled())
                 self.assertEqual(opencode_panel.web_build_version(),'2.6.6')
                 self.assertFalse(opencode_panel.web_install_required({'state_dir':tmp}))
+
+
+class SchemaCompatibilityTests(unittest.TestCase):
+    def make_db(self,path,statements):
+        conn=sqlite3.connect(path)
+        for statement in statements:conn.execute(statement)
+        conn.commit();conn.close();return path
+
+    def test_additive_schema_migration_is_backward_compatible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            old=self.make_db(root/'old.db',[
+                'CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)',
+                "CREATE INDEX item_name ON item(name)",
+                'CREATE TABLE legacy (id INTEGER PRIMARY KEY)',
+            ])
+            new=self.make_db(root/'new.db',[
+                'CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT, note TEXT, score INTEGER DEFAULT 0 NOT NULL)',
+                'CREATE INDEX item_name ON item(name)',
+                'CREATE INDEX item_score ON item(score)',
+                'CREATE TABLE legacy (id INTEGER PRIMARY KEY)',
+                'CREATE TABLE extra (id INTEGER PRIMARY KEY)',
+            ])
+            self.assertTrue(releases.schema_backward_compatible(old,new))
+            self.assertFalse(releases.schema_backward_compatible(new,old))
+
+    def test_non_additive_schema_changes_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            base=self.make_db(root/'base.db',[
+                'CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)',
+                'CREATE INDEX item_name ON item(name)',
+                'CREATE TABLE old_only (id INTEGER PRIMARY KEY)',
+            ])
+            cases={
+                'required':[
+                    'CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT, required TEXT NOT NULL)',
+                    'CREATE INDEX item_name ON item(name)',
+                    'CREATE TABLE old_only (id INTEGER PRIMARY KEY)',
+                ],
+                'changed_column':[
+                    'CREATE TABLE item (id INTEGER PRIMARY KEY, name INTEGER)',
+                    'CREATE INDEX item_name ON item(name)',
+                    'CREATE TABLE old_only (id INTEGER PRIMARY KEY)',
+                ],
+                'changed_index':[
+                    'CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)',
+                    'CREATE INDEX item_name ON item(name DESC)',
+                    'CREATE TABLE old_only (id INTEGER PRIMARY KEY)',
+                ],
+                'dropped_table':[
+                    'CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)',
+                    'CREATE INDEX item_name ON item(name)',
+                ],
+                'dropped_index':[
+                    'CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)',
+                    'CREATE TABLE old_only (id INTEGER PRIMARY KEY)',
+                ],
+            }
+            for name,statements in cases.items():
+                with self.subTest(name=name):
+                    new=self.make_db(root/(name+'.db'),statements)
+                    self.assertFalse(releases.schema_backward_compatible(base,new))
+
+    def test_rollback_accepts_recorded_migration_target_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);releases_root=root/'oc-releases';old=releases_root/'old';old.mkdir(parents=True)
+            releases.point(releases_root,old)
+            job={'previous':str(old),'from_version':'1.0.0','schema':'old-hash','target_schema':'new-hash'}
+            with patch.object(releases,'data_root',return_value=root),patch.object(releases,'schema',return_value='new-hash'),patch.object(opencode_panel,'kill_serve_process'),patch.object(releases,'restart') as restart:
+                releases.rollback({},root,'',job)
+            self.assertEqual((releases_root/'current').resolve(),old)
+            self.assertEqual(releases.status(root)['stage'],'rolled_back')
+            self.assertEqual(restart.call_args.args[3],'1.0.0')
+            with patch.object(releases,'data_root',return_value=root),patch.object(releases,'schema',return_value='other-hash'),patch.object(opencode_panel,'kill_serve_process'),patch.object(releases,'restart'):
+                with self.assertRaises(ValueError):releases.rollback({},root,'',job)
 
 class CurrentReleaseTests(unittest.TestCase):
     def test_current_release_recognized_without_upgrade_candidate(self):
