@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#f4f6fa">
-  <meta name="fleet-version" content="1.22.0">
+  <meta name="fleet-version" content="1.22.1">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
@@ -520,7 +520,7 @@
       <p id="rollout-err" class="err"></p>
       <div class="modal-actions">
         <button class="btn btn-ghost btn-sm" type="button" onclick="closeRolloutModal()">Cancel</button>
-        <button class="btn btn-primary btn-sm" type="button" id="rollout-start-btn" onclick="submitRollout()" disabled>Start update</button>
+        <button class="btn btn-primary btn-sm" type="button" id="rollout-start-btn" onclick="submitRollout()" disabled>Update now</button>
       </div>
     </div>
   </div>
@@ -700,7 +700,7 @@
   <div id="opencode-update-modal" class="modal-overlay hidden" data-modal-closable="1">
     <div class="modal modal-wide">
       <div class="modal-header"><h2>Update OpenCode</h2><button type="button" class="modal-close-x" onclick="closeOpencodeUpdates()" aria-label="Close">×</button></div>
-      <p class="sub">Official OpenCode releases. Servers update only when their OpenCode service is idle; existing sessions and drafts are preserved.</p>
+      <p class="sub">Official OpenCode releases. Update when idle waits for no active sessions; Update now restarts immediately and interrupts active sessions.</p>
       <p class="sub">Automatic updates are on by default and follow the schedule below.</p>
       <div id="opencode-update-summary" class="inline-note"></div>
       <div id="opencode-update-list"></div>
@@ -717,7 +717,7 @@
         <span id="opencode-auto-msg" class="sub"></span>
       </div>
       <p id="opencode-update-err" class="err"></p>
-      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="closeOpencodeUpdates()">Close</button><button class="btn btn-primary btn-sm" type="button" id="opencode-update-submit" onclick="submitOpencodeUpdates()">Update when idle</button></div>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="closeOpencodeUpdates()">Close</button><button class="btn btn-ghost btn-sm" type="button" id="opencode-update-submit" onclick="submitOpencodeUpdates(false)">Update when idle</button><button class="btn btn-primary btn-sm" type="button" id="opencode-update-now" onclick="submitOpencodeUpdates(true)">Update now</button></div>
     </div>
   </div>
 
@@ -3409,7 +3409,7 @@
         list.innerHTML = '';
         canary.innerHTML = '';
         startBtn.disabled = true;
-        startBtn.textContent = 'Start update';
+        startBtn.textContent = 'Update now';
         return;
       }
       const eligibleIds = new Set(eligible.map(s => s.id));
@@ -3584,6 +3584,7 @@
     const summary = document.getElementById('opencode-update-summary');
     const list = document.getElementById('opencode-update-list');
     const submit = document.getElementById('opencode-update-submit');
+    const submitNow = document.getElementById('opencode-update-now');
     if (!summary || !list || !submit) return;
     const eligible = ocUpdateState.servers.filter(s => s.eligible && s.data?.update_available && s.data?.verified);
     const chosen = eligible.filter(s => ocUpdateState.selected.has(s.id));
@@ -3617,6 +3618,10 @@
     }
     submit.textContent = ocUpdateState.loading ? 'Checking…' : (ocUpdateState.scheduled ? 'Scheduled' : 'Update when idle');
     submit.disabled = ocUpdateState.loading || Boolean(ocUpdateState.scheduled) || !chosen.length;
+    if (submitNow) {
+      submitNow.textContent = ocUpdateState.loading ? 'Checking…' : (ocUpdateState.scheduled ? 'Started' : 'Update now');
+      submitNow.disabled = ocUpdateState.loading || Boolean(ocUpdateState.scheduled) || !chosen.length;
+    }
   }
 
   async function refresh() {
@@ -3657,23 +3662,26 @@
     if (checked) ocUpdateState.selected.add(id); else ocUpdateState.selected.delete(id);
     render();
   };
-  window.submitOpencodeUpdates = async function () {
+  window.submitOpencodeUpdates = async function (force = false) {
     const err = document.getElementById('opencode-update-err');
     const when = document.getElementById('opencode-update-when').value;
     const canaryId = document.getElementById('opencode-update-canary')?.value || '';
     const btn = document.getElementById('opencode-update-submit');
+    const btnNow = document.getElementById('opencode-update-now');
     err.textContent = '';
     const servers = ocUpdateState.servers.filter(s => ocUpdateState.selected.has(s.id) && s.eligible && s.data?.update_available && s.data?.verified);
     if (!servers.length) { err.textContent = 'Select at least one verified server.'; return; }
     const versions = [...new Set(servers.map(s => s.data.verified))];
     if (versions.length !== 1) { err.textContent = 'Selected servers must share one verified version.'; return; }
     if (!servers.some(s => s.id === canaryId)) { err.textContent = 'Select a canary from the verified targets.'; return; }
+    if (force && !confirm(`Update OpenCode now on ${servers.length} selected server${servers.length === 1 ? '' : 's'}? Active OpenCode sessions will be interrupted and OpenCode will restart.`)) return;
     const now = new Date(); let due = now;
-    if (when === '0200') {
+    if (!force && when === '0200') {
       due = new Date(now); due.setHours(2, 0, 0, 0);
       if (due.getTime() <= now.getTime() + 5000) due.setDate(due.getDate() + 1);
     }
-    btn.disabled = true;
+    if (btn) btn.disabled = true;
+    if (btnNow) btnNow.disabled = true;
     try {
       const requestId = crypto.randomUUID().replaceAll('-', '');
       const res = await api('/api/fleet/opencode/schedule', {
@@ -3682,6 +3690,7 @@
           request_id: requestId, version: versions[0],
           servers: servers.map(s => s.id), canary: canaryId,
           due_at: Math.floor(due.getTime() / 1000),
+          ...(force ? { force: true } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -3692,9 +3701,15 @@
         return;
       }
       ocUpdateState.scheduled = data.id;
-      err.textContent = `Canary plan queued for ${due.toLocaleString()} local time: ${servers.find(s => s.id === canaryId).name} first, then remaining servers one at a time. Busy servers wait for idle without interrupting active agents.`;
+      err.textContent = force
+        ? `Update now started: ${servers.find(s => s.id === canaryId).name} first, then remaining servers one at a time. Active OpenCode sessions will be interrupted.`
+        : `Canary plan queued for ${due.toLocaleString()} local time: ${servers.find(s => s.id === canaryId).name} first, then remaining servers one at a time. Busy servers wait for idle without interrupting active agents.`;
       await refresh();
-    } finally { btn.disabled = false; render(); }
+    } finally {
+      if (btn) btn.disabled = false;
+      if (btnNow) btnNow.disabled = false;
+      render();
+    }
   };
   window.addEventListener('online', () => { if (!document.getElementById('opencode-update-modal')?.classList.contains('hidden') && ocUpdateState.servers.length) refresh(); });
 

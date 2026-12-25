@@ -561,6 +561,7 @@
       </div>
       <div class="header-menu">
         <span class="live" id="live-indicator">● live</span>
+        <button class="btn btn-ghost btn-sm" type="button" id="panel-update-now-btn" data-action="checkAndApplyUpdate" data-arg="1" title="Check and install the latest panel update">Update now</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="openSettingsModal">Settings</button>
         <button type="button" class="btn btn-ghost" data-action="refreshAll">Refresh</button>
         <details><summary>Tools &amp; account</summary><button class="btn btn-ghost" data-action="openTerminal">Terminal</button><button class="btn btn-ghost" data-action="signOutCurrent">Sign out</button></details>
@@ -852,7 +853,7 @@
           </div>
         </div>
 <div class="settings-row"><button class="btn btn-ghost" data-action="openSessionsModal">Sessions &amp; devices</button><button class="btn btn-ghost" data-action="openTokensModal">API tokens</button><button class="btn btn-ghost" data-action="openAuditModal">Audit log</button></div><p id="security-status"></p></section>
-        <section data-view="maintenance" hidden><button class="btn btn-ghost" data-action="checkAndApplyUpdate" data-arg="1">Check &amp; update panel</button><button class="btn btn-ghost" data-page="integrations">Integration versions →</button></section>
+        <section data-view="maintenance" hidden><button class="btn btn-ghost" data-action="checkAndApplyUpdate" data-arg="1">Update panel now</button><button class="btn btn-ghost" data-page="integrations">Integration versions →</button></section>
         <section data-view="appearance" hidden><div class="settings-block">
           <div class="section-title">Appearance</div>
           <div class="settings-row">

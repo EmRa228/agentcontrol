@@ -9,6 +9,7 @@
     const summary = document.getElementById('opencode-update-summary');
     const list = document.getElementById('opencode-update-list');
     const submit = document.getElementById('opencode-update-submit');
+    const submitNow = document.getElementById('opencode-update-now');
     if (!summary || !list || !submit) return;
     const eligible = ocUpdateState.servers.filter(s => s.eligible && s.data?.update_available && s.data?.verified);
     const chosen = eligible.filter(s => ocUpdateState.selected.has(s.id));
@@ -42,6 +43,10 @@
     }
     submit.textContent = ocUpdateState.loading ? 'Checking…' : (ocUpdateState.scheduled ? 'Scheduled' : 'Update when idle');
     submit.disabled = ocUpdateState.loading || Boolean(ocUpdateState.scheduled) || !chosen.length;
+    if (submitNow) {
+      submitNow.textContent = ocUpdateState.loading ? 'Checking…' : (ocUpdateState.scheduled ? 'Started' : 'Update now');
+      submitNow.disabled = ocUpdateState.loading || Boolean(ocUpdateState.scheduled) || !chosen.length;
+    }
   }
 
   async function refresh() {
@@ -82,23 +87,26 @@
     if (checked) ocUpdateState.selected.add(id); else ocUpdateState.selected.delete(id);
     render();
   };
-  window.submitOpencodeUpdates = async function () {
+  window.submitOpencodeUpdates = async function (force = false) {
     const err = document.getElementById('opencode-update-err');
     const when = document.getElementById('opencode-update-when').value;
     const canaryId = document.getElementById('opencode-update-canary')?.value || '';
     const btn = document.getElementById('opencode-update-submit');
+    const btnNow = document.getElementById('opencode-update-now');
     err.textContent = '';
     const servers = ocUpdateState.servers.filter(s => ocUpdateState.selected.has(s.id) && s.eligible && s.data?.update_available && s.data?.verified);
     if (!servers.length) { err.textContent = 'Select at least one verified server.'; return; }
     const versions = [...new Set(servers.map(s => s.data.verified))];
     if (versions.length !== 1) { err.textContent = 'Selected servers must share one verified version.'; return; }
     if (!servers.some(s => s.id === canaryId)) { err.textContent = 'Select a canary from the verified targets.'; return; }
+    if (force && !confirm(`Update OpenCode now on ${servers.length} selected server${servers.length === 1 ? '' : 's'}? Active OpenCode sessions will be interrupted and OpenCode will restart.`)) return;
     const now = new Date(); let due = now;
-    if (when === '0200') {
+    if (!force && when === '0200') {
       due = new Date(now); due.setHours(2, 0, 0, 0);
       if (due.getTime() <= now.getTime() + 5000) due.setDate(due.getDate() + 1);
     }
-    btn.disabled = true;
+    if (btn) btn.disabled = true;
+    if (btnNow) btnNow.disabled = true;
     try {
       const requestId = crypto.randomUUID().replaceAll('-', '');
       const res = await api('/api/fleet/opencode/schedule', {
@@ -107,6 +115,7 @@
           request_id: requestId, version: versions[0],
           servers: servers.map(s => s.id), canary: canaryId,
           due_at: Math.floor(due.getTime() / 1000),
+          ...(force ? { force: true } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -117,9 +126,15 @@
         return;
       }
       ocUpdateState.scheduled = data.id;
-      err.textContent = `Canary plan queued for ${due.toLocaleString()} local time: ${servers.find(s => s.id === canaryId).name} first, then remaining servers one at a time. Busy servers wait for idle without interrupting active agents.`;
+      err.textContent = force
+        ? `Update now started: ${servers.find(s => s.id === canaryId).name} first, then remaining servers one at a time. Active OpenCode sessions will be interrupted.`
+        : `Canary plan queued for ${due.toLocaleString()} local time: ${servers.find(s => s.id === canaryId).name} first, then remaining servers one at a time. Busy servers wait for idle without interrupting active agents.`;
       await refresh();
-    } finally { btn.disabled = false; render(); }
+    } finally {
+      if (btn) btn.disabled = false;
+      if (btnNow) btnNow.disabled = false;
+      render();
+    }
   };
   window.addEventListener('online', () => { if (!document.getElementById('opencode-update-modal')?.classList.contains('hidden') && ocUpdateState.servers.length) refresh(); });
 

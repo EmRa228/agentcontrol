@@ -2839,7 +2839,12 @@ import {settingsNavigation} from './settings-nav.js';
         if(stage)el.append(` · ${stage.replaceAll('_',' ')} ${data.job.error_code||''}`);
         if(active) {ocCheckTimer=setTimeout(checkOpencodeUpdate,3000);return;}
         if(actions && data.update_available && data.eligible && data.verified && stage!=='manual_recovery_required'){
-          const btn=document.createElement('button');btn.className='btn btn-primary btn-sm';
+          const nowBtn=document.createElement('button');nowBtn.className='btn btn-primary btn-sm';
+          nowBtn.textContent='Update now '+data.verified;
+          nowBtn.title='Update OpenCode immediately and restart it; active sessions will be interrupted';
+          nowBtn.addEventListener('click',()=>updateOpencodeVersion(data.verified,ready?data.job.id:null,{force:true}));
+          actions.append(nowBtn);
+          const btn=document.createElement('button');btn.className='btn btn-ghost btn-sm';
           btn.textContent=(ready?'Apply ':'Update when idle ')+data.verified;
           btn.addEventListener('click',()=>ready?updateOpencodeVersion(data.verified,data.job.id):scheduleOpencodeUpdate(data.verified));
           actions.append(btn);
@@ -2899,10 +2904,18 @@ import {settingsNavigation} from './settings-nav.js';
       await checkOpencodeUpdate();
     }
 
-    async function updateOpencodeVersion(version,id) {
-      if (!version || (id&&!confirm('Restart OpenCode when idle? Connections may briefly drop.'))) return;
-      const res=await apiFetch('/api/opencode/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version,id,apply:!!id})});
-      if(!res.ok)toast((await res.json()).error||'Update refused','error');
+    async function updateOpencodeVersion(version,id,opts={}) {
+      if(!version)return;
+      const force=opts.force===true;
+      if (force && !confirm('Update OpenCode now and restart it? Active sessions will be interrupted.')) return;
+      if (!force && id && !confirm('Restart OpenCode when idle? Connections may briefly drop.')) return;
+      const payload={version};
+      if (id) { payload.id=id; payload.apply=true; }
+      if (force) payload.force=true;
+      const res=await apiFetch('/api/opencode/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)toast(data.error||'Update refused','error');
+      else if(force)toast(`OpenCode ${version} update started now.`,'success');
       await checkOpencodeUpdate();
     }
 

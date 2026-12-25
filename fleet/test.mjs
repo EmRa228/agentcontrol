@@ -628,3 +628,25 @@ test('legacy repair accepts old protocol-2 panels and skips current ones',async(
  assert.equal(ac.versionIsAtLeast('1.18.0','1.19.3'),false);
  assert.equal(ac.versionIsAtLeast('1.19.3','1.19.3'),true);
 });
+
+test('orchestrated OpenCode update now carries force through prepare and apply',async()=>{
+ const env=fixture();env.KV.set('servers',JSON.stringify({servers:[server('a')]}));await ac.migrateRegistry(env,false);env.REGISTRY='d1';
+ const now=Math.floor(Date.now()/1000);
+ const created=await ac.enqueueOpencode(env,{request_id:'c'.repeat(32),version:'2.6.6',servers:['a'],canary:'a',due_at:now,force:true});
+ assert.equal(created.status,202);const body=await created.json();assert.equal(body.force,true);
+ let stage='';const posts=[];
+ const proxy=async(s,path,method,req)=>{
+  if(path.startsWith('/api/opencode/versions'))return Response.json({installed:stage==='succeeded'?'2.6.6':'2.4.6',running:stage==='succeeded'?'2.6.6':'2.4.6',eligible:true,job:stage?{id:'job-force',stage}:{}});
+  if(path==='/api/opencode/update'){
+   posts.push(req);
+   if(req.id){stage='succeeded';return Response.json({id:req.id,stage:'applying'},{status:202});}
+   stage='waiting_for_idle';return Response.json({id:'job-force',stage:'queued'},{status:202});
+  }
+  return Response.json({});
+ };
+ await ac.advance(env,proxy);
+ await ac.advance(env,proxy);
+ assert.equal(posts.length,2);
+ assert.deepEqual(posts[0],{version:'2.6.6',force:true});
+ assert.deepEqual(posts[1],{version:'2.6.6',id:'job-force',apply:true,force:true});
+});

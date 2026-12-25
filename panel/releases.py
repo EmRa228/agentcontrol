@@ -347,6 +347,7 @@ def rollback(cfg,root,password,job):
 
 def execute(cfg,root,password,job):
     import opencode_panel as oc
+    force=job.get('force') is True
     with exclusive(root):
         if job['stage'] in SWITCHING:
             if job['stage']!='manual_recovery_required':rollback(cfg,root,password,job)
@@ -367,10 +368,12 @@ def execute(cfg,root,password,job):
                 if meta.get('archive_sha256'):env['AC_ARCHIVE_SHA256']=meta['archive_sha256']
                 if meta.get('binary'):env['AC_BINARY_HASH']=meta['binary']
                 subprocess.run(['bash',str(ROOT/'scripts/update-opencode.sh'),'--version',version,'--stage',str(dst)],check=True,timeout=1800,env=env)
-                validate(dst,meta);smoke(dst,version);save(root,job,'prepared');return
-            validate(dst,meta)
+                validate(dst,meta);smoke(dst,version);save(root,job,'prepared')
+                if not force:return
+            else:
+                validate(dst,meta)
             if not integration_enabled(cfg):raise ValueError('integration_disabled')
-            if not idle(cfg,password):save(root,job,'waiting_for_idle');return
+            if not force and not idle(cfg,password):save(root,job,'waiting_for_idle');return
             current=releases/'current'
             if not current.exists():
                 prev=Path(tempfile.mkdtemp(dir=releases,prefix='legacy-'))
@@ -390,7 +393,7 @@ def execute(cfg,root,password,job):
             job['previous']=str(prev)
             point(releases,prev,'previous')
             save(root,job,'switching')
-            if not idle(cfg,password):save(root,job,'waiting_for_idle');return
+            if not force and not idle(cfg,password):save(root,job,'waiting_for_idle');return
             oc.kill_serve_process(root)
             data=data_root()
             if data.exists():shutil.copytree(data,releases/('snapshot-'+job['id']),symlinks=True)
@@ -435,7 +438,7 @@ def _manual_scheduled_tick(cfg, root, password, trigger, data):
         if stage in SWITCHING or stage in ('queued','running','applying'):
             if data.get('stage')!='preparing': data.update(stage='preparing'); write_schedule(root,data)
             return data
-        if job.get('version')==data['version'] and stage in ('prepared','waiting_for_idle') and idle(cfg,password):
+        if job.get('version')==data['version'] and stage in ('prepared','waiting_for_idle') and (job.get('force') is True or idle(cfg,password)):
             with exclusive(root):
                 current=status(root)
                 if current.get('id')==job.get('id'):
@@ -474,7 +477,7 @@ def auto_tick(cfg, root, password, trigger):
             write_auto(root,auto)
         return auto
     if job.get('auto') and stage in ('prepared','waiting_for_idle'):
-        if idle(cfg,password):
+        if idle(cfg,password) or job.get('force') is True:
             with exclusive(root):
                 current=status(root)
                 if current.get('id')==job.get('id') and current.get('stage') in ('prepared','waiting_for_idle'):

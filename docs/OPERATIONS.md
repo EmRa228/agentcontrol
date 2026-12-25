@@ -369,11 +369,14 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   revision), stages and smoke-tests it locally. Automatic updates are enabled by
   default (`opencode-update-policy.json`: 6-hour checks, stable releases, major
   allowed), can be changed in Settings or `GET/POST /api/opencode/auto-update`,
-  and wait for no active sessions. Apply waits
-  for no active sessions (`session/active` and PTY checks), snapshots OpenCode
-  data in a quiescent state, switches the single `oc-releases/current` pointer
-  atomically, restarts only the OpenCode service, verifies live version/API/web
-  and rolls back on failure. Active sessions are never killed to force an update.
+  and wait for no active sessions. Idle apply waits for no active sessions
+  (`session/active` and PTY checks), snapshots OpenCode data in a quiescent
+  state, switches the single `oc-releases/current` pointer atomically, restarts
+  only the OpenCode service, verifies live version/API/web and rolls back on
+  failure. An explicit **Update now** action (`force: true`) bypasses the idle
+  wait, interrupts active OpenCode sessions and restarts OpenCode immediately;
+  automatic and scheduled `Update when idle` paths never force-restart active
+  sessions.
 - `agentcontrol-maintenance.timer` runs daily at 04:00: retention, `/etc` + SQLite
   backups (`state_dir/backups`), verified-build cleanup guarded by the update
   lock, disk/cert/version alerts. Its version notice only reports upstream; it

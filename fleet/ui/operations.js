@@ -175,7 +175,7 @@
         list.innerHTML = '';
         canary.innerHTML = '';
         startBtn.disabled = true;
-        startBtn.textContent = 'Start update';
+        startBtn.textContent = 'Update now';
         return;
       }
       const eligibleIds = new Set(eligible.map(s => s.id));

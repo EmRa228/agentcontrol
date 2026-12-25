@@ -2017,6 +2017,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     const payload: Record<string, unknown> = { version: body.version };
     if (typeof body.id === 'string' && /^[a-f0-9]{32}$/.test(body.id)) payload.id = body.id;
     if (body.apply === true) payload.apply = true;
+    if (body.force === true) payload.force = true;
     const servers = await readServers(env.KV, env);
     const server = servers.find(s => s.id === serverId);
     if (!server) return json({ error: 'Unknown server' }, 404);

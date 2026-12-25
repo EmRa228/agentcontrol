@@ -106,6 +106,7 @@ class OpenCodePanelTests(unittest.TestCase):
                     with client.get(url, headers=headers) as response:
                         self.assertEqual(response.status_code, 200)
                         self.assertEqual(response.headers["Cache-Control"], "no-store")
+                        self.assertIn(b'<base href="/oc/">', response.data)
                         self.assertIn(b"/oc/assets/app.js", response.data)
                         self.assertIn(b"/oc/__agentcontrol_bridge.js", response.data)
                 with client.get('/oc/index.html') as index_response:

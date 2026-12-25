@@ -520,7 +520,7 @@
       <p id="rollout-err" class="err"></p>
       <div class="modal-actions">
         <button class="btn btn-ghost btn-sm" type="button" onclick="closeRolloutModal()">Cancel</button>
-        <button class="btn btn-primary btn-sm" type="button" id="rollout-start-btn" onclick="submitRollout()" disabled>Start update</button>
+        <button class="btn btn-primary btn-sm" type="button" id="rollout-start-btn" onclick="submitRollout()" disabled>Update now</button>
       </div>
     </div>
   </div>
@@ -700,7 +700,7 @@
   <div id="opencode-update-modal" class="modal-overlay hidden" data-modal-closable="1">
     <div class="modal modal-wide">
       <div class="modal-header"><h2>Update OpenCode</h2><button type="button" class="modal-close-x" onclick="closeOpencodeUpdates()" aria-label="Close">×</button></div>
-      <p class="sub">Official OpenCode releases. Servers update only when their OpenCode service is idle; existing sessions and drafts are preserved.</p>
+      <p class="sub">Official OpenCode releases. Update when idle waits for no active sessions; Update now restarts immediately and interrupts active sessions.</p>
       <p class="sub">Automatic updates are on by default and follow the schedule below.</p>
       <div id="opencode-update-summary" class="inline-note"></div>
       <div id="opencode-update-list"></div>
@@ -717,7 +717,7 @@
         <span id="opencode-auto-msg" class="sub"></span>
       </div>
       <p id="opencode-update-err" class="err"></p>
-      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="closeOpencodeUpdates()">Close</button><button class="btn btn-primary btn-sm" type="button" id="opencode-update-submit" onclick="submitOpencodeUpdates()">Update when idle</button></div>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="closeOpencodeUpdates()">Close</button><button class="btn btn-ghost btn-sm" type="button" id="opencode-update-submit" onclick="submitOpencodeUpdates(false)">Update when idle</button><button class="btn btn-primary btn-sm" type="button" id="opencode-update-now" onclick="submitOpencodeUpdates(true)">Update now</button></div>
     </div>
   </div>
 

@@ -143,11 +143,15 @@ Flask `30328`, OpenCode `4096`.
   `state_dir/opencode-schedule.json`; monitor's `scheduled_tick` handles manual
   schedules first and then `auto_tick` for automatic official updates, downloading/
   staging without interrupting active sessions and applying only when due and
-  idle. Fleet has a separate D1 sequential canary plan (`fleet/src/jobs.ts:enqueueOpencode`/`advanceOpencode`).
+  idle. `POST /api/opencode/update` with `force: true` (UI/Fleet **Update now**)
+  skips idle checks and restarts OpenCode immediately, interrupting active
+  sessions. Fleet has a separate D1 sequential canary plan
+  (`fleet/src/jobs.ts:enqueueOpencode`/`advanceOpencode`) with optional `force`.
 - `ensure_serve()` starts one shared serve lazily (or at panel startup), using
   `OPENCODE_SERVER_PASSWORD` from `opencode-serve-password`; state/log in
   `opencode-serve.json`/`.log`. `/oc` proxy strips hop headers, enforces panel
-  session/same-origin, preserves SSE/WS and injects `__agentcontrol_bridge.js`.
+  session/same-origin, preserves SSE/WS, injects `<base href="/oc/">` so deep
+  session routes load relative assets, and injects `__agentcontrol_bridge.js`.
   Provider secrets live in `opencode-secrets.json` + `opencode-providers.env`;
   `apply_provider_config()` writes provider references into
   `~/.config/opencode/opencode.json`. V2 credentials live in

@@ -53,8 +53,9 @@ instructions.
   sessions, snapshot/rollback, and require no catalog entry or panel version bump.
   `candidate()` = newer verified upstream target; `current_release()` = matching
   installed upstream release; `/api/opencode/versions` exposes `already_current`,
-  `policy`, `auto`, `upstream`; apply/schedule still require isolation + idle
-  sessions and restart only OpenCode; journal/rollback in `opencode-job.json`.
+  `policy`, `auto`, `upstream`; normal apply/schedule require isolation + idle
+  sessions while explicit `force: true` (Update now) interrupts active sessions
+  and restarts only OpenCode; journal/rollback in `opencode-job.json`.
 - **OpenCode `/oc/` proxy:** public static GET/HEAD assets negotiate `br`/`gzip`
   with loopback OpenCode, preserve upstream `Content-Encoding`/`Content-Length`/
   `ETag`/`Vary`, switch the loopback cap off for API/SSE/HTML, and cache assets

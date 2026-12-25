@@ -353,6 +353,7 @@ def api_opencode_update():
     data = request.get_json(silent=True) or {}
     if not isinstance(data,dict):return jsonify(error="Expected object"),400
     target = str(data.get("version") or "").strip()
+    force = data.get("force") is True
     installed=opencode_panel.binary_version(opencode_panel.find_opencode_bin(CFG))
     approved=releases.candidate(installed, STATE_DIR)
     if not processes.enabled() or not approved or target!=approved['version']:
@@ -364,11 +365,13 @@ def api_opencode_update():
             job=releases.status(STATE_DIR)
             if job.get('stage') in releases.SWITCHING|{'queued','running','applying'}:return jsonify(error='Release busy'),409
             if data.get('apply') is True:
-                if job.get('stage') not in ('prepared','waiting_for_idle') or job['id']!=data.get('id') or job['version']!=target:
+                if job.get('stage') not in ('prepared','waiting_for_idle') or (data.get('id') and job['id']!=data.get('id')) or job['version']!=target:
                     return jsonify(error='Prepare this release first'),409
                 stage='applying'
+                if force: job['force']=True
             else:
                 job=dict(id=releases.uuid.uuid4().hex,version=target,from_version=installed,created_at=time.time())
+                if force: job['force']=True
                 stage='queued'
             releases.save(STATE_DIR,job,stage)
         try:processes.ctl('start','agentcontrol-oc-update.service')
@@ -496,6 +499,7 @@ _PUBLIC_ASSET_SUFFIXES = (
 )
 _PRIVATE_SUBPATH_PREFIXES = ("api/", "server/", "global/", "experimental/", "auth/")
 THEME_SCRIPT_TAG = '<script src="/oc/__agentcontrol_theme.js"></script>'
+BASE_HREF_TAG = '<base href="/oc/">'
 OPENCODE_THEME_JS = r"""/* AgentControl: default OpenCode to light unless the user chose a scheme. */
 (function () {
   'use strict';
@@ -555,7 +559,21 @@ def _navigation(subpath: str) -> bool:
     )
 
 
+def _inject_base_href(html: str) -> str:
+    if re.search(r"<base\b", html, re.I):
+        return html
+    for pattern in (r"<head\b[^>]*>", r"<html\b[^>]*>"):
+        marker = re.search(pattern, html, re.I)
+        if marker:
+            return html[:marker.end()] + BASE_HREF_TAG + html[marker.end():]
+    doctype = re.match(r"<!doctype[^>]*>", html, re.I)
+    if doctype:
+        return html[:doctype.end()] + BASE_HREF_TAG + html[doctype.end():]
+    return BASE_HREF_TAG + html
+
+
 def _inject_theme_script(html: str) -> str:
+    html = _inject_base_href(html)
     if THEME_SCRIPT_TAG in html:
         return html
     marker = re.search(r'<script\b[^>]*\btype=["\']module["\'][^>]*>', html, re.I)

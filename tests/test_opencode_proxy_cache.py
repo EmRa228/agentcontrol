@@ -164,6 +164,7 @@ class OfficialProxyRouteTests(unittest.TestCase):
         ):
             nav = self.client.get("/oc/", headers={"Accept": "text/html"})
             self.assertEqual(nav.status_code, 200)
+            self.assertIn(b'<base href="/oc/">', nav.data)
             self.assertIn(b'/oc/__agentcontrol_theme.js', nav.data)
             self.assertEqual(nav.headers["Content-Security-Policy"], "script-src 'self'")
             theme_js = self.client.get("/oc/__agentcontrol_theme.js")
