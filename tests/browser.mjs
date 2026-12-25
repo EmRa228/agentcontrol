@@ -220,7 +220,7 @@ try{
   assert.deepEqual(copies[1].servers,['c']);assert.equal(copies[1].request_id,copies[0].request_id);assert(!calls.includes('/api/fleet/settings'));
 
   await click('#shared-modal .modal-close-x');
-  copies.length=0;preflightCalls.length=0;preflightMode='refuse';preflightDelay=250;
+  copies.length=0;preflightCalls.length=0;preflightMode='refuse';preflightDelay=1200;
   await click('#fleet-settings summary');await click('[onclick="openSharedModal()"]');await page.selectOption('#shared-source-server','a');
   await page.waitForSelector('[data-credential-id=one]');
   assert.equal(await page.locator('#shared-source-items input:checked').count(),5);
@@ -228,7 +228,7 @@ try{
   await page.locator('[data-credential-id=one]').check();
   await page.locator('#shared-target-servers input[value=b]').check();
   assert.equal(await page.locator('#copy-go').isDisabled(),true);
-  assert((await page.locator('#shared-target-servers').textContent()).includes('Checking'));
+  await page.waitForFunction(()=>document.querySelector('#shared-target-servers').textContent.includes('Checking'));
   await page.waitForFunction(()=>document.querySelector('#shared-target-servers').textContent.includes('Sign in required'));
   assert.equal(await page.locator('#copy-go').isDisabled(),true);
   assert.equal(copies.length,0);
