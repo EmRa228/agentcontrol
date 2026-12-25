@@ -67,6 +67,22 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"ACTIONS", response.data)
 
+    def test_terminal_uses_vendored_xterm_with_paste_and_fullscreen(self):
+        page = self.client.get("/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'id="terminal-paste-btn"', page.data)
+        self.assertIn(b'id="terminal-fullscreen-btn"', page.data)
+        self.assertIn(b'id="terminal-view"', page.data)
+        for path, marker in (
+            ("/static/vendor/xterm/xterm.js", b"Terminal"),
+            ("/static/vendor/xterm/xterm.css", b".xterm"),
+            ("/static/vendor/xterm/addon-fit.js", b"FitAddon"),
+            ("/static/vendor/xterm/LICENSE", b"MIT"),
+        ):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, path)
+            self.assertIn(marker, response.data, path)
+
     def test_public_status(self):
         response = self.client.get("/api/public/status")
         self.assertEqual(response.status_code, 200)

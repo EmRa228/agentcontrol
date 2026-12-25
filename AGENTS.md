@@ -70,7 +70,10 @@ instructions.
   Fleet through the fixed admin-terminal bootstrap command. Fleet snapshot cards
   include cached OpenCode `latest`/`update_available`/`auto`; no `pinned` field.
 - **Panel UI:** `templates/index.html` + external `static/panel.js` (CSP, delegated
-  `data-action`, `TEMPLATES_AUTO_RELOAD` + no-store). **Fleet UI:** edit
+  `data-action`, `TEMPLATES_AUTO_RELOAD` + no-store). The admin terminal lazily
+  loads vendored xterm.js + addon-fit (`static/vendor/xterm/`, MIT license),
+  supports browser paste (Ctrl/Cmd+V, right-click, toolbar Paste via Clipboard
+  API with prompt fallback) and viewport fullscreen. **Fleet UI:** edit
   `fleet/ui/*`, bundle to `fleet/public/index.html` via
   `npm --prefix fleet run build`; never edit generated HTML. Browser fixtures:
   `tests/{browser,multiuser,loopback}.mjs` with `BROWSER_DEPS=/tmp/ac-browser`

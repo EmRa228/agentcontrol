@@ -17,4 +17,26 @@ try{
  await page.goto(base+'/oc/server/example/session/test');await page.reload();await page.waitForFunction(()=>window.loaded);
  const messages=await page.evaluate(()=>Promise.all([new Promise((resolve,reject)=>{const e=new EventSource('/oc/api/event');e.onmessage=m=>{e.close();resolve(m.data)};e.onerror=()=>reject(Error('SSE'));}),new Promise((resolve,reject)=>{const ws=new WebSocket(location.origin.replace('http:','ws:')+'/oc/api/pty/pty_test/connect');ws.onopen=()=>ws.send('echo');ws.onmessage=m=>resolve(m.data);ws.onerror=()=>reject(Error('WebSocket'));})]));
  assert.deepEqual(messages,['connected','echo']);assert.deepEqual(errors,[]);console.log('PASS authenticated project without Cursor key, session reload, assets, SSE, WebSocket');
+ await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+ page.on('dialog',d=>d.accept());
+ await page.goto(base+'/');await page.waitForSelector('[data-action=openTerminal]',{state:'attached'});
+ await page.locator('details:has([data-action=openTerminal]) summary').click();
+ await page.locator('[data-action=openTerminal]').click();
+ await page.waitForSelector('#terminal-view .xterm',{timeout:8000});
+ await page.waitForFunction(()=>document.querySelector('#terminal-status')?.textContent==='connected',{timeout:8000});
+ await page.locator('#terminal-view').click();
+ await page.keyboard.type('echo TERM_OK_123');await page.keyboard.press('Enter');
+ await page.waitForFunction(()=>document.querySelector('#terminal-view').innerText.includes('TERM_OK_123'),{timeout:5000});
+ await page.evaluate(()=>navigator.clipboard.writeText('echo PASTED_OK_456'));
+ await page.locator('#terminal-paste-btn').click();
+ await page.waitForFunction(()=>document.querySelector('#terminal-view').innerText.includes('PASTED_OK_456'),{timeout:5000});
+ await page.locator('#terminal-view').click({position:{x:50,y:50}});await page.keyboard.press('Enter');
+ await page.waitForFunction(()=>{const t=document.querySelector('#terminal-view').innerText;return (t.match(/PASTED_OK_456/g)||[]).length>=2;},{timeout:5000});
+ await page.locator('#terminal-fullscreen-btn').click();
+ await page.waitForFunction(()=>document.querySelector('#terminal-modal').classList.contains('terminal-fullscreen'));
+ const vp=page.viewportSize();const box=await page.locator('#terminal-modal .modal').boundingBox();
+ assert(box&&box.width>=vp.width-2);
+ await page.locator('#terminal-fullscreen-btn').click();
+ await page.waitForFunction(()=>!document.querySelector('#terminal-modal').classList.contains('terminal-fullscreen'));
+ assert.deepEqual(errors,[]);console.log('PASS xterm terminal typing, paste, command execution and fullscreen');
 }finally{server.stdin.end();await b.close();}

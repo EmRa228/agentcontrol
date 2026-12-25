@@ -2483,46 +2483,253 @@ import {settingsNavigation} from './settings-nav.js';
 
     // ---- terminal ----------------------------------------------------
     let terminalSocket = null;
-    let terminalBuffer = '';
+    let terminalInstance = null;
+    let terminalFit = null;
+    let terminalResizeObserver = null;
+    let terminalAssetsPromise = null;
+    let terminalFitFrame = 0;
+    let terminalGeneration = 0;
 
-    function openTerminal() {
+    function ensureTerminalAssets() {
+      if (window.Terminal && window.FitAddon && window.FitAddon.FitAddon) return Promise.resolve();
+      if (terminalAssetsPromise) return terminalAssetsPromise;
+      terminalAssetsPromise = (async () => {
+        if (!document.querySelector('link[data-terminal-css]')) {
+          await new Promise((resolve) => {
+            const link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = '/static/vendor/xterm/xterm.css';
+            link.dataset.terminalCss = '1';
+            link.onload = () => resolve();
+            link.onerror = () => resolve();
+            document.head.appendChild(link);
+          });
+        }
+        const loadScript = (src) => new Promise((resolve, reject) => {
+          const existing = document.querySelector(`script[data-terminal-src="${src}"]`);
+          if (existing) {
+            if (existing.dataset.loaded === '1') resolve();
+            else {
+              existing.addEventListener('load', () => resolve(), { once: true });
+              existing.addEventListener('error', () => reject(new Error('Could not load terminal component')), { once: true });
+            }
+            return;
+          }
+          const script = document.createElement('script');
+          script.src = src;
+          script.async = true;
+          script.dataset.terminalSrc = src;
+          script.onload = () => { script.dataset.loaded = '1'; resolve(); };
+          script.onerror = () => reject(new Error('Could not load terminal component'));
+          document.head.appendChild(script);
+        });
+        if (!window.Terminal) await loadScript('/static/vendor/xterm/xterm.js');
+        if (!window.FitAddon || !window.FitAddon.FitAddon) await loadScript('/static/vendor/xterm/addon-fit.js');
+        if (!window.Terminal || !window.FitAddon || !window.FitAddon.FitAddon) throw new Error('Terminal component unavailable');
+      })();
+      return terminalAssetsPromise.catch((error) => { terminalAssetsPromise = null; throw error; });
+    }
+
+    function setTerminalStatus(text, kind = '') {
+      const el = document.getElementById('terminal-status');
+      if (!el) return;
+      el.textContent = text;
+      el.className = 'terminal-status' + (kind ? ' ' + kind : '');
+    }
+
+    function terminalTheme() {
+      const theme = document.documentElement.dataset.theme || 'light';
+      const light = theme !== 'dark' && theme !== 'nord';
+      return light
+        ? {
+            background: '#f7f9fd', foreground: '#1b2233', cursor: '#2563eb',
+            cursorAccent: '#f7f9fd', selectionBackground: 'rgba(37,99,235,.22)',
+            black: '#1b2233', red: '#c53030', green: '#087f5b', yellow: '#946200',
+            blue: '#1d4ed8', magenta: '#7c3aed', cyan: '#0e7490', white: '#64748b',
+            brightBlack: '#475569', brightRed: '#dc2626', brightGreen: '#059669',
+            brightYellow: '#a16207', brightBlue: '#2563eb', brightMagenta: '#8b5cf6',
+            brightCyan: '#0891b2', brightWhite: '#1b2233',
+          }
+        : {
+            background: '#0f131b', foreground: '#eef1f6', cursor: '#5b8cff',
+            cursorAccent: '#0f131b', selectionBackground: 'rgba(91,140,255,.28)',
+          };
+    }
+
+    function fitTerminal() {
+      if (!terminalInstance || !terminalFit) return;
+      cancelAnimationFrame(terminalFitFrame);
+      terminalFitFrame = requestAnimationFrame(() => {
+        if (!terminalInstance || !terminalFit) return;
+        try { terminalFit.fit(); } catch (_) {}
+      });
+    }
+
+    function sendTerminalSize() {
+      if (!terminalInstance || !terminalFit) return;
+      try { terminalFit.fit(); } catch (_) {}
+      if (terminalSocket && terminalSocket.readyState === WebSocket.OPEN) {
+        try {
+          terminalSocket.send(JSON.stringify({ t: 'r', c: terminalInstance.cols, r: terminalInstance.rows }));
+        } catch (_) {}
+      }
+    }
+
+    function updateTerminalFullscreenUi(active) {
+      const modal = document.getElementById('terminal-modal');
+      if (!modal) return;
+      modal.classList.toggle('terminal-fullscreen', Boolean(active));
+      const btn = document.getElementById('terminal-fullscreen-btn');
+      if (btn) {
+        btn.textContent = active ? 'Exit fullscreen' : 'Fullscreen';
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+      fitTerminal();
+      setTimeout(sendTerminalSize, 60);
+      setTimeout(sendTerminalSize, 260);
+    }
+
+    function toggleTerminalFullscreen(force) {
+      const modal = document.getElementById('terminal-modal');
+      if (!modal) return;
+      const next = typeof force === 'boolean' ? force : !modal.classList.contains('terminal-fullscreen');
+      updateTerminalFullscreenUi(next);
+      try {
+        if (next) {
+          if (modal.requestFullscreen && document.fullscreenElement !== modal) modal.requestFullscreen().catch(() => {});
+        } else if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    document.addEventListener('fullscreenchange', () => {
+      const modal = document.getElementById('terminal-modal');
+      if (!modal || modal.classList.contains('hidden')) return;
+      updateTerminalFullscreenUi(document.fullscreenElement === modal);
+    });
+
+    async function pasteTerminal() {
+      if (!terminalInstance || !terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) {
+        setTerminalStatus('not connected', 'bad');
+        return;
+      }
+      let text = '';
+      try {
+        if (navigator.clipboard && window.isSecureContext) text = await navigator.clipboard.readText();
+      } catch (_) {}
+      if (!text) text = window.prompt('Paste text here (Ctrl+V / Cmd+V), then press OK:', '') || '';
+      if (!text) return;
+      try { terminalInstance.focus(); terminalInstance.paste(text); } catch (_) {}
+    }
+
+    async function openTerminal() {
       if (!confirm('Open a shell as the panel service user on this host?')) return;
-      const view = document.getElementById('terminal-view');
-      view.textContent = 'Connecting…\n';
-      view.focus();
-      document.getElementById('terminal-modal').classList.remove('hidden');
+      const modal = document.getElementById('terminal-modal');
+      const container = document.getElementById('terminal-view');
+      const generation = ++terminalGeneration;
+      modal.classList.remove('hidden');
+      updateTerminalFullscreenUi(false);
+      container.replaceChildren();
+      setTerminalStatus('loading…');
+      try {
+        await ensureTerminalAssets();
+      } catch (e) {
+        setTerminalStatus(e.message || 'terminal unavailable', 'bad');
+        container.textContent = e.message || 'Could not load terminal.';
+        return;
+      }
+      if (generation !== terminalGeneration || modal.classList.contains('hidden')) return;
+      const term = new window.Terminal({
+        cursorBlink: true,
+        convertEol: false,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        fontSize: 13,
+        scrollback: 5000,
+        theme: terminalTheme(),
+      });
+      const fit = new window.FitAddon.FitAddon();
+      term.loadAddon(fit);
+      term.open(container);
+      terminalInstance = term;
+      terminalFit = fit;
+      setTerminalStatus('connecting…');
       const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-      terminalSocket = new WebSocket(`${scheme}://${location.host}/api/terminal/ws`);
-      terminalSocket.binaryType = 'arraybuffer';
-      terminalSocket.onopen = () => { view.textContent = ''; };
-      terminalSocket.onmessage = (event) => {
-        const text = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data);
-        terminalBuffer += text;
-        if (terminalBuffer.length > 200000) terminalBuffer = terminalBuffer.slice(-150000);
-        view.textContent = terminalBuffer;
-        view.scrollTop = view.scrollHeight;
+      const ws = new WebSocket(`${scheme}://${location.host}/api/terminal/ws`);
+      terminalSocket = ws;
+      ws.binaryType = 'arraybuffer';
+      term.onData((data) => { if (ws.readyState === WebSocket.OPEN) ws.send(data); });
+      term.onResize(({ cols, rows }) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'r', c: cols, r: rows }));
+      });
+      ws.onopen = () => {
+        if (terminalSocket !== ws) return;
+        setTerminalStatus('connected', 'ok');
+        sendTerminalSize();
+        term.focus();
       };
-      terminalSocket.onclose = () => {
-        terminalBuffer += '\n[disconnected]\n';
-        view.textContent = terminalBuffer;
+      ws.onmessage = (event) => {
+        if (terminalSocket !== ws) return;
+        if (typeof event.data === 'string') term.write(event.data);
+        else if (event.data instanceof ArrayBuffer) term.write(new Uint8Array(event.data));
+        else if (event.data instanceof Blob) {
+          event.data.arrayBuffer().then((buffer) => {
+            if (terminalSocket === ws && terminalInstance === term) term.write(new Uint8Array(buffer));
+          }).catch(() => {});
+        }
+      };
+      ws.onclose = () => {
+        if (terminalSocket !== ws) return;
+        setTerminalStatus('disconnected', 'bad');
+        try { term.write('\r\n\x1b[31m[disconnected]\x1b[0m\r\n'); } catch (_) {}
         terminalSocket = null;
       };
-      view.onkeydown = (event) => {
-        if (!terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) return;
-        event.preventDefault();
-        const map = { Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D' };
-        if (map[event.key]) { terminalSocket.send(map[event.key]); return; }
-        if (event.ctrlKey && event.key.length === 1) {
-          const code = event.key.toUpperCase().charCodeAt(0) - 64;
-          terminalSocket.send(String.fromCharCode(code));
-          return;
-        }
-        if (event.key.length === 1) terminalSocket.send(event.key);
+      ws.onerror = () => {
+        if (terminalSocket !== ws) return;
+        setTerminalStatus('connection error', 'bad');
       };
+      if (terminalResizeObserver) terminalResizeObserver.disconnect();
+      if (window.ResizeObserver) {
+        terminalResizeObserver = new ResizeObserver(() => fitTerminal());
+        terminalResizeObserver.observe(container);
+      }
+      setTimeout(sendTerminalSize, 80);
+      setTimeout(sendTerminalSize, 320);
+      term.focus();
     }
+
     function closeTerminal() {
-      if (terminalSocket) { try { terminalSocket.close(); } catch (_) {} terminalSocket = null; }
-      document.getElementById('terminal-modal').classList.add('hidden');
+      ++terminalGeneration;
+      const modal = document.getElementById('terminal-modal');
+      if (document.fullscreenElement && document.fullscreenElement === modal) {
+        try { document.exitFullscreen().catch(() => {}); } catch (_) {}
+      }
+      if (terminalSocket) {
+        const ws = terminalSocket;
+        terminalSocket = null;
+        try { ws.close(); } catch (_) {}
+      }
+      if (terminalResizeObserver) {
+        terminalResizeObserver.disconnect();
+        terminalResizeObserver = null;
+      }
+      if (terminalInstance) {
+        try { terminalInstance.dispose(); } catch (_) {}
+      }
+      terminalInstance = null;
+      terminalFit = null;
+      if (modal) {
+        modal.classList.remove('terminal-fullscreen');
+        modal.classList.add('hidden');
+      }
+      const btn = document.getElementById('terminal-fullscreen-btn');
+      if (btn) {
+        btn.textContent = 'Fullscreen';
+        btn.setAttribute('aria-pressed', 'false');
+      }
+      const container = document.getElementById('terminal-view');
+      if (container) container.replaceChildren();
+      setTerminalStatus('not connected');
     }
 
     // ---- OpenCode / agent updates ------------------------------------
@@ -2703,6 +2910,7 @@ import {settingsNavigation} from './settings-nav.js';
       onlyOpencode: async () => { if (await setFeatureFlag('cursor_enabled', false)) showApp(); },
       openSettingsModal,
       openTerminal,
+      pasteTerminal,
       openTokensModal,
       refreshAll,
       refreshAgentStatus,
@@ -2732,6 +2940,7 @@ import {settingsNavigation} from './settings-nav.js';
       testPoolProxies,
       toggleMoreMenu,
       toggleServerDetails,
+      toggleTerminalFullscreen,
       unhideProject,
       updateAgent,
       updateOpencode: (arg) => updateOpencodeVersion(arg),
@@ -2758,6 +2967,7 @@ import {settingsNavigation} from './settings-nav.js';
       else fn();
     });
 
+    document.getElementById('pool-enabled')?.addEventListener('change', onPoolEnabledChange);
     bootTheme();
     bindProjectFilters();
     bindProjectList();

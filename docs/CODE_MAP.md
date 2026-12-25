@@ -71,7 +71,7 @@ Flask `30328`, OpenCode `4096`.
 | `panel/monitor.py` | Background monitor loop: health, worker/update notifications, metrics sampler; `PANEL_DISABLE_BACKGROUND=1` disables |
 | `panel/notify.py` + `panel/audit.py` | Multi-channel notifications/history; audit record helper |
 | `panel/system_info.py` | Process-local single-flight sampling cache (CPU/RAM/disk/net/container stats) |
-| `panel/terminal.py` | Admin PTY WebSocket server using `pty.fork`/`simple-websocket` |
+| `panel/terminal.py` | Admin PTY WebSocket server using `pty.fork`/`simple-websocket`; panel UI renders it with vendored xterm.js (`static/vendor/xterm/`) |
 | `panel/backup_config.py` + `panel/backup_files.py` | Backup config defaults/validation/masking/timer drop-ins; dump writer, checksum, retention; actual CLI in `scripts/backup.py` |
 | `panel/ownership.py` | Multi-user scoped launch grants, `scoped_sessions`, `session_ownership`, `run_ownership` tables in `panel.db`; ownership checks/revocation |
 | `panel/agents/opencode_v2.py` | Minimal loopback OpenCode V2 HTTP/SSE client (sessions, permissions/forms, SSE parser) |

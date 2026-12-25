@@ -403,13 +403,36 @@
     #live-indicator.offline { color: var(--red); }
     .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 6px; vertical-align: middle; }
     #live-indicator.offline .live-dot { background: var(--red); }
-    .logs-view, .terminal-view {
+    .logs-view {
       background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
       padding: 12px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
       max-height: 54vh; overflow: auto; white-space: pre-wrap; word-break: break-word;
     }
-    .terminal-view { min-height: 320px; max-height: 60vh; outline: none; }
+    .terminal-modal-card { max-width: min(1120px, 96vw); max-height: min(92vh, 920px); display: flex; flex-direction: column; overflow: hidden; }
+    .terminal-head-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    .terminal-status { font-size: .68rem; color: var(--muted); margin-left: 8px; white-space: nowrap; }
+    .terminal-status.ok { color: var(--green); }
+    .terminal-status.bad { color: var(--red); }
+    .terminal-shell { min-height: 0; min-width: 0; flex: 1; }
+    .terminal-view {
+      background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px; min-height: 320px; height: min(62vh, 650px); max-height: none;
+      overflow: hidden; outline: none; white-space: normal; word-break: normal;
+    }
     .terminal-view:focus { border-color: var(--accent); }
+    .terminal-view .xterm { height: 100%; }
+    .terminal-view .xterm-viewport { background: transparent !important; }
+    #terminal-modal.terminal-fullscreen { padding: 0; align-items: stretch; justify-content: stretch; }
+    #terminal-modal.terminal-fullscreen .terminal-modal-card {
+      width: 100vw; height: 100vh; max-width: none; max-height: none; border-radius: 0; border: 0;
+      margin: 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    }
+    #terminal-modal.terminal-fullscreen .terminal-shell { display: flex; flex: 1; min-height: 0; }
+    #terminal-modal.terminal-fullscreen .terminal-view { flex: 1; height: 100%; min-height: 0; }
+    @media (max-width: 700px) {
+      .terminal-modal-card { max-height: 96vh; }
+      .terminal-view { min-height: 260px; height: 58vh; }
+    }
     .details-body { display: grid; gap: 10px; font-size: .82rem; }
     .dtl-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
     .dtl-card .section-title { margin: 0 0 8px; font-size: .68rem; }
@@ -877,7 +900,7 @@
           </div>
           <label style="display:flex;align-items:center;gap:8px;font-size:.75rem;color:var(--muted)">
             <span>Direct</span>
-            <input id="pool-enabled" type="checkbox" onchange="onPoolEnabledChange()">
+            <input id="pool-enabled" type="checkbox">
             <span>Proxy</span>
           </label>
         </div>
@@ -1172,13 +1195,22 @@
   </div>
 
   <div id="terminal-modal" class="modal-overlay hidden" data-modal-closable="1" data-modal-guard-busy="1">
-    <div class="modal modal-wide">
+    <div class="modal modal-wide terminal-modal-card">
       <div class="modal-header">
-        <h3>Terminal</h3>
-        <button class="modal-close-x" type="button" data-action="closeTerminal" aria-label="Close">×</button>
+        <div class="terminal-title-wrap">
+          <h3>Terminal</h3>
+          <span class="terminal-status" id="terminal-status" role="status">not connected</span>
+        </div>
+        <div class="terminal-head-tools">
+          <button class="btn btn-ghost btn-sm" type="button" id="terminal-paste-btn" data-action="pasteTerminal" title="Paste from clipboard">Paste</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="terminal-fullscreen-btn" data-action="toggleTerminalFullscreen" aria-pressed="false" title="Toggle fullscreen">Fullscreen</button>
+          <button class="modal-close-x" type="button" data-action="closeTerminal" aria-label="Close">×</button>
+        </div>
       </div>
-      <p class="settings-note">Runs as the panel service user on this host. Keep it open only while needed.</p>
-      <pre class="terminal-view" id="terminal-view" tabindex="0"></pre>
+      <p class="settings-note">Runs as the panel service user on this host. Paste with Ctrl+V / Cmd+V, right-click, or the Paste button. Fullscreen opens the terminal across the viewport.</p>
+      <div class="terminal-shell" id="terminal-shell">
+        <div class="terminal-view" id="terminal-view" aria-label="Terminal"></div>
+      </div>
       <div class="modal-actions"><button class="btn btn-danger btn-sm" type="button" data-action="closeTerminal">Disconnect</button></div>
     </div>
   </div>

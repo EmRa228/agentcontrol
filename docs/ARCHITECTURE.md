@@ -177,7 +177,9 @@ Full contract and safety rules: `docs/SHARED_SETTINGS.md`.
 - Monitor thread (`panel/monitor.py`) samples metrics, checks disk/cert/workers/
   updates, persists health, emits throttled alerts; notification channels live in
   `panel/notify.py`. `/metrics` exposes Prometheus text; `/status` is public
-  read-only; `/api/terminal/ws` is admin-only PTY (config-switchable).
+  read-only; `/api/terminal/ws` is admin-only PTY (config-switchable). The panel
+  terminal uses vendored xterm.js/addon-fit loaded on demand, with paste,
+  resizing (JSON resize messages to the PTY), light/dark theme and fullscreen.
 - Backup/maintenance: `scripts/backup.py` host-native DB dumps + restic status/
   verify/maintain; `scripts/maintenance.py` retention, state backups, build
   cleanup, disk/cert/version notifications. Only fully successful daily runs
