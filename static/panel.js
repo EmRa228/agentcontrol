@@ -2759,6 +2759,8 @@ import {settingsNavigation} from './settings-nav.js';
       if(!featureFlags.opencode_enabled)return;
       const seq=++ocCheckSequence;
       const el = document.getElementById('opencode-version-status');
+      const actions = document.getElementById('opencode-action-buttons');
+      if (actions) actions.replaceChildren();
       el.textContent = 'Checking…';
       try {
         const res = await apiFetch('/api/opencode/versions?refresh=1');
@@ -2772,18 +2774,21 @@ import {settingsNavigation} from './settings-nav.js';
         const auto=data.policy||{};
         el.className='api-key-hint';
         el.textContent=`Running ${data.running||data.installed||'unknown'} · Target ${data.verified||'none'} · Upstream ${data.latest||'unknown'} · ${auto.enabled?'Auto-update on':'Auto-update off'} · Last checked ${data.checked_at?new Date(data.checked_at*1000).toLocaleString():'never'}`;
-        if (data.installed!==data.web || data.running!==data.installed) el.append(' · Check runtime, binary and web versions.');
+        if (data.installed!==data.web || data.running!==data.installed) {
+          el.append(' · Check runtime, binary and web versions.');
+          if (data.installed && data.running && data.installed !== data.running) el.append(' · Press Restart OpenCode to load the installed version.');
+        }
         if (data.update_available&&!data.verified) el.append(' · No compatible official binary found for this platform yet. Your current version stays active.');
         if (data.reason_code==='preflight_required')el.append(' · Requires isolated service and matching versions.');
         if (data.auto?.next_check_at) el.append(` · Next check ${new Date(data.auto.next_check_at*1000).toLocaleString()}`);
         if (data.auto?.last_error) el.append(` · Auto-update error: ${data.auto.last_error}`);
         if(stage)el.append(` · ${stage.replaceAll('_',' ')} ${data.job.error_code||''}`);
         if(active) {ocCheckTimer=setTimeout(checkOpencodeUpdate,3000);return;}
-        if(data.eligible && data.verified && stage!=='manual_recovery_required'){
-          const btn=document.createElement('button');btn.className='btn btn-primary';
+        if(actions && data.update_available && data.eligible && data.verified && stage!=='manual_recovery_required'){
+          const btn=document.createElement('button');btn.className='btn btn-primary btn-sm';
           btn.textContent=(ready?'Apply ':'Update when idle ')+data.verified;
           btn.addEventListener('click',()=>ready?updateOpencodeVersion(data.verified,data.job.id):scheduleOpencodeUpdate(data.verified));
-          el.append(' ',btn);
+          actions.append(btn);
         }
       } catch {el.textContent='Check failed. Current installation unchanged.';}
     }
@@ -2850,7 +2855,9 @@ import {settingsNavigation} from './settings-nav.js';
     async function restartOpencode() {
       if(!confirm('Restart OpenCode? This disconnects active sessions.'))return;
       const res = await apiFetch('/api/opencode/restart', { method: 'POST' });
-      toast(res.ok ? 'OpenCode serve restarted' : 'Restart failed', res.ok ? 'success' : 'error');
+      const data = await res.json().catch(() => ({}));
+      toast(res.ok ? 'OpenCode serve restarted' : (data.error || 'Restart failed'), res.ok ? 'success' : 'error');
+      if (res.ok) await checkOpencodeUpdate();
     }
 
     // ---- chart range -------------------------------------------------

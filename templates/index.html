@@ -691,10 +691,10 @@
 <details id="opencode-modal"><summary>Configure OpenCode</summary>        <div class="settings-block">
           <div class="section-title">OpenCode service</div>
           <p class="settings-note">Leave a key blank to keep its current value. Manage connected accounts in <a href="/oc/">OpenCode</a>.</p>
-          <div class="api-key-hint" id="opencode-settings-status">—</div><div class="settings-row" style="margin-top:10px">
+          <div class="api-key-hint" id="opencode-settings-status">—</div><div class="settings-row" style="margin-top:10px;flex-wrap:wrap">
             <button class="btn btn-ghost btn-sm" type="button" data-action="checkOpencodeUpdate">Check again</button>
-
-
+            <button class="btn btn-ghost btn-sm" type="button" data-action="restartOpencode" title="Stop and start OpenCode with the installed binary">Restart OpenCode</button>
+            <span id="opencode-action-buttons" class="btn-group" role="group" aria-label="OpenCode update actions"></span>
           </div>
           <div class="api-key-hint" id="opencode-version-status" role="status">—</div>
           <div class="settings-block" style="margin-top:10px">
@@ -724,7 +724,7 @@
           </div>
           <div class="api-key-hint" id="opencode-save-msg"></div>
           <details><summary>Advanced</summary><p id="oc-build-details"></p><label for="oc-remote-url">Remote UI URL (optional — OpenCode cloud / tunnel)</label><input id="oc-remote-url" type="url" placeholder="Remote UI URL (optional — OpenCode cloud / tunnel)" autocomplete="off">
-          <button class="btn btn-ghost btn-sm" type="button" data-action="restartOpencode">Restart OpenCode</button><button class="btn btn-ghost btn-sm" type="button" data-action="refreshOpencodeRemote">Refresh console URL</button></details></div><div class="model-store-actions" style="width:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+          <button class="btn btn-ghost btn-sm" type="button" data-action="refreshOpencodeRemote">Refresh console URL</button></details></div><div class="model-store-actions" style="width:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
             <span class="settings-note" style="margin:0">Model favorites (browser):</span>
             <button class="btn btn-ghost btn-sm" type="button" data-action="pushModelStore" title="Save this browser's favorite/recent models on the panel for Fleet sync">Save to panel</button>
             <button class="btn btn-ghost btn-sm" type="button" data-action="applyModelStore" title="Merge the panel-stored favorites into this browser">Merge from panel</button>

@@ -83,6 +83,14 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, path)
             self.assertIn(marker, response.data, path)
 
+    def test_opencode_update_and_restart_buttons_are_visible(self):
+        html = self.client.get("/").data.decode("utf-8")
+        configure = html.index("OpenCode service")
+        advanced = html.index("<summary>Advanced</summary>", configure)
+        self.assertIn('data-action="checkOpencodeUpdate"', html[configure:advanced])
+        self.assertIn('data-action="restartOpencode"', html[configure:advanced])
+        self.assertIn('id="opencode-action-buttons"', html[configure:advanced])
+
     def test_public_status(self):
         response = self.client.get("/api/public/status")
         self.assertEqual(response.status_code, 200)
