@@ -12,6 +12,13 @@ import panel_sessions
 
 
 class OpenCodePanelTests(unittest.TestCase):
+    def test_find_binary_ignores_unreadable_candidates(self):
+        with (
+            mock.patch.object(Path, "is_file", side_effect=PermissionError("no access")),
+            mock.patch.object(opencode_panel.shutil, "which", return_value=None),
+        ):
+            self.assertIsNone(opencode_panel.find_opencode_bin({"state_dir": "/tmp/unreadable"}))
+
     def test_binary_version_accepts_opencode_2_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "opencode"

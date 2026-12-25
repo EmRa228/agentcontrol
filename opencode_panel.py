@@ -43,12 +43,26 @@ _BUILD_TOKEN_LOCK = threading.Lock()
 _BUILD_TOKEN_CACHE: dict[str, tuple[float, str]] = {}
 
 
+def _usable_file(path: str | Path | None, *, executable: bool = False) -> bool:
+    if not path:
+        return False
+    candidate = Path(path)
+    try:
+        ok = candidate.is_file()
+        return ok and (not executable or os.access(candidate, os.X_OK))
+    except OSError:
+        return False
+
+
 def latest_installed_version(cfg: dict) -> str:
     version = binary_version(find_opencode_bin(cfg))
     if version:
         return version
-    cache = RELEASE_ROOT / "current/opencode"
-    return binary_version(cache) if cache.is_file() else ""
+    try:
+        cache = RELEASE_ROOT / "current/opencode"
+        return binary_version(cache) if _usable_file(cache) else ""
+    except OSError:
+        return ""
 
 
 def binary_version(path: str | Path | None) -> str:
@@ -142,21 +156,18 @@ def serve_state_file(state_dir: Path) -> Path:
 
 def find_opencode_bin(cfg: dict) -> str | None:
     active=Path(cfg.get('state_dir','/var/lib/agentcontrol'))/'oc-releases/current/opencode'
-    if active.is_file():return str(active)
+    if _usable_file(active):return str(active)
     custom = (cfg.get("opencode_bin") or "").strip()
-    custom_executable = custom and Path(custom).is_file() and os.access(custom, os.X_OK)
-    if custom_executable:
+    if _usable_file(custom, executable=True):
         return custom
     managed = Path(cfg.get("state_dir", "/var/lib/agentcontrol")) / "opencode-bin/opencode"
-    if managed.is_file() and os.access(managed, os.X_OK):
+    if _usable_file(managed, executable=True):
         return str(managed)
-    if custom_executable:
-        return custom
     found = shutil.which("opencode")
     if found:
         return found
     for candidate in DEFAULT_BIN_CANDIDATES:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        if _usable_file(candidate, executable=True):
             return str(candidate)
     return None
 
@@ -165,7 +176,10 @@ RELEASE_ROOT=Path(os.environ.get('STATE_DIR','/var/lib/agentcontrol'))/'oc-relea
 
 def opencode_web_root() -> Path:
     active=RELEASE_ROOT/'current/web'
-    if active.is_dir():return active
+    try:
+        if active.is_dir():return active
+    except OSError:
+        pass
     return Path(__file__).resolve().parent / "opencode-web"
 
 
@@ -175,7 +189,7 @@ def web_install_required(cfg: dict) -> bool:
         return True
     if official_web_enabled():
         return False
-    if not (opencode_web_root() / "index.html").is_file():
+    if not _usable_file(opencode_web_root() / "index.html"):
         return True
     return False
 
