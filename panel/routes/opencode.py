@@ -303,6 +303,7 @@ def api_opencode_versions():
             "running":running,
             'verified': verified,
             'already_current':up_to_date,
+            'install_required':opencode_panel.web_install_required(CFG),
             'eligible':eligible,
             'reason_code':None if eligible else ('already_current' if up_to_date else ('update_unavailable' if not approved else 'preflight_required')),
             'update_check_failed': updates_error,

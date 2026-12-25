@@ -119,8 +119,11 @@ Flask `30328`, OpenCode `4096`.
   only when it is newer; `current_release(installed, root)` recognizes an
   installed version matching that release. `/api/opencode/versions` returns
   `installed`, `web`, `running`, `latest`, `verified`, `eligible`,
-  `update_available`, `already_current`, `reason_code`, `policy`, `auto`,
-  `upstream`, `checked_at` and durable job summary. `GET/POST
+  `update_available`, `already_current`, `install_required`, `reason_code`,
+  `policy`, `auto`, `upstream`, `checked_at` and durable job summary. When the
+  integration is enabled, panel load shows an update banner under the panel
+  update banner (`Update now` / `Update when idle`) or an `Install now` banner
+  with polling when `install_required` is true. `GET/POST
   /api/opencode/auto-update` persists `opencode-update-policy.json` (default
   enabled, 6-hour interval, major allowed); monitor `auto_tick()` checks, stages
   and applies official updates when idle, retries stuck queued jobs and starts

@@ -32,7 +32,9 @@ class Lifecycle(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
     def test_api_unverified(self):
         with patch.object(app,'panel_session_ok',return_value=True),patch.object(app,'auth_enabled',return_value=True),patch.object(app,'resolve_actor',return_value={'role':'admin','name':'test','source':'session'}),patch.object(opencode_panel,'find_opencode_bin',return_value=None),patch.object(app,'STATE_DIR',self.root),app.app.test_client() as client:
-            self.assertFalse(client.get('/api/opencode/versions').json['eligible'])
+            versions=client.get('/api/opencode/versions').json
+            self.assertFalse(versions['eligible'])
+            self.assertTrue(versions['install_required'])
             for target in ['','99.0.0','2.1.1-rc']:
                 self.assertEqual(client.post('/api/opencode/update',json={'version':target}).status_code,409)
     def test_release_failure_and_restore(self):

@@ -376,7 +376,9 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   failure. An explicit **Update now** action (`force: true`) bypasses the idle
   wait, interrupts active OpenCode sessions and restarts OpenCode immediately;
   automatic and scheduled `Update when idle` paths never force-restart active
-  sessions.
+  sessions. When OpenCode is not installed yet but the integration is enabled,
+  each panel load offers **Install now** in the same banner and polls the
+  existing install job with progress/retry feedback.
 - `agentcontrol-maintenance.timer` runs daily at 04:00: retention, `/etc` + SQLite
   backups (`state_dir/backups`), verified-build cleanup guarded by the update
   lock, disk/cert/version alerts. Its version notice only reports upstream; it

@@ -714,6 +714,10 @@ import {settingsNavigation} from './settings-nav.js';
         if (!res.ok || data[key] !== value) throw Error('Save failed');
         applyFlags(data);
         error.textContent = 'Saved';
+        if (key === 'opencode_enabled' && !value) {
+          hideOpencodeStatus();
+          renderOpencodeUpdateBanner(null);
+        }
         if (value) {
           document.getElementById(key.split('_')[0]+'-modal').open = true;
           queueMicrotask(loadSettingsPanel);
@@ -2808,11 +2812,90 @@ import {settingsNavigation} from './settings-nav.js';
       if (res.ok) setTimeout(refreshAgentStatus, 6000);
     }
 
-    let ocCheckTimer,ocCheckSequence=0;
+    let ocCheckTimer,ocCheckSequence=0,ocInstalling=false;
+
+    function renderOpencodeInstallBanner(installed, seconds=null) {
+      const banner = document.getElementById('opencode-update-banner');
+      if (!banner) return;
+      banner.classList.remove('hidden');
+      banner.replaceChildren();
+      if (seconds !== null) {
+        banner.textContent=`Installing OpenCode… ${seconds}s elapsed. This can take several minutes.`;
+        return;
+      }
+      banner.append(installed ? 'OpenCode installation is incomplete. ' : 'OpenCode is not installed. ');
+      const btn=document.createElement('button');
+      btn.type='button';btn.className='btn btn-sm btn-primary';btn.textContent='Install now';
+      btn.title='Download and install OpenCode on this server';
+      btn.addEventListener('click',installOpencodeFromBanner);
+      banner.append(btn);
+    }
+
+    async function installOpencodeFromBanner() {
+      if (ocInstalling || !featureFlags.opencode_enabled) return;
+      const installUrl='/api/opencode/install';
+      let aborted=false,canRefresh=true;
+      try {
+        let installation=await (await apiFetch(installUrl)).json();
+        if (installation.status !== 'installing' && installation.status !== 'ready') {
+          const prompt=installation.status === 'failed' && installation.error
+            ? `Previous OpenCode installation failed (${installation.error}). Retry now? This downloads the official release and can take several minutes. Existing chats and settings are kept.`
+            : 'Install OpenCode on this server? This downloads the official release and can take several minutes. Existing chats and settings are kept.';
+          if (!confirm(prompt)) return;
+        }
+        if (installation.status !== 'ready') {
+          ocInstalling=true;
+          renderOpencodeInstallBanner(false,0);
+          if (installation.status !== 'installing') {
+            const start=await apiFetch(installUrl,{method:'POST'});
+            installation=await start.json().catch(()=>({}));
+            if (!start.ok && installation.status !== 'installing') throw new Error(installation.error||'Could not start OpenCode installation.');
+          }
+          const started=Date.now();
+          while (installation.status === 'installing') {
+            if (!featureFlags.opencode_enabled) { aborted=true; break; }
+            renderOpencodeInstallBanner(false,Math.round((Date.now()-started)/1000));
+            await new Promise(resolve=>setTimeout(resolve,2500));
+            installation=await (await apiFetch(installUrl)).json();
+          }
+          if (aborted) return;
+          if (installation.status !== 'ready') throw new Error(installation.error||'OpenCode installation failed.');
+          toast('OpenCode installed.','success');
+        }
+      } catch (e) {
+        if (e.message === 'unauthorized' || e.message === 'setup') canRefresh=false;
+        else toast(e.message||'OpenCode installation failed.','error');
+      } finally {
+        ocInstalling=false;
+        if (canRefresh && featureFlags.opencode_enabled && !aborted) {
+          await refreshAll();
+          await checkOpencodeUpdate();
+          if (!document.getElementById('settings-modal').classList.contains('hidden')) await loadSettingsPanel();
+        } else {
+          renderOpencodeUpdateBanner(null);
+        }
+      }
+    }
+
     function renderOpencodeUpdateBanner(data) {
       const banner = document.getElementById('opencode-update-banner');
       if (!banner) return;
-      if (!featureFlags.opencode_enabled || !data || !data.update_available || !data.eligible || !data.verified || data.job?.stage==='manual_recovery_required') {
+      if (!featureFlags.opencode_enabled) {
+        banner.classList.add('hidden');
+        banner.replaceChildren();
+        return;
+      }
+      if (ocInstalling) return;
+      if (!data) {
+        banner.classList.add('hidden');
+        banner.replaceChildren();
+        return;
+      }
+      if (data.install_required) {
+        renderOpencodeInstallBanner(Boolean(data.installed));
+        return;
+      }
+      if (!data.update_available || !data.eligible || !data.verified || data.job?.stage==='manual_recovery_required') {
         banner.classList.add('hidden');
         banner.replaceChildren();
         return;
