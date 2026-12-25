@@ -466,10 +466,13 @@ and mobile viewport sizing). Fleet polls `/api/version` against the build
 version embedded in the page and reloads automatically after a deploy (with a
 short guard against reload loops); it does not depend on a Service Worker
 change. The bundled Caddy config only enables HTTP/1.1 + HTTP/2 (no unreachable
-HTTP/3 `Alt-Svc` on the loopback `30443` port), and `scripts/tls_front.py` keeps
-small bounded socket buffers so a large wasm download cannot build a multi-MB
-queue that adds ~20 seconds of head-of-line latency to the page's small
-responses. `/api/version` reports the running process version (checkout version
+HTTP/3 `Alt-Svc` on the loopback `30443` port). The TLS front prefers Caddy's
+root-only Unix socket `state_dir/caddy/front.sock` to avoid the multi-MB TCP
+send queue that delayed small HTTP/2 responses behind WASM downloads. It falls
+back to loopback TCP if the socket is missing or refuses connections. TLS still
+terminates at Caddy. Check `ss -xnp` for active socket connections during a
+download. Plain machine requests still use Flask directly.
+`/api/version` reports the running process version (checkout version
 is exposed as `checkout_version` with `runtime_mismatch: true` when files were
 updated without a restart); Fleet's legacy repair runs `sudo -n` when the panel
 terminal is a non-root `ubuntu` login. ntfy publishes through a paired panel's `/api/agent-inbox/relay/ntfy`

@@ -50,6 +50,11 @@ def tune_socket(writer, *, sndbuf: int = 0, rcvbuf: int = 0) -> None:
     except OSError:
         pass
     if sndbuf:
+        # Keep room for data in flight on high-RTT links, but let asyncio
+        # pause writes early when the network cannot transmit queued bytes.
+        if hasattr(socket, "TCP_NOTSENT_LOWAT"):
+            with contextlib.suppress(OSError):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NOTSENT_LOWAT, STREAM_CHUNK_BYTES)
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, int(sndbuf))
         except OSError:
@@ -161,10 +166,21 @@ async def relay_stream(
     initial: bytes,
     upstream_host: str,
     upstream_port: int,
+    upstream_socket: str = "",
 ) -> None:
     tune_socket(client_writer, sndbuf=STREAM_BUFFER_BYTES, rcvbuf=STREAM_BUFFER_BYTES)
-    up_reader, up_writer = await asyncio.open_connection(upstream_host, upstream_port)
-    tune_socket(up_writer, sndbuf=STREAM_BUFFER_BYTES, rcvbuf=STREAM_BUFFER_BYTES)
+    if upstream_socket:
+        # A loopback TCP sender can enqueue several MiB before drain() on
+        # the public side applies backpressure to Caddy's HTTP/2 scheduler.
+        try:
+            up_reader, up_writer = await asyncio.open_unix_connection(
+                upstream_socket, limit=STREAM_CHUNK_BYTES
+            )
+        except (FileNotFoundError, ConnectionRefusedError):
+            upstream_socket = ""
+    if not upstream_socket:
+        up_reader, up_writer = await asyncio.open_connection(upstream_host, upstream_port)
+        tune_socket(up_writer, sndbuf=STREAM_BUFFER_BYTES, rcvbuf=STREAM_BUFFER_BYTES)
     up_writer.write(initial)
     await up_writer.drain()
     tasks = {
@@ -194,6 +210,7 @@ async def handle_client(
     default_host: str,
     timeout: float,
     plain_port: int = 0,
+    upstream_socket: str = "",
 ) -> None:
     peer = writer.get_extra_info("peername") or ("", 0)
     try:
@@ -201,7 +218,7 @@ async def handle_client(
         if not initial:
             return
         if initial[0] == TLS_HANDSHAKE_BYTE:
-            await relay_stream(reader, writer, initial, upstream_host, upstream_port)
+            await relay_stream(reader, writer, initial, upstream_host, upstream_port, upstream_socket)
             return
         head = await asyncio.wait_for(read_headers(reader, initial), timeout=timeout)
         if not head:
@@ -235,6 +252,7 @@ async def serve(args: argparse.Namespace) -> None:
             default_host=args.default_host,
             timeout=args.timeout,
             plain_port=args.plain_port,
+            upstream_socket=args.upstream_socket,
         ),
         args.listen_host,
         args.listen_port,
@@ -256,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--listen-port", type=int, required=True)
     parser.add_argument("--upstream-host", default="127.0.0.1")
     parser.add_argument("--upstream-port", type=int, required=True)
+    parser.add_argument("--upstream-socket", default="", help="Preferred local Caddy TLS socket")
     parser.add_argument("--public-port", type=int, required=True)
     parser.add_argument("--default-host", default="")
     parser.add_argument(

@@ -179,9 +179,15 @@ fi
   else
     echo "https://:${HTTPS_INTERNAL_PORT} {"
   fi
-  echo "    bind 127.0.0.1"
+  echo "    bind 127.0.0.1 unix/${CADDY_DATA}/front.sock|0600"
   echo "    reverse_proxy ${BIND_HOST}:${INTERNAL_PORT} {"
   echo "        flush_interval -1"
+  # Unix peers have no IP:port, so Caddy skips its usual forwarded headers.
+  # Preserve the same single trusted loopback hop for Flask's ProxyFix.
+  echo "        header_up X-Forwarded-Proto https"
+  echo "        header_up X-Forwarded-Host {http.request.hostport}"
+  echo "        header_up X-Forwarded-For 127.0.0.1"
+  echo "        header_up -X-Forwarded-Port"
   echo "    }"
   if (( USE_ACME )); then
     echo "    tls {"
@@ -252,6 +258,7 @@ sed -e "s|@PYTHON@|${PYTHON_BIN}|g" \
     -e "s|@SCRIPT@|${FRONT_SCRIPT}|g" \
     -e "s|@PUBLIC_PORT@|${PUBLIC_PORT}|g" \
     -e "s|@HTTPS_INTERNAL_PORT@|${HTTPS_INTERNAL_PORT}|g" \
+    -e "s|@CADDY_DATA@|${CADDY_DATA}|g" \
     -e "s|@INTERNAL_PORT@|${INTERNAL_PORT}|g" \
     -e "s|@DEFAULT_HOST@|${PUBLIC_HOSTNAME}|g" \
     "$FRONT_TEMPLATE" > "$FRONT_UNIT_FILE"

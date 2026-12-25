@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -45,6 +46,35 @@ class RedirectTests(unittest.TestCase):
 
 
 class HandleClientTests(unittest.TestCase):
+    def test_tls_prefers_local_socket_and_falls_back_when_missing(self):
+        async def echo(reader, writer):
+            writer.write(await reader.readexactly(5))
+            await writer.drain()
+            writer.close()
+
+        async def run(path):
+            async with await asyncio.start_unix_server(echo, path) as local:
+                await check(path, 0)
+            async with await asyncio.start_server(echo, "127.0.0.1", 0) as tcp:
+                await check(path + ".missing", tcp.sockets[0].getsockname()[1])
+
+        async def check(path, port):
+            async def front(reader, writer):
+                await tls_front.handle_client(
+                    reader, writer, upstream_host="127.0.0.1", upstream_port=port,
+                    upstream_socket=path, public_port=30228, default_host="", timeout=2,
+                )
+
+            async with await asyncio.start_server(front, "127.0.0.1", 0) as server:
+                reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+                writer.write(b"\x16test")
+                self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"\x16test")
+                writer.close()
+                await writer.wait_closed()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(run(str(Path(tmp) / "front.sock")))
+
     def test_http_request_gets_redirect(self):
         async def run():
             server = await asyncio.start_server(

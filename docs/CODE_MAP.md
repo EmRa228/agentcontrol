@@ -8,7 +8,7 @@ Current code baseline: `1.20.0` (always trust `version.json` over this note).
 ## Runtime topology
 
 ```text
-Browser :30228 ──TLS──> agentcontrol-tls-front ──TLS :30443──> Caddy ──HTTP :30328──> Flask (app.py)
+Browser :30228 ──TLS──> agentcontrol-tls-front ──TLS front.sock (fallback :30443)──> Caddy ──HTTP :30328──> Flask (app.py)
    │ same-port HTTP+hostname -> 308 https://HOST:30228
    │ machine paths (/api/, /health, /metrics, /readyz) -> Flask plain HTTP
    └ /oc/* on Flask -> reverse proxy -> opencode serve 127.0.0.1:4096

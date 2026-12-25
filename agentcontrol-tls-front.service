@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
-ExecStart=@PYTHON@ @SCRIPT@ --listen-host 0.0.0.0 --listen-port @PUBLIC_PORT@ --upstream-host 127.0.0.1 --upstream-port @HTTPS_INTERNAL_PORT@ --public-port @PUBLIC_PORT@ --default-host "@DEFAULT_HOST@" --plain-port @INTERNAL_PORT@
+ExecStart=@PYTHON@ @SCRIPT@ --listen-host 0.0.0.0 --listen-port @PUBLIC_PORT@ --upstream-host 127.0.0.1 --upstream-port @HTTPS_INTERNAL_PORT@ --upstream-socket @CADDY_DATA@/front.sock --public-port @PUBLIC_PORT@ --default-host "@DEFAULT_HOST@" --plain-port @INTERNAL_PORT@
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
