@@ -68,6 +68,7 @@ import panel_sessions
 import panel_totp
 from panel import audit as audit_log
 from panel import releases, updates
+from panel.cpu import cpu_pressure_status, read_load_1
 from panel.system_info import samples
 from panel import workers as processes
 from panel import ownership
@@ -154,9 +155,18 @@ def host_runtime_status() -> dict:
 
 def load_version() -> dict:
     try:
-        return json.loads(VERSION_FILE.read_text(encoding="utf-8"))
+        data = json.loads(VERSION_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, TypeError):
-        return {"component": "panel", "version": "0.0.0", "updated": ""}
+        data = {"component": "panel", "version": "0.0.0", "updated": ""}
+    runtime = str(getattr(updates, "VERSION", "") or "")
+    checkout = str(data.get("version") or "0.0.0")
+    if runtime:
+        if checkout and checkout != runtime:
+            data["checkout_version"] = checkout
+            data["runtime_mismatch"] = True
+        data["version"] = runtime
+    data["runtime_version"] = runtime or str(data.get("version") or "0.0.0")
+    return data
 
 
 def version_tuple(value: str) -> tuple[int, int, int]:
@@ -1106,28 +1116,12 @@ def primary_ip() -> str:
 
 
 def cpu_usage_percent(sample_seconds: float = 0.25) -> tuple[float, int]:
+    del sample_seconds  # kept for callers/tests; pressure is averaged over ~60 seconds
     now = time.time()
     if now - _CPU_CACHE["at"] < 1.5 and _CPU_CACHE["at"] > 0:
         return _CPU_CACHE["percent"], _CPU_CACHE["cores"]
-
-    def read_cpu() -> tuple[int, int]:
-        with open("/proc/stat", encoding="utf-8") as f:
-            parts = f.readline().split()[1:]
-        values = [int(v) for v in parts]
-        idle = values[3] + (values[4] if len(values) > 4 else 0)
-        total = sum(values)
-        return total, idle
-
-    total1, idle1 = read_cpu()
-    time.sleep(sample_seconds)
-    total2, idle2 = read_cpu()
-    total_delta = total2 - total1
-    idle_delta = idle2 - idle1
+    percent, _source = cpu_pressure_status()
     cores = os.cpu_count() or 1
-    if total_delta <= 0:
-        percent = _CPU_CACHE["percent"]
-    else:
-        percent = round(max(0.0, min(100.0, (1 - idle_delta / total_delta) * 100)), 1)
     _CPU_CACHE.update({"percent": percent, "cores": cores, "at": time.time()})
     return percent, cores
 
@@ -1518,6 +1512,7 @@ def collect_system_info() -> dict:
             "load_5": loads[1],
             "load_15": loads[2],
             "load_percent": load_percent(loads[0], cpu_cores),
+            "window_seconds": 60,
         },
         "memory": {
             "used": mem["used"],

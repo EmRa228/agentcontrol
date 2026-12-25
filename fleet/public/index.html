@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#f4f6fa">
-  <meta name="fleet-version" content="1.20.2">
+  <meta name="fleet-version" content="1.21.0">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
@@ -251,9 +251,14 @@
     .inbox-state.running,.inbox-state.retrying{color:var(--accent);border-color:rgba(91,140,255,.4)}
     .inbox-pager{text-align:center;margin-top:8px}
     .inbox-toasts{position:fixed;right:12px;bottom:12px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:min(380px,94vw)}
-    .inbox-toast{border:1px solid var(--border);background:var(--card);border-radius:10px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:.78rem}
+    .inbox-toast{border:1px solid var(--border);background:var(--card);border-radius:10px;padding:10px 12px 14px;box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:.78rem;position:relative;overflow:hidden}
     .inbox-toast .btn{margin-top:7px;margin-right:5px}
+    .inbox-toast-progress{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(128,128,128,.18);pointer-events:none}
+    .inbox-toast-progress i{display:block;height:100%;width:100%;background:var(--accent);transform-origin:left center;animation:inbox-toast-shrink linear forwards}
+    @keyframes inbox-toast-shrink{from{transform:scaleX(1)}to{transform:scaleX(0)}}
     .inbox-empty{color:var(--muted);font-size:.8rem;padding:14px;text-align:center;border:1px dashed var(--border);border-radius:10px}
+    .inbox-empty.inbox-error{color:var(--red);border-color:rgba(240,113,120,.45);display:grid;gap:8px;justify-items:center}
+    .inbox-empty.inbox-error .sub{color:var(--muted)}
     .inbox-check{display:flex;align-items:center;gap:7px;font-size:.78rem;color:var(--text);margin:5px 0}
     .inbox-check input{width:auto}
     @media(max-width:640px){#inbox-section{margin-left:-4px;margin-right:-4px}.header-tools{width:100%}.header-tools .btn{flex:1}#inbox-nav-btn{position:fixed;right:12px;bottom:12px;z-index:45;flex:0 0 auto;width:auto;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.35)}}
@@ -435,6 +440,9 @@
           <div class="inbox-toolbar inbox-filter-bar">
             <button class="btn btn-ghost btn-sm" type="button" id="inbox-filter-toggle" aria-expanded="false" aria-controls="inbox-filter-panel" onclick="toggleInboxFilters()">Filter <span id="inbox-filter-count" class="badge run hidden">0</span></button>
             <button class="btn btn-ghost btn-sm" type="button" id="inbox-filter-clear" onclick="clearInboxFilters()">Clear</button>
+            <button class="btn btn-ghost btn-sm hidden" type="button" id="inbox-read-all-btn" onclick="markAllInbox('read')">Mark all read</button>
+            <button class="btn btn-ghost btn-sm hidden" type="button" id="inbox-done-all-btn" onclick="markAllInbox('done')">Mark all done</button>
+            <button class="btn btn-ghost btn-sm hidden" type="button" id="inbox-reopen-all-btn" onclick="markAllInbox('reopen')">Reopen all</button>
           </div>
           <div class="inbox-toolbar hidden" id="inbox-filter-panel">
             <input id="inbox-search" class="search-input" type="search" placeholder="Search tasks…" oninput="onInboxSearch()" aria-label="Search tasks">
@@ -1219,7 +1227,7 @@
       backup_warning: 'Backup needs attention',
       backup_stale: 'Backup is stale',
       backup_no_run: 'No confirmed backup',
-      cpu_high: 'High CPU usage',
+      cpu_high: 'High sustained CPU pressure',
       memory_high: 'High memory usage',
       proxy_unavailable: 'Proxy enabled but not listening',
       missing_health: 'Health data unavailable',
@@ -1484,7 +1492,7 @@
           <td data-label="Panel">${ver}</td>
           <td data-label="OpenCode">${ocVersion}</td>
           <td data-label="Health">${healthCell(s)}</td>
-          <td data-label="CPU">${metricRing('cpu', sm.cpu, s)}</td>
+          <td data-label="CPU">${metricRing('cpu', sm.cpu, s, '60s avg')}</td>
           <td data-label="RAM">${metricRing('ram', sm.ram, s)}</td>
           <td data-label="Disk">${metricRing('disk', sm.disk, s, diskDetail(sm))}</td>
           <td data-label="I/O busy">${metricRing('io', sm.disk_io, s, 'disk busy time')}</td>
@@ -1562,7 +1570,7 @@
       document.getElementById('server-modal-url').textContent = s.url + (s.ip ? ' · ' + s.ip : '');
       const sm = s.summary || {};
       document.getElementById('server-modal-metrics').innerHTML = `
-        <div class="chart-box"><h3>CPU</h3><div class="btn-group">${metricRing('cpu', sm.cpu, s)} <span>load ${sm.load_pct ?? '—'}%</span></div></div>
+        <div class="chart-box"><h3>CPU</h3><div class="btn-group">${metricRing('cpu', sm.cpu, s, '60s avg')} <span>60s avg · load ${sm.load_pct ?? '—'}%</span></div></div>
         <div class="chart-box"><h3>RAM</h3><div>${metricRing('ram', sm.ram, s)}</div></div>
         <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div></div>
         <div class="chart-box"><h3>Disk I/O busy</h3><div class="btn-group">${metricRing('io', sm.disk_io, s)} <span>time disk is busy</span></div></div>
@@ -3691,12 +3699,19 @@
     settings: null,
     servers: [],
     toastTimers: new Set(),
+    toastSeen: new Set(),
+    toastRecent: new Map(),
+    syncing: false,
+    syncPending: false,
+    baseline: false,
+    error: '',
+    bulkBusy: false,
   };
 
   const stateLabels = {
-    ready: 'Ready', failed: 'Failed', interrupted: 'Interrupted', permission: 'Permission',
+    ready: 'Ready', failed: 'Failed', interrupted: 'Interrupted', permission: 'Permission needed',
     question: 'Question', stalled: 'Stalled', unknown: 'Needs review', running: 'Running',
-    retrying: 'Retrying', stopped: 'Stopped', offline: 'Service offline', online: 'Online',
+    retrying: 'Retrying', stopped: 'Stopped', offline: 'Service offline', online: 'Service back online',
   };
 
   function inboxEsc(value) {
@@ -3812,17 +3827,50 @@
     const total = Number(inboxState.counts?.open || 0);
     const compact = inboxState.view === 'open' && !inboxState.expanded;
     const more = inboxState.expanded ? true : (total > 2 || inboxState.items.length > 2 || Boolean(inboxState.nextCursor));
-    expand.classList.toggle('hidden', !(inboxState.view === 'open' && more));
+    expand.classList.toggle('hidden', Boolean(inboxState.error) || !(inboxState.view === 'open' && more));
     expand.textContent = inboxState.expanded ? 'Show less' : `Show all ${total || inboxState.items.length || 0} tasks`;
     const moreBtn = document.getElementById('inbox-more-btn');
     if (moreBtn) moreBtn.classList.toggle('hidden', compact || !inboxState.nextCursor);
   }
 
+  function renderInboxBulkActions() {
+    const counts = inboxState.counts || {};
+    const readBtn = document.getElementById('inbox-read-all-btn');
+    const doneBtn = document.getElementById('inbox-done-all-btn');
+    const reopenBtn = document.getElementById('inbox-reopen-all-btn');
+    const unread = Number(counts.unread || 0);
+    const open = Number(counts.open || 0);
+    const done = Number(counts.done || 0);
+    const filtered = Boolean(inboxState.search || inboxState.serverFilter || inboxState.projectFilter || inboxState.stateFilter);
+    if (readBtn) {
+      readBtn.textContent = unread && !filtered ? `Mark all read (${unread})` : 'Mark all read';
+      readBtn.classList.toggle('hidden', unread <= 0 && inboxState.view !== 'unread');
+      readBtn.disabled = inboxState.bulkBusy || unread <= 0;
+    }
+    if (doneBtn) {
+      doneBtn.textContent = open && !filtered ? `Mark all done (${open})` : 'Mark all done';
+      doneBtn.classList.toggle('hidden', inboxState.view === 'done' || open <= 0);
+      doneBtn.disabled = inboxState.bulkBusy || open <= 0;
+    }
+    if (reopenBtn) {
+      reopenBtn.textContent = done && !filtered ? `Reopen all (${done})` : 'Reopen all';
+      reopenBtn.classList.toggle('hidden', inboxState.view !== 'done' || done <= 0);
+      reopenBtn.disabled = inboxState.bulkBusy || done <= 0;
+    }
+  }
+
   function renderInboxCards() {
     const list = document.getElementById('inbox-list');
     if (!list) return;
+    if (inboxState.error) {
+      list.innerHTML = `<div class="inbox-empty inbox-error" role="alert"><strong>Could not load tasks</strong><div class="sub">${inboxEsc(inboxState.error)}</div><button class="btn btn-ghost btn-sm" type="button" onclick="refreshInbox()">Retry</button></div>`;
+      renderInboxExpandButton();
+      return;
+    }
     if (!inboxState.items.length) {
-      list.innerHTML = '<div class="inbox-empty">No tasks in this view. Try another filter or refresh.</div>';
+      list.innerHTML = inboxState.loading
+        ? '<div class="inbox-empty">Loading tasks…</div>'
+        : '<div class="inbox-empty">No tasks in this view. Try another filter or refresh.</div>';
       renderInboxExpandButton();
       return;
     }
@@ -3938,20 +3986,28 @@
       const data = await res.json().catch(() => ({}));
       if (seq !== inboxState.requestSeq) return;
       if (!res.ok) throw new Error(data.error || 'Inbox unavailable');
+      inboxState.error = '';
+      inboxState.loading = false;
       inboxState.items = data.items || [];
       inboxState.counts = data.counts || {};
       inboxState.projects = data.projects || inboxState.projects || [];
       inboxState.nextCursor = data.nextCursor || null;
       inboxState.changeCursor = data.changeCursor || 0;
+      inboxState.baseline = true;
       renderInboxFilters();
       renderInboxServerFilter();
       renderInboxProjectFilter();
       renderInboxCards();
       renderInboxFilterControls();
       updateInboxBadgeMetrics();
+      renderInboxBulkActions();
       if (data.serverTime) updateInboxServerTime(data.serverTime);
     } catch (e) {
-      if (seq === inboxState.requestSeq && e.message !== 'unauthorized') inboxShowError(e.message || 'Could not load inbox');
+      if (seq === inboxState.requestSeq && e.message !== 'unauthorized') {
+        inboxState.error = e.message || 'Could not load inbox';
+        inboxShowError(inboxState.error);
+        renderInboxCards();
+      }
     } finally {
       if (seq === inboxState.requestSeq) inboxState.loading = false;
     }
@@ -4004,6 +4060,43 @@
     if (state) state.value = '';
     renderInboxFilterControls();
     refreshInbox();
+  };
+
+  window.markAllInbox = async function (action) {
+    if (inboxState.bulkBusy) return;
+    const counts = inboxState.counts || {};
+    if (action === 'done' && Number(counts.open || 0) > 1
+        && !confirm(`Mark all ${counts.open} matching open tasks as done?`)) return;
+    if (action === 'reopen' && Number(counts.done || 0) > 1
+        && !confirm(`Reopen all ${counts.done} matching done tasks?`)) return;
+    inboxState.bulkBusy = true;
+    renderInboxBulkActions();
+    try {
+      const filters = {
+        view: inboxState.view,
+        server: inboxState.serverFilter,
+        project: inboxState.projectFilter,
+        state: inboxState.stateFilter,
+        q: inboxState.search,
+      };
+      const res = await api('/api/fleet/inbox/tasks/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ action, filters, requestId: inboxUuid() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not update tasks');
+      const n = Number(data.affected || 0);
+      const title = action === 'read' ? 'Marked all read' : action === 'done' ? 'Marked all done' : action === 'reopen' ? 'Reopened tasks' : 'Marked all unread';
+      showInboxToast(title, n ? `${n} task${n === 1 ? '' : 's'} updated.` : 'No matching tasks needed changes.', {
+        dedupeKey: `bulk:${action}:${Date.now()}`,
+      });
+      await refreshInbox();
+    } catch (e) {
+      showInboxToast('Bulk action failed', e.message || 'Could not update tasks');
+    } finally {
+      inboxState.bulkBusy = false;
+      renderInboxBulkActions();
+    }
   };
 
   window.onInboxSearch = function () {
@@ -4193,8 +4286,36 @@
       if (options.taskId) window.openInboxTask && openInboxTask(options.taskId, options.rev || 0);
       return;
     }
+    const now = Date.now();
+    const taskKey = options.taskId && options.rev ? `task:${options.taskId}:${options.rev}` : '';
+    const dedupeKey = options.dedupeKey || taskKey || `${title || ''}|${body || ''}`;
+    if (taskKey) {
+      if (inboxState.toastSeen.has(dedupeKey)) return;
+      inboxState.toastSeen.add(dedupeKey);
+      if (inboxState.toastSeen.size > 500) {
+        const first = inboxState.toastSeen.values().next().value;
+        inboxState.toastSeen.delete(first);
+      }
+    } else {
+      const last = inboxState.toastRecent.get(dedupeKey) || 0;
+      if (now - last < (Number(options.dedupeWindowMs) || 2500)) return;
+      inboxState.toastRecent.set(dedupeKey, now);
+      if (inboxState.toastRecent.size > 200) {
+        for (const [key, at] of inboxState.toastRecent) {
+          if (now - at > 60000) inboxState.toastRecent.delete(key);
+        }
+      }
+    }
+    const duration = Math.max(1000, Number(options.duration ?? 8000));
+    if (options.taskId) {
+      for (const old of [...container.querySelectorAll('.inbox-toast')]) {
+        if (old.dataset.taskId === String(options.taskId)) old.remove();
+      }
+    }
     const el = document.createElement('div');
     el.className = 'inbox-toast';
+    el.dataset.toastKey = dedupeKey;
+    if (options.taskId) el.dataset.taskId = String(options.taskId);
     el.style.touchAction = 'pan-y';
     const content = document.createElement('div');
     const strong = document.createElement('strong');
@@ -4203,9 +4324,14 @@
     p.style.whiteSpace = 'pre-line';
     p.textContent = body || '';
     content.append(strong, p);
+    const dismissToast = () => {
+      clearTimeout(timer);
+      inboxState.toastTimers.delete(timer);
+      el.remove();
+    };
     if (options.taskId) {
       content.style.cursor = 'pointer';
-      content.addEventListener('click', () => { el.remove(); window.openInboxTask(options.taskId, options.rev || 0); });
+      content.addEventListener('click', () => { dismissToast(); window.openInboxTask(options.taskId, options.rev || 0); });
     }
     el.appendChild(content);
     const btnRow = document.createElement('div');
@@ -4213,27 +4339,34 @@
       const open = document.createElement('button');
       open.className = 'btn btn-primary btn-sm';
       open.textContent = 'Open chat';
-      open.addEventListener('click', (event) => { event.stopPropagation(); el.remove(); window.openInboxTask(options.taskId, options.rev || 0); });
+      open.addEventListener('click', (event) => { event.stopPropagation(); dismissToast(); window.openInboxTask(options.taskId, options.rev || 0); });
       btnRow.appendChild(open);
       const fleet = document.createElement('button');
       fleet.className = 'btn btn-ghost btn-sm';
       fleet.textContent = 'Fleet';
-      fleet.addEventListener('click', (event) => { event.stopPropagation(); el.remove(); if (window.focusInboxTask) window.focusInboxTask(options.taskId, options.rev || 0); else focusInbox(); });
+      fleet.addEventListener('click', (event) => { event.stopPropagation(); dismissToast(); if (window.focusInboxTask) window.focusInboxTask(options.taskId, options.rev || 0); else focusInbox(); });
       btnRow.appendChild(fleet);
     }
     for (const action of (options.actions || [])) {
       const b = document.createElement('button');
       b.className = 'btn btn-ghost btn-sm';
       b.textContent = action.label;
-      b.addEventListener('click', (event) => { event.stopPropagation(); el.remove(); action.run(); });
+      b.addEventListener('click', (event) => { event.stopPropagation(); dismissToast(); action.run(); });
       btnRow.appendChild(b);
     }
     const dismiss = document.createElement('button');
     dismiss.className = 'btn btn-ghost btn-sm';
     dismiss.textContent = 'Dismiss';
-    dismiss.addEventListener('click', (event) => { event.stopPropagation(); el.remove(); });
+    dismiss.addEventListener('click', (event) => { event.stopPropagation(); dismissToast(); });
     btnRow.appendChild(dismiss);
     el.appendChild(btnRow);
+    const progress = document.createElement('div');
+    progress.className = 'inbox-toast-progress';
+    progress.setAttribute('aria-hidden', 'true');
+    const bar = document.createElement('i');
+    bar.style.animationDuration = `${duration}ms`;
+    progress.appendChild(bar);
+    el.appendChild(progress);
     // Swipe left to dismiss the in-app notification (does not mark the task done).
     let startX = 0, startY = 0, swiping = false;
     el.addEventListener('pointerdown', (event) => {
@@ -4255,12 +4388,16 @@
       const dx = event.clientX - startX;
       el.style.transform = '';
       el.style.opacity = '';
-      if (dx < -55) el.remove();
+      if (dx < -55) dismissToast();
     };
     el.addEventListener('pointerup', endSwipe);
     el.addEventListener('pointercancel', endSwipe);
     container.appendChild(el);
-    const timer = setTimeout(() => { el.remove(); inboxState.toastTimers.delete(timer); }, 120000);
+    while (container.children.length > 4) {
+      const oldest = container.firstElementChild;
+      if (oldest) oldest.remove();
+    }
+    const timer = setTimeout(dismissToast, duration);
     inboxState.toastTimers.add(timer);
     if (options.serverId && typeof openReauthModal === 'function') { /* link handled by caller */ }
     if (options.playSound !== false) playInboxSound(options.urgent);
@@ -4289,26 +4426,57 @@
   // ---- realtime invalidation + smart presence ------------------------------
   async function syncInboxChanges() {
     if (!inboxIsRunning()) return;
+    if (inboxState.syncing) { inboxState.syncPending = true; return; }
+    if (!inboxState.baseline) { await refreshInbox(); return; }
+    inboxState.syncing = true;
     try {
       const res = await api(`/api/fleet/inbox/changes?after=${encodeURIComponent(inboxState.changeCursor || 0)}`);
       if (!res.ok) return;
       const data = await res.json();
-      if (data.reset) { inboxState.changeCursor = 0; await refreshInbox(); return; }
-      if ((data.changed || []).length) {
-        const beforeRev = new Map(inboxState.items.map((i) => [i.id, i.attentionRev || 0]));
+      if (data.reset) {
+        inboxState.changeCursor = Number(data.cursor || 0);
+        if (data.counts) inboxState.counts = data.counts;
         await refreshInbox();
-        // Surface new local changes as a desktop/in-app toast, never auto-mark them done.
-        for (const item of (data.changed || [])) {
-          if (item.unread && (beforeRev.get(item.id) || 0) < (item.attentionRev || 0)) {
-            const stateText = stateLabels[item.state] || item.state;
-            const reason = item.reason ? ` — ${String(item.reason).slice(0, 120)}` : '';
-            showInboxToast(`Agent update · ${item.title || item.sessionId}`, `${inboxServerName(item.serverId)}\n${stateText}${reason}`, { taskId: item.id, rev: item.attentionRev, urgent: ['permission', 'question', 'failed', 'interrupted'].includes(item.state), playSound: true });
-          }
+        return;
+      }
+      const changed = Array.isArray(data.changed) ? data.changed : [];
+      const cursor = Number(data.cursor || inboxState.changeCursor || 0);
+      if (cursor > (inboxState.changeCursor || 0)) inboxState.changeCursor = cursor;
+      if (changed.length) {
+        await refreshInbox();
+        // Surface only the latest event per task as one in-app toast, never auto-mark it done.
+        const unique = new Map();
+        for (const item of changed) if (item && item.id) unique.set(item.id, item);
+        for (const item of unique.values()) {
+          if (!item.unread || !(Number(item.attentionRev || 0) > 0)) continue;
+          const key = `task:${item.id}:${item.attentionRev}`;
+          if (inboxState.toastSeen.has(key)) continue;
+          const stateText = stateLabels[item.state] || item.state || 'Update';
+          const reason = item.reason ? ` — ${String(item.reason).slice(0, 120)}` : '';
+          const meta = [inboxServerName(item.serverId), item.projectRef].filter(Boolean).join(' · ');
+          showInboxToast(`${stateText} · ${item.title || item.sessionId || 'Task'}`, `${meta}${reason}`, {
+            taskId: item.id,
+            rev: item.attentionRev,
+            urgent: ['permission', 'question', 'failed', 'interrupted'].includes(item.state),
+            playSound: true,
+            dedupeKey: key,
+          });
         }
       }
-      if (data.cursor) inboxState.changeCursor = Math.max(inboxState.changeCursor || 0, data.cursor);
-      if (data.counts) { inboxState.counts = data.counts; updateInboxBadgeMetrics(); renderInboxFilters(); }
-    } catch (_) {}
+      if (data.counts) {
+        inboxState.counts = data.counts;
+        updateInboxBadgeMetrics();
+        renderInboxFilters();
+        renderInboxBulkActions();
+      }
+      if (data.serverTime) updateInboxServerTime(data.serverTime);
+    } catch (_) {} finally {
+      inboxState.syncing = false;
+      if (inboxState.syncPending) {
+        inboxState.syncPending = false;
+        setTimeout(syncInboxChanges, 0);
+      }
+    }
   }
 
   function connectInboxWs() {
@@ -4470,6 +4638,7 @@
 
   window.stopInbox = function () {
     clearTimeout(inboxState.wsTimer);
+    clearTimeout(inboxState.searchTimer);
     clearInterval(inboxState.pollTimer);
     clearInterval(inboxState.presenceTimer);
     clearTimeout(inboxState.reconcileTimer);
@@ -4477,6 +4646,24 @@
     inboxState.pollTimer = null;
     inboxState.presenceTimer = null;
     if (inboxState.ws) { try { inboxState.ws.close(); } catch (_) {} inboxState.ws = null; }
+    for (const timer of inboxState.toastTimers) clearTimeout(timer);
+    inboxState.toastTimers.clear();
+    inboxState.toastSeen.clear();
+    inboxState.toastRecent.clear();
+    inboxState.items = [];
+    inboxState.counts = {};
+    inboxState.projects = [];
+    inboxState.nextCursor = null;
+    inboxState.changeCursor = 0;
+    inboxState.baseline = false;
+    inboxState.syncing = false;
+    inboxState.syncPending = false;
+    inboxState.error = '';
+    inboxState.requestSeq += 1;
+    const list = document.getElementById('inbox-list');
+    if (list) list.innerHTML = '';
+    const toasts = document.getElementById('inbox-toasts');
+    if (toasts) toasts.innerHTML = '';
     inboxState.initialized = false;
   };
 
@@ -4618,12 +4805,13 @@
       modal.querySelector('#inbox-tg-test')?.addEventListener('click', () => testInboxChannel('telegram'));
       modal.querySelector('#inbox-ntfy-test')?.addEventListener('click', () => testInboxChannel('ntfy'));
       modal.querySelector('#inbox-pair-all')?.addEventListener('click', pairAllInboxSources);
-      modal.querySelectorAll('[data-device-revoke]').forEach((btn) => btn.addEventListener('click', () => revokeTrustedDevice(btn.dataset.deviceRevoke)));
       modal.querySelectorAll('[data-source-action]').forEach((btn) => btn.addEventListener('click', () => sourceAction(btn.dataset.server, btn.dataset.sourceAction)));
       modal.querySelectorAll('[data-device-revoke]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           if (!confirm('Revoke this device? Its login and push notifications will stop immediately.')) return;
-          await api(`/api/fleet/inbox/devices/${encodeURIComponent(btn.dataset.deviceRevoke)}/revoke`, { method: 'POST', body: '{}' });
+          const res = await api(`/api/fleet/inbox/devices/${encodeURIComponent(btn.dataset.deviceRevoke)}/revoke`, { method: 'POST', body: '{}' });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) showInboxToast('Could not revoke device', data.error || 'Request failed');
           loadInboxSettings();
         });
       });
@@ -4823,21 +5011,34 @@
       <div class="modal-header"><h2>Session notification settings</h2><button class="modal-close-x" aria-label="Close">×</button></div>
       <p class="sub">${inboxEsc(item.title || item.sessionId)} · ${inboxEsc(item.serverId)}</p>
       <label class="inbox-check"><input type="checkbox" id="inbox-session-mute" ${item.muted ? 'checked' : ''}> Mute notifications for this session</label>
-      <label class="inbox-check"><input type="checkbox" id="inbox-session-sound" checked> Play sound on this device</label>
+      <label class="inbox-check"><input type="checkbox" id="inbox-session-sound" checked> Play sound for this session</label>
       <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" data-session-cancel>Cancel</button><button class="btn btn-primary btn-sm" type="button" data-session-save>Save</button></div>
     </div>`;
     document.body.appendChild(wrap);
+    const scopeId = `${item.serverId}:${item.provider}:${item.sessionId}`;
+    const soundEl = wrap.querySelector('#inbox-session-sound');
+    api(`/api/fleet/inbox/preferences?scope=session&scopeId=${encodeURIComponent(scopeId)}`)
+      .then((r) => r.ok ? r.json() : {})
+      .then((data) => {
+        const pref = (data.preferences || []).find((p) => p.scope === 'session' && p.scopeId === scopeId)?.settings || {};
+        if (typeof pref.sound === 'boolean') soundEl.checked = pref.sound;
+      })
+      .catch(() => {});
     const close = () => wrap.remove();
     wrap.querySelector('.modal-close-x').addEventListener('click', close);
     wrap.querySelector('[data-session-cancel]').addEventListener('click', close);
     wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
     wrap.querySelector('[data-session-save]').addEventListener('click', async () => {
       const mute = wrap.querySelector('#inbox-session-mute').checked;
-      const sound = wrap.querySelector('#inbox-session-sound').checked;
-      const scopeId = `${item.serverId}:${item.provider}:${item.sessionId}`;
-      await api('/api/fleet/inbox/preferences', {
+      const sound = soundEl.checked;
+      const res = await api('/api/fleet/inbox/preferences', {
         method: 'PUT', body: JSON.stringify({ scope: 'session', scopeId, channel: 'global', settings: { sound, events: {} } }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showInboxToast('Could not save session settings', data.error || 'Request failed');
+        return;
+      }
       close();
       if (mute !== Boolean(item.muted)) await inboxAction(id, mute ? 'mute' : 'unmute');
       else await refreshInbox();

@@ -557,7 +557,7 @@
     <header>
       <div>
         <h1>AgentControl</h1>
-        <p class="sub">Port {{ port }} · {{ scan_root }} · v{{ version.version }} · {{ version.updated }}<button id="panel-update-btn" type="button" data-action="checkAndApplyUpdate" data-arg="1" title="Check panel updates">⟳</button></p>
+        <p class="sub">Port {{ port }} · {{ scan_root }} · v{{ version.version }} · {{ version.updated }}<button id="panel-update-btn" type="button" data-action="checkAndApplyUpdate" data-arg="1" title="Check panel updates">⟳</button>{% if version.runtime_mismatch %} <span class="badge bad" title="Checkout has v{{ version.checkout_version }} but the running process is still v{{ version.version }} — restart the panel to load it">restart required</span>{% endif %}</p>
       </div>
       <div class="header-menu">
         <span class="live" id="live-indicator">● live</span>
@@ -649,9 +649,9 @@
       <div id="server-details" class="server-details open">
         <div class="charts" id="charts-grid">
           <div class="chart-box">
-            <h3>CPU % (blue) · Load % of capacity (orange)</h3>
+            <h3>CPU % (60s avg, blue) · Load % of capacity (orange)</h3>
             <canvas id="chart-cpu" width="560" height="200"></canvas>
-            <div class="legend"><i style="background:#5b8cff"></i>CPU <i style="background:#f0a060;margin-left:8px"></i>Load (load÷cores)</div>
+            <div class="legend"><i style="background:#5b8cff"></i>CPU 60s avg <i style="background:#f0a060;margin-left:8px"></i>Load (load÷cores)</div>
             <div class="chart-tooltip"></div>
           </div>
           <div class="chart-box"><h3>RAM % · 0–100</h3><canvas id="chart-ram" width="560" height="200"></canvas><div class="chart-tooltip"></div></div>

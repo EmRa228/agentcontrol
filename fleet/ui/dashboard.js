@@ -21,7 +21,7 @@
       backup_warning: 'Backup needs attention',
       backup_stale: 'Backup is stale',
       backup_no_run: 'No confirmed backup',
-      cpu_high: 'High CPU usage',
+      cpu_high: 'High sustained CPU pressure',
       memory_high: 'High memory usage',
       proxy_unavailable: 'Proxy enabled but not listening',
       missing_health: 'Health data unavailable',
@@ -286,7 +286,7 @@
           <td data-label="Panel">${ver}</td>
           <td data-label="OpenCode">${ocVersion}</td>
           <td data-label="Health">${healthCell(s)}</td>
-          <td data-label="CPU">${metricRing('cpu', sm.cpu, s)}</td>
+          <td data-label="CPU">${metricRing('cpu', sm.cpu, s, '60s avg')}</td>
           <td data-label="RAM">${metricRing('ram', sm.ram, s)}</td>
           <td data-label="Disk">${metricRing('disk', sm.disk, s, diskDetail(sm))}</td>
           <td data-label="I/O busy">${metricRing('io', sm.disk_io, s, 'disk busy time')}</td>
@@ -364,7 +364,7 @@
       document.getElementById('server-modal-url').textContent = s.url + (s.ip ? ' · ' + s.ip : '');
       const sm = s.summary || {};
       document.getElementById('server-modal-metrics').innerHTML = `
-        <div class="chart-box"><h3>CPU</h3><div class="btn-group">${metricRing('cpu', sm.cpu, s)} <span>load ${sm.load_pct ?? '—'}%</span></div></div>
+        <div class="chart-box"><h3>CPU</h3><div class="btn-group">${metricRing('cpu', sm.cpu, s, '60s avg')} <span>60s avg · load ${sm.load_pct ?? '—'}%</span></div></div>
         <div class="chart-box"><h3>RAM</h3><div>${metricRing('ram', sm.ram, s)}</div></div>
         <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div></div>
         <div class="chart-box"><h3>Disk I/O busy</h3><div class="btn-group">${metricRing('io', sm.disk_io, s)} <span>time disk is busy</span></div></div>

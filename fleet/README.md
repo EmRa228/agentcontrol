@@ -347,3 +347,19 @@ push notification opens the chat, while the **Open Fleet** action focuses the ta
 The in-app toast supports tap-to-open, Fleet button and swipe-left dismiss (dismiss does not
 mark a task done). Sessions opened inside the panel install directory are accepted by the
 one-click opener even when `scan_root` points elsewhere.
+
+### Inbox behavior and retention (current)
+
+- In-app toasts deduplicate by task + attention revision and dismiss themselves
+  after 8 seconds with a continuous shrinking progress bar (swipe/Dismiss still
+  work immediately). Duplicate WS invalidation / sync passes cannot stack the
+  same notification.
+- **Mark all read**, **Mark all done**, and **Reopen all** apply the current
+  Inbox filters through `POST /api/fleet/inbox/tasks/bulk`.
+- Tasks untouched for more than 10 days are removed automatically (with runs,
+  changes, deliveries and events); if every task is older than 10 days, only the
+  single most recent task is kept.
+- Task load errors render an explicit error card with **Retry**, never the
+  normal empty-state copy.
+- CPU columns/alerts use a rolling ~60 second average (`summary.cpu`) instead of
+  an instantaneous 0.25s sample, with a 1-minute load fallback during warm-up.

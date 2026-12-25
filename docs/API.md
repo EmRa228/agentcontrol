@@ -325,6 +325,8 @@ no-store`, same-origin mutations, browser session or trusted-device session):
 
 - `GET capabilities`, `GET tasks?view=open|unread|running|snoozed|done|all&server=&project=&state=&q=&cursor=&limit=`, `GET changes?after=<seq>`, `GET tasks/:id`
 - `POST tasks/:id/action` (`read|unread|done|reopen|pin|unpin|snooze|unsnooze|mute|unmute`), `POST tasks/:id/open`
+- `POST tasks/bulk` with `{action: "read"|"done"|"reopen"|"unread", filters?: {view,server,project,state,q}, requestId?}`: applies to matching tasks (max 500), returns `affected` and updated `counts`; supports Read all / Done all / Reopen all in the Fleet UI.
+- Inbox tasks older than 10 days are pruned automatically (hourly retention; the single most recent task is always kept if every task is stale); their runs, changes, deliveries, events and presence rows are removed with them.
 - `POST presence`, `GET/PUT preferences`, `GET devices`, `POST devices/:id/revoke`
 - `GET push/vapid-public-key`, `POST push/subscribe|unsubscribe|test`
 - `GET/PUT channels`, `POST channels/test`

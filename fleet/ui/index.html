@@ -251,9 +251,14 @@
     .inbox-state.running,.inbox-state.retrying{color:var(--accent);border-color:rgba(91,140,255,.4)}
     .inbox-pager{text-align:center;margin-top:8px}
     .inbox-toasts{position:fixed;right:12px;bottom:12px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:min(380px,94vw)}
-    .inbox-toast{border:1px solid var(--border);background:var(--card);border-radius:10px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:.78rem}
+    .inbox-toast{border:1px solid var(--border);background:var(--card);border-radius:10px;padding:10px 12px 14px;box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:.78rem;position:relative;overflow:hidden}
     .inbox-toast .btn{margin-top:7px;margin-right:5px}
+    .inbox-toast-progress{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(128,128,128,.18);pointer-events:none}
+    .inbox-toast-progress i{display:block;height:100%;width:100%;background:var(--accent);transform-origin:left center;animation:inbox-toast-shrink linear forwards}
+    @keyframes inbox-toast-shrink{from{transform:scaleX(1)}to{transform:scaleX(0)}}
     .inbox-empty{color:var(--muted);font-size:.8rem;padding:14px;text-align:center;border:1px dashed var(--border);border-radius:10px}
+    .inbox-empty.inbox-error{color:var(--red);border-color:rgba(240,113,120,.45);display:grid;gap:8px;justify-items:center}
+    .inbox-empty.inbox-error .sub{color:var(--muted)}
     .inbox-check{display:flex;align-items:center;gap:7px;font-size:.78rem;color:var(--text);margin:5px 0}
     .inbox-check input{width:auto}
     @media(max-width:640px){#inbox-section{margin-left:-4px;margin-right:-4px}.header-tools{width:100%}.header-tools .btn{flex:1}#inbox-nav-btn{position:fixed;right:12px;bottom:12px;z-index:45;flex:0 0 auto;width:auto;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.35)}}
@@ -435,6 +440,9 @@
           <div class="inbox-toolbar inbox-filter-bar">
             <button class="btn btn-ghost btn-sm" type="button" id="inbox-filter-toggle" aria-expanded="false" aria-controls="inbox-filter-panel" onclick="toggleInboxFilters()">Filter <span id="inbox-filter-count" class="badge run hidden">0</span></button>
             <button class="btn btn-ghost btn-sm" type="button" id="inbox-filter-clear" onclick="clearInboxFilters()">Clear</button>
+            <button class="btn btn-ghost btn-sm hidden" type="button" id="inbox-read-all-btn" onclick="markAllInbox('read')">Mark all read</button>
+            <button class="btn btn-ghost btn-sm hidden" type="button" id="inbox-done-all-btn" onclick="markAllInbox('done')">Mark all done</button>
+            <button class="btn btn-ghost btn-sm hidden" type="button" id="inbox-reopen-all-btn" onclick="markAllInbox('reopen')">Reopen all</button>
           </div>
           <div class="inbox-toolbar hidden" id="inbox-filter-panel">
             <input id="inbox-search" class="search-input" type="search" placeholder="Search tasks…" oninput="onInboxSearch()" aria-label="Search tasks">

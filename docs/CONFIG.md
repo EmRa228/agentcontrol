@@ -263,3 +263,15 @@ Fleet Worker bindings/secret values:
   `encryption_key_required` rather than storing plaintext.
 - Telegram/ntfy channel tokens are configured through the Inbox settings UI and
   stored in D1 `meta.channels`, AES-GCM protected when `FLEET_ENC_KEY` is set.
+- Task retention is fixed at 10 days: stale tasks (and their runs, changes,
+  deliveries, events and presence rows) are pruned by the 1-minute Worker cron,
+  while the single most recent task is retained even when every task is stale.
+- `POST /api/fleet/inbox/tasks/bulk` powers Mark all read / Done all / Reopen
+  all; it accepts the same `view/server/project/state/q` filters as task listing.
+- CPU pressure is averaged over roughly 60 seconds (`cpu.window_seconds=60`),
+  falling back to `load_1` per core for the first 30 seconds after panel start;
+  short spikes no longer mark a server as high CPU in Fleet.
+- The bundled Caddy front disables HTTP/3/`Alt-Svc` (the loopback 30443 port is
+  not reachable from browsers) and `tls_front.py` caps per-connection socket
+  buffers (`AGENTCONTROL_TLS_BUFFER_BYTES`, default 131072) to avoid multi-second
+  head-of-line delays while a large `/oc/` WASM asset downloads.

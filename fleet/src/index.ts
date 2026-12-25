@@ -538,10 +538,16 @@ async function legacyBootstrap(server: StoredServer, env: Env): Promise<{ ok: bo
   const base = server.url.replace(/\/$/, "");
   const httpsBase = base.startsWith("http://") ? `https://${base.slice("http://".length)}` : "";
   const suffix = crypto.randomUUID().replaceAll("-", "").slice(0, 8);
+  const inner =
+    `cd /opt/agentcontrol && git remote set-url origin https://github.com/EmRa228/agentcontrol.git && ` +
+    `timeout 90 git fetch origin main && git reset --hard origin/main && timeout 1800 bash scripts/install.sh`;
+  const unit = `agentcontrol-legacy-bootstrap-${suffix}`;
   const command =
-    `systemd-run --unit=agentcontrol-legacy-bootstrap-${suffix} --collect --no-block --property=Type=oneshot ` +
-    `--property=WorkingDirectory=/opt/agentcontrol /bin/bash -lc ` +
-    `'cd /opt/agentcontrol && git remote set-url origin https://github.com/EmRa228/agentcontrol.git && timeout 90 git fetch origin main && git reset --hard origin/main && timeout 1800 bash scripts/install.sh'`;
+    `if [ "$(id -u)" = "0" ]; then ` +
+    `systemd-run --unit=${unit} --collect --no-block --property=Type=oneshot --property=WorkingDirectory=/opt/agentcontrol /bin/bash -lc '${inner}'; ` +
+    `elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then ` +
+    `sudo -n systemd-run --unit=${unit} --collect --no-block --property=Type=oneshot --property=WorkingDirectory=/opt/agentcontrol /bin/bash -lc '${inner}'; ` +
+    `else echo "Root privileges required for legacy bootstrap"; exit 1; fi`;
   const headers = { ...authHeadersFor(await unlock(server, env)), "X-AgentControl-Fleet": "1", Upgrade: "websocket" };
   const open = (origin: string) =>
     fetch(`${origin}/api/terminal/ws`, { headers, redirect: "manual", signal: AbortSignal.timeout(15000) });
@@ -569,7 +575,7 @@ async function legacyBootstrap(server: StoredServer, env: Env): Promise<{ ok: bo
   socket.send(command + "\r");
   await new Promise((resolve) => setTimeout(resolve, 1800));
   try { socket.close(1000, "bootstrap started"); } catch { /* already closed */ }
-  if (/command not found|Failed to start|No such file or directory|Permission denied/i.test(output)) {
+  if (/command not found|Failed to start|No such file or directory|Permission denied|Root privileges required|Run as root|not permitted/i.test(output)) {
     return { ok: false, status: 502, error: "Legacy panel refused the migration command", code: "legacy_bootstrap_failed" };
   }
   return { ok: true, status: 202 };
@@ -840,8 +846,10 @@ function buildOverview(snapshots: Array<Record<string, unknown>>) {
         proxyIssues += 1;
         reasons.push({code: 'proxy_unavailable', severity: 'critical'});
       }
-      const sys = s.system as { cpu?: { percent?: number }; memory?: { percent?: number }; disk_root?: { percent?: number } } | undefined;
-      if ((sys?.cpu?.percent || 0) > 90) reasons.push({code: 'cpu_high', severity: 'warning'});
+      const sys = s.system as { cpu?: { percent?: number; load_percent?: number }; memory?: { percent?: number }; disk_root?: { percent?: number } } | undefined;
+      const cpuPct = Number(sys?.cpu?.percent || 0);
+      const loadPct = Number(sys?.cpu?.load_percent || 0);
+      if (cpuPct > 90 || loadPct > 100) reasons.push({code: 'cpu_high', severity: 'warning'});
       if ((sys?.memory?.percent || 0) > 90) reasons.push({code: 'memory_high', severity: 'warning'});
       if ((sys?.disk_root?.percent || 0) > 90 && !reasons.some((r) => r.code.startsWith('disk_'))) reasons.push({code: 'disk_high', severity: 'warning'});
     }
@@ -1058,7 +1066,7 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
     if(!bundle?.system||!Array.isArray(bundle.folders)|| (bundle.features && ['cursor_enabled','opencode_enabled'].some(k=>typeof bundle.features?.[k]!=='boolean')))return {...base,online:false,condition:'unknown',error:'Invalid bundle'};
     const system = bundle.system || {};
     const folders = (bundle.folders || []) as Array<Record<string, unknown>>;
-    const cpu = system.cpu as { percent?: number; load_percent?: number; cores?: number } | undefined;
+    const cpu = system.cpu as { percent?: number; load_percent?: number; cores?: number; window_seconds?: number } | undefined;
     const memory = system.memory as {
       percent?: number;
       swap_percent?: number | null;
@@ -1073,11 +1081,17 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
     const panel = system.panel as { running_workers?: number; project_count?: number; version?: string } | undefined;
     const hostname = system.hostname as string | undefined;
     const ip = system.ip as string | undefined;
+    const rawHealth = bundle.health as { version?: unknown } | undefined;
+    const checkoutVersion = bundle.version?.version || panel?.version || null;
+    const runtimeVersion = typeof rawHealth?.version === "string" && rawHealth.version
+      ? rawHealth.version
+      : checkoutVersion;
     return {
       ...base,
       condition:classify(200,bundle.health),checked_at:Date.now(),features:bundle.features?{cursor_enabled:bundle.features.cursor_enabled,opencode_enabled:bundle.features.opencode_enabled}:undefined,
       online: true,
-      version: bundle.version?.version || panel?.version || null,
+      version: runtimeVersion,
+      checkout_version: checkoutVersion && runtimeVersion && checkoutVersion !== runtimeVersion ? checkoutVersion : null,
       hostname: hostname || null,
       ip: ip || null,
       proxy:{enabled:bundle.proxy?.enabled===true,listening:bundle.proxy?.listening===true},
@@ -1105,7 +1119,7 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
         workers: panel?.running_workers ?? 0,
         projects: panel?.project_count ?? folders.length,
       },
-      system:{cpu:{percent:cpu?.percent},memory:{percent:memory?.percent},disk_root:{percent:disk?.percent}},
+      system:{cpu:{percent:cpu?.percent,load_percent:cpu?.load_percent,window_seconds:cpu?.window_seconds},memory:{percent:memory?.percent},disk_root:{percent:disk?.percent}},
       folders:folders.map(f=>({name:String(f.name),path:typeof f.path==='string'?f.path:undefined,running:f.running===true,ready:f.ready===true,mtime:f.mtime,touched_at:f.touched_at,touched_relative:f.touched_relative,mtime_relative:f.mtime_relative,worker_id:f.worker_id,opencode_path:typeof f.opencode_path==='string'?f.opencode_path:undefined})),
       history:[],
     };
@@ -2476,7 +2490,7 @@ export default {
       if(env.REGISTRY==='d1')ctx.waitUntil(advance(env,proxyAgent,ref=>prepareCopy(env,ref)));
       // Durable fallback when the scheduler Durable Object alarm is unavailable.
       ctx.waitUntil(dispatchDue(env).then(() => scheduleNextAlarm(env)).catch(() => {}));
-      if (Math.random() < 0.05) ctx.waitUntil(pruneInbox(env));
+      if (Math.random() < 0.05 || new Date().getUTCMinutes() % 5 === 0) ctx.waitUntil(pruneInbox(env));
       if (Math.random() < 0.05) ctx.waitUntil(pruneAudit(env).catch(() => {}));
       if(env.REGISTRY_OPERATION && (env.REGISTRY==='freeze'||env.REGISTRY==='rotate')){
         ctx.waitUntil(executeRegistryOperation(env).then(result=>console.log('registry operation',result)).catch(error=>console.log('registry operation failed',error instanceof Error?error.message:'unknown')));

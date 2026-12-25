@@ -59,7 +59,9 @@ instructions.
   with loopback OpenCode, preserve upstream `Content-Encoding`/`Content-Length`/
   `ETag`/`Vary`, switch the loopback cap off for API/SSE/HTML, and cache assets
   privately: immutable only with a `?v=` matching the current build token,
-  otherwise `private, no-cache`. HTML navigation uses an external same-origin
+  otherwise `private, no-cache`. Caddy is h1/h2 only (no unreachable H3
+  `Alt-Svc` on loopback 30443) and `scripts/tls_front.py` bounds socket buffers
+  to prevent large WASM downloads from queueing ~20s ahead of small responses. HTML navigation uses an external same-origin
   theme bootstrap so fresh OpenCode sessions default to light without rewriting
   stored user preferences; sensitive API/SSO/error responses remain `no-store`.
 - **Panel/Fleet visual defaults:** light is the default theme for AgentControl,

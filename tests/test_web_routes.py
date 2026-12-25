@@ -91,6 +91,18 @@ class RouteTests(unittest.TestCase):
         self.assertIn('data-action="restartOpencode"', html[configure:advanced])
         self.assertIn('id="opencode-action-buttons"', html[configure:advanced])
 
+    def test_version_reports_runtime_and_checkout_mismatch(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "version.json"
+            path.write_text('{"version":"9.9.9","updated":"2026-01-01"}', encoding="utf-8")
+            with patch.object(app, "VERSION_FILE", path), patch.object(app.updates, "VERSION", "1.2.3"):
+                data = app.load_version()
+        self.assertEqual(data["version"], "1.2.3")
+        self.assertEqual(data["checkout_version"], "9.9.9")
+        self.assertTrue(data["runtime_mismatch"])
+        self.assertEqual(data["runtime_version"], "1.2.3")
+
     def test_public_status(self):
         response = self.client.get("/api/public/status")
         self.assertEqual(response.status_code, 200)

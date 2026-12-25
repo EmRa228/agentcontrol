@@ -160,6 +160,9 @@ fi
   echo "{"
   echo "    admin off"
   echo "    auto_https disable_redirects"
+  echo "    servers {"
+  echo "        protocols h1 h2"
+  echo "    }"
   if (( USE_ACME )); then
     [[ -n "$ACME_EMAIL" ]] && echo "    email ${ACME_EMAIL}"
   fi

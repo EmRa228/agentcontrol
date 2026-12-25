@@ -44,9 +44,14 @@ remove_legacy() {
 }
 
 install_packages() {
+  if command -v python3 >/dev/null 2>&1 && command -v rsync >/dev/null 2>&1 \
+     && command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 \
+     && python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then
+    return
+  fi
   if command -v apt-get &>/dev/null; then
-    apt-get update -qq
-    apt-get install -y -qq python3-venv rsync git curl ca-certificates
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq || log "apt-get update failed — continuing with installed packages"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv rsync git curl ca-certificates || log "Package install failed — continuing with installed packages"
   fi
 }
 
@@ -56,7 +61,9 @@ install_cursor_agent() {
     return
   fi
   log "Installing Cursor agent CLI…"
-  curl https://cursor.com/install -fsS | bash
+  if ! curl -fsS https://cursor.com/install | bash; then
+    log "Cursor agent CLI install failed — continuing without it"
+  fi
   export PATH="/root/.local/bin:${PATH}"
 }
 
@@ -162,8 +169,11 @@ install_app() {
   if [[ ! -d "${INSTALL_DIR}/venv" ]]; then
     python3 -m venv "${INSTALL_DIR}/venv"
   fi
-  "${INSTALL_DIR}/venv/bin/pip" install --upgrade pip -q
-  "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt" -q
+  "${INSTALL_DIR}/venv/bin/pip" install --upgrade pip -q || log "pip self-upgrade failed — continuing"
+  if ! timeout 240 "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt" -q; then
+    log "pip install failed — retrying once"
+    timeout 240 "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt" -q || log "pip install failed — continuing"
+  fi
 
   mkdir -p "${CONFIG_DIR}" "${STATE_DIR}"
 

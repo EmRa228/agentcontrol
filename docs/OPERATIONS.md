@@ -460,12 +460,28 @@ once after an update, so navigation always gets the bridge (deep links, presence
 and mobile viewport sizing). Fleet polls `/api/version` against the build
 version embedded in the page and reloads automatically after a deploy (with a
 short guard against reload loops); it does not depend on a Service Worker
-change. ntfy publishes through a paired panel's `/api/agent-inbox/relay/ntfy`
+change. The bundled Caddy config only enables HTTP/1.1 + HTTP/2 (no unreachable
+HTTP/3 `Alt-Svc` on the loopback `30443` port), and `scripts/tls_front.py` keeps
+small bounded socket buffers so a large wasm download cannot build a multi-MB
+queue that adds ~20 seconds of head-of-line latency to the page's small
+responses. `/api/version` reports the running process version (checkout version
+is exposed as `checkout_version` with `runtime_mismatch: true` when files were
+updated without a restart); Fleet's legacy repair runs `sudo -n` when the panel
+terminal is a non-root `ubuntu` login. ntfy publishes through a paired panel's `/api/agent-inbox/relay/ntfy`
 using the panel's own egress IP when available because ntfy.sh rate-limits the
 shared Cloudflare Worker IP pool (`HTTP 429`); direct publish is only a fallback.
 Fleet → Inbox settings → **Delivery diagnostics** shows recent delivery rows,
 ntfy configuration presence, scheduler alarm and last error codes (including
 `http_429`, `seen`, `state_changed`, `preferences`).
+
+Inbox UI behavior: toasts are deduplicated per task/attention revision,
+auto-dismiss after 8 seconds with a smooth shrinking progress line, and load
+failures render an explicit retry state instead of an empty-list message.
+Bulk actions (Mark all read / Mark all done / Reopen all) honor the current
+filters. Tasks untouched for more than 10 days are deleted by retention, except
+the latest task when every task is stale. CPU pressure in Fleet/panel is a
+rolling ~60 second average (with `load_1` per-core fallback during warm-up), so
+short CPU spikes no longer trigger health warnings.
 
 Known operational constraints: sessions are matched to allowed panel project
 directories (`scan_root`/`list_folders`), Cursor workers report end-of-task as

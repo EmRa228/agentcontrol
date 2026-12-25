@@ -106,7 +106,13 @@ sync_main_branch() {
   chmod +x bootstrap.sh install.sh install-wizard.sh scripts/*.sh scripts/*.py 2>/dev/null || true
 
   if [[ -d "${INSTALL_DIR}/venv" ]]; then
-    "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt" -q
+    pip_ok=0
+    for attempt in 1 2; do
+      if timeout 240 "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt" -q; then pip_ok=1; break; fi
+      log "pip install attempt ${attempt} failed"
+      sleep 2
+    done
+    [[ "${pip_ok}" == "1" ]] || log "pip install failed — continuing; health check will roll back if dependencies are incomplete"
   fi
   if systemctl is-enabled agentcontrol-backup.timer &>/dev/null; then
     systemctl enable --now agentcontrol-backup-verify.timer >/dev/null 2>&1 || true

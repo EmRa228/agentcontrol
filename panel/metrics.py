@@ -6,6 +6,8 @@ import os
 import time
 from typing import Any
 
+from .cpu import cpu_pressure_percent
+
 
 def _read_cpu() -> tuple[int, int]:
     with open("/proc/stat", encoding="utf-8") as handle:
@@ -60,13 +62,7 @@ class Sampler:
         self._io = (0, 0.0)
 
     def sample(self) -> dict[str, Any]:
-        total1, idle1 = _read_cpu()
-        time.sleep(0.2)
-        total2, idle2 = _read_cpu()
-        delta_total = total2 - total1
-        cpu = 0.0
-        if delta_total > 0:
-            cpu = round(max(0.0, min(100.0, (1 - (idle2 - idle1) / delta_total) * 100)), 1)
+        cpu = cpu_pressure_percent()
         memory = _memory()
         try:
             import shutil

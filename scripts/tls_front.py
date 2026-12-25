@@ -24,12 +24,41 @@ import argparse
 import asyncio
 import contextlib
 import ipaddress
+import os
+import socket
 import sys
 from urllib.parse import urlsplit
 
 TLS_HANDSHAKE_BYTE = 0x16
 MAX_HEADER_BYTES = 16384
 PLAIN_API_PATHS = ("/health", "/metrics", "/readyz")
+STREAM_BUFFER_BYTES = max(32768, int(os.environ.get("AGENTCONTROL_TLS_BUFFER_BYTES", "131072")))
+STREAM_CHUNK_BYTES = 16384
+
+
+def tune_socket(writer, *, sndbuf: int = 0, rcvbuf: int = 0) -> None:
+    """Keep per-connection queueing small so a large asset cannot add ~20s
+    of head-of-line delay to later small responses on the same HTTP/2 stream."""
+    try:
+        sock = writer.get_extra_info("socket")
+    except Exception:
+        sock = None
+    if sock is None:
+        return
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+    if sndbuf:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, int(sndbuf))
+        except OSError:
+            pass
+    if rcvbuf:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, int(rcvbuf))
+        except OSError:
+            pass
 
 
 def is_ip_literal(host: str) -> bool:
@@ -115,7 +144,7 @@ def host_header(head: bytes) -> str:
 async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         while True:
-            data = await reader.read(65536)
+            data = await reader.read(STREAM_CHUNK_BYTES)
             if not data:
                 break
             writer.write(data)
@@ -133,7 +162,9 @@ async def relay_stream(
     upstream_host: str,
     upstream_port: int,
 ) -> None:
+    tune_socket(client_writer, sndbuf=STREAM_BUFFER_BYTES, rcvbuf=STREAM_BUFFER_BYTES)
     up_reader, up_writer = await asyncio.open_connection(upstream_host, upstream_port)
+    tune_socket(up_writer, sndbuf=STREAM_BUFFER_BYTES, rcvbuf=STREAM_BUFFER_BYTES)
     up_writer.write(initial)
     await up_writer.drain()
     tasks = {

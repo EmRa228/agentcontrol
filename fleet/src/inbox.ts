@@ -217,6 +217,8 @@ export async function verifySignedRequest(
   return { ok: true, source };
 }
 
+export const TASK_RETENTION_DAYS = 10;
+
 export async function pruneInbox(env: Env): Promise<void> {
   const db = dbOf(env);
   if (!db) return;
@@ -233,6 +235,50 @@ export async function pruneInbox(env: Env): Promise<void> {
       db.prepare("DELETE FROM action_tokens WHERE expires_at<?").bind(now),
     ]);
   } catch { /* pruning is best-effort; delivery and source state are never deleted */ }
+  try {
+    await pruneOldTasks(db, now);
+  } catch { /* task retention stays best-effort and never blocks ingestion */ }
+}
+
+async function pruneOldTasks(db: D1Database, now: number, days = TASK_RETENTION_DAYS): Promise<number> {
+  const cutoff = now - Math.max(1, days) * 86400_000;
+  // Keep the single most recent task even when every task is older than the window.
+  const keep = await db
+    .prepare(
+      `SELECT id FROM tasks
+       ORDER BY CASE WHEN changed_at > updated_at THEN changed_at ELSE updated_at END DESC,
+                created_at DESC, id DESC LIMIT 1`,
+    )
+    .first<{ id: string }>();
+  const keepId = String(keep?.id || "");
+  const stale = await db
+    .prepare(
+      `SELECT id FROM tasks
+       WHERE (CASE WHEN changed_at > updated_at THEN changed_at ELSE updated_at END) < ?
+         AND id <> ?
+       ORDER BY CASE WHEN changed_at > updated_at THEN changed_at ELSE updated_at END ASC, id ASC
+       LIMIT 500`,
+    )
+    .bind(cutoff, keepId)
+    .all<{ id: string }>();
+  const ids = (stale.results || []).map((row) => String(row.id)).filter(Boolean);
+  let deleted = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const marks = chunk.map(() => "?").join(",");
+    const results = await db.batch([
+      db.prepare(`DELETE FROM task_runs WHERE task_id IN (${marks})`).bind(...chunk),
+      db.prepare(`DELETE FROM task_changes WHERE task_id IN (${marks})`).bind(...chunk),
+      db.prepare(`DELETE FROM deliveries WHERE task_id IN (${marks})`).bind(...chunk),
+      db.prepare(`DELETE FROM action_tokens WHERE task_id IN (${marks})`).bind(...chunk),
+      db.prepare(`DELETE FROM presence WHERE task_id IN (${marks})`).bind(...chunk),
+      db.prepare(`DELETE FROM events WHERE task_id IN (${marks})`).bind(...chunk),
+      db.prepare(`DELETE FROM tasks WHERE id IN (${marks})`).bind(...chunk),
+    ]);
+    const removed = Number((results || [])[6]?.meta?.changes || 0);
+    deleted += removed || chunk.length;
+  }
+  return deleted;
 }
 
 export async function handleInboxIngest(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
@@ -750,19 +796,14 @@ function decodeCursor(value: string): [number, number, string] | null {
   return null;
 }
 
-export async function listTasks(env: Env, url: URL, actor?: Actor | null): Promise<Response> {
-  const db = dbOf(env);
-  if (!db) return inboxUnavailable();
-  const now = nowMs();
+function taskFilterClause(url: URL, now: number, ownerId?: string): { where: string[]; params: unknown[] } {
   const view = url.searchParams.get("view") || "open";
   const state = url.searchParams.get("state") || "";
   const server = url.searchParams.get("server") || "";
   const project = url.searchParams.get("project") || "";
   const q = (url.searchParams.get("q") || "").trim();
-  const limit = Math.max(1, Math.min(100, safeInt(url.searchParams.get("limit"), 50)));
   const where: string[] = [];
   const params: unknown[] = [];
-  const ownerId = actor && multiUserEnabled(env) ? actor.userId : undefined;
   if (ownerId !== undefined) { where.push("owner_user_id=?"); params.push(ownerId); }
   if (view === "open") {
     where.push("attention_rev>done_rev AND (snooze_until IS NULL OR snooze_until<=?)");
@@ -794,6 +835,17 @@ export async function listTasks(env: Env, url: URL, actor?: Actor | null): Promi
     const escaped = q.replace(/[\\%_]/g, (ch) => "\\" + ch);
     params.push(`%${escaped}%`, `%${escaped}%`);
   }
+  return { where, params };
+}
+
+export async function listTasks(env: Env, url: URL, actor?: Actor | null): Promise<Response> {
+  const db = dbOf(env);
+  if (!db) return inboxUnavailable();
+  const now = nowMs();
+  const server = url.searchParams.get("server") || "";
+  const limit = Math.max(1, Math.min(100, safeInt(url.searchParams.get("limit"), 50)));
+  const ownerId = actor && multiUserEnabled(env) ? actor.userId : undefined;
+  const { where, params } = taskFilterClause(url, now, ownerId);
   const compact = url.searchParams.get("compact") === "1";
   const cursor = compact ? null : decodeCursor(url.searchParams.get("cursor") || "");
   if (cursor) {
@@ -841,8 +893,8 @@ export async function changes(env: Env, url: URL, actor?: Actor | null): Promise
   const db = dbOf(env);
   if (!db) return inboxUnavailable();
   const ownerId = actor && multiUserEnabled(env) ? actor.userId : undefined;
-  const after = safeInt(url.searchParams.get("after"), 0);
   const scope = ownerId !== undefined ? " WHERE owner_user_id=?" : "";
+  const after = safeInt(url.searchParams.get("after"), 0);
   const maxRow = await db.prepare(`SELECT COALESCE(MAX(seq),0) AS c FROM task_changes${scope}`).bind(...(ownerId !== undefined ? [ownerId] : [])).first<{ c: number }>();
   const maxSeq = Number(maxRow?.c || 0);
   if (after > maxSeq) {
@@ -855,8 +907,16 @@ export async function changes(env: Env, url: URL, actor?: Actor | null): Promise
     )
     .bind(...(ownerId !== undefined ? [after, ownerId] : [after]))
     .all<any>();
-  const changed = (results || []).map((r) => ({ ...publicTask(r), changeSeq: r.change_seq }));
-  const cursor = changed.length ? Number(changed[changed.length - 1].changeSeq) : after;
+  const rows = results || [];
+  const cursor = rows.length ? Number(rows[rows.length - 1].change_seq) : after;
+  const latestByTask = new Map<string, any>();
+  for (const row of rows) {
+    latestByTask.delete(String(row.id));
+    latestByTask.set(String(row.id), row);
+  }
+  const changed = [...latestByTask.values()]
+    .sort((a, b) => Number(a.change_seq) - Number(b.change_seq))
+    .map((r) => ({ ...publicTask(r), changeSeq: Number(r.change_seq) }));
   return json({ reset: false, cursor, changed, counts: await countsFor(db, nowMs(), ownerId), serverTime: nowMs() });
 }
 
@@ -893,6 +953,107 @@ async function saveIdempotency(db: D1Database, key: string, body: unknown, now: 
   if (!key) return;
   await db.prepare("INSERT OR IGNORE INTO idempotency(key,response_json,created_at) VALUES(?,?,?)")
     .bind(key, JSON.stringify(body), now).run();
+}
+
+const BULK_ACTIONS = new Set(["read", "done", "reopen", "unread"]);
+
+export async function bulkTaskAction(env: Env, request: Request, url: URL, actor?: Actor | null): Promise<Response> {
+  const db = dbOf(env);
+  if (!db) return inboxUnavailable();
+  if (!sameOriginRequest(request)) return json({ error: "cross-origin request rejected" }, 403);
+  const data = (await request.json().catch(() => ({}))) as Record<string, any>;
+  const action = String(data.action || "");
+  if (!BULK_ACTIONS.has(action)) return json({ error: "unknown bulk action" }, 400);
+  const ownerId = actor && multiUserEnabled(env) ? actor.userId : undefined;
+  const requestId = typeof data.requestId === "string" ? data.requestId.slice(0, 200) : "";
+  const idemKey = requestId ? `bulk:${ownerId || ""}:${action}:${requestId}` : "";
+  if (idemKey) {
+    const replay = await readIdempotency(db, idemKey);
+    if (replay) return replay;
+  }
+  const now = nowMs();
+  const filters = data.filters && typeof data.filters === "object" ? data.filters : data;
+  const filterUrl = new URL("https://fleet.internal/api/fleet/inbox/tasks");
+  for (const key of ["view", "state", "server", "project", "q"]) {
+    const value = filters?.[key];
+    if (typeof value === "string" && value.trim()) filterUrl.searchParams.set(key, value.trim());
+  }
+  if (!filterUrl.searchParams.has("view")) filterUrl.searchParams.set("view", "all");
+  const { where, params } = taskFilterClause(filterUrl, now, ownerId);
+  const extra: string[] = [];
+  if (action === "read") extra.push("attention_rev>seen_rev");
+  else if (action === "done") extra.push("attention_rev>done_rev");
+  else if (action === "reopen") extra.push("attention_rev>0 AND done_rev>=attention_rev");
+  else extra.push("attention_rev>0 AND seen_rev>0");
+  const rows = (await db
+    .prepare(
+      `SELECT id,server_id,owner_user_id,attention_rev,seen_rev,done_rev,revision
+       FROM tasks WHERE ${[...where, ...extra].join(" AND ")}
+       ORDER BY changed_at DESC, id DESC LIMIT 500`,
+    )
+    .bind(...params)
+    .all<any>()).results || [];
+  let affected = 0;
+  for (let offset = 0; offset < rows.length; offset += 40) {
+    const chunk = rows.slice(offset, offset + 40);
+    const statements: D1PreparedStatement[] = [];
+    const updateIndexes: number[] = [];
+    for (const row of chunk) {
+      const attention = Number(row.attention_rev || 0);
+      const seen = Number(row.seen_rev || 0);
+      const done = Number(row.done_rev || 0);
+      const revision = Number(row.revision || 1);
+      const nextRevision = revision + 1;
+      let updateSql = "";
+      let binds: unknown[] = [];
+      if (action === "read") {
+        updateSql = "UPDATE tasks SET seen_rev=?, updated_at=?, revision=? WHERE id=? AND revision=? AND attention_rev>seen_rev";
+        binds = [Math.max(seen, attention), now, nextRevision, row.id, revision];
+      } else if (action === "done") {
+        updateSql = "UPDATE tasks SET seen_rev=?, done_rev=?, snooze_until=NULL, snoozed_at=NULL, updated_at=?, revision=? WHERE id=? AND revision=? AND attention_rev>done_rev";
+        binds = [Math.max(seen, attention), Math.max(done, attention), now, nextRevision, row.id, revision];
+      } else if (action === "reopen") {
+        updateSql = "UPDATE tasks SET done_rev=0, updated_at=?, revision=? WHERE id=? AND revision=? AND done_rev>=attention_rev AND attention_rev>0";
+        binds = [now, nextRevision, row.id, revision];
+      } else {
+        updateSql = "UPDATE tasks SET seen_rev=0, updated_at=?, revision=? WHERE id=? AND revision=? AND seen_rev>0";
+        binds = [now, nextRevision, row.id, revision];
+      }
+      updateIndexes.push(statements.length);
+      statements.push(db.prepare(updateSql).bind(...binds));
+      statements.push(
+        db.prepare("INSERT INTO task_changes(task_id,server_id,owner_user_id,kind,revision,attention_rev,at) VALUES(?,?,?,?,?,?,?)")
+          .bind(row.id, row.server_id, String(row.owner_user_id || ""), `bulk:${action}`, nextRevision, attention, now),
+      );
+      if (action === "read") {
+        statements.push(
+          db.prepare("UPDATE deliveries SET state='cancelled', updated_at=? WHERE task_id=? AND state='queued' AND purpose IN ('notify','fallback') AND attention_rev<=?")
+            .bind(now, row.id, attention),
+        );
+      } else if (action === "done") {
+        statements.push(
+          db.prepare("UPDATE deliveries SET state='cancelled', updated_at=? WHERE task_id=? AND state IN ('queued','sending') AND purpose NOT LIKE 'snooze:%'")
+            .bind(now, row.id),
+        );
+      }
+    }
+    const results = await db.batch(statements);
+    for (const index of updateIndexes) {
+      if (Number(results?.[index]?.meta?.changes || 0) > 0) affected += 1;
+    }
+  }
+  if (affected > 0) {
+    await db.prepare("INSERT INTO audit(ts,actor,action,target,detail) VALUES(?,?,?,?,?)")
+      .bind(now, actor?.userId || "fleet", `inbox.bulk_${action}`, "", JSON.stringify({ affected, view: filterUrl.searchParams.get("view") || "all" }))
+      .run();
+  }
+  const body = { ok: true, action, affected, counts: await countsFor(db, now, ownerId), serverTime: now };
+  if (idemKey) await saveIdempotency(db, idemKey, body, now);
+  if (affected > 0) {
+    notifyClients(env).catch(() => {});
+    scheduleNextAlarm(env).catch(() => {});
+  }
+  return json(body);
 }
 
 export async function taskAction(env: Env, id: string, request: Request, actor?: Actor | null): Promise<Response> {
@@ -2357,6 +2518,7 @@ export async function handleInboxApi(
     });
   }
   if (path === "/api/fleet/inbox/tasks" && request.method === "GET") return listTasks(env, url, actor);
+  if (path === "/api/fleet/inbox/tasks/bulk" && request.method === "POST") return bulkTaskAction(env, request, url, actor);
   if (path === "/api/fleet/inbox/diagnostics" && request.method === "GET") return inboxDiagnostics(env, url);
   if (path === "/api/fleet/inbox/changes" && request.method === "GET") return changes(env, url, actor);
   const taskMatch = path.match(/^\/api\/fleet\/inbox\/tasks\/([^/]+)(?:\/(action|open))?$/);

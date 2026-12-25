@@ -489,3 +489,85 @@ test('multi-user Inbox isolates tasks, actions, changes, preferences and quarant
   assert.deepEqual(unassigned.results.map(r => r.reason), ['owner_conflict', 'unknown_owner']);
   assert.equal((await env.INBOX_DB.prepare('SELECT last_seq FROM sources WHERE source_id=?').bind('src_test').first()).last_seq, 5);
 });
+
+test('bulk inbox actions mark all read, done and reopen with filters', async () => {
+  const env = fixture();
+  const secret = await pairSource(env, 'srv-bulk');
+  const ingest = async (seq, extra = {}) => {
+    const body = JSON.stringify({ v: 1, sourceId: 'src_test', generation: 1, events: [event(seq, 'ready', extra)] });
+    return ac.worker.fetch(new Request('https://fleet.example.com/api/agent-inbox/v1/events', {
+      method: 'POST', headers: await signedHeaders(secret, body), body,
+    }), env);
+  };
+  assert.equal((await ingest(1, { sessionId: 'ses_bulk_a', title: 'Bulk A' })).status, 200);
+  assert.equal((await ingest(2, { sessionId: 'ses_bulk_b', title: 'Bulk B' })).status, 200);
+  const headers = { 'X-Fleet-Password': 'fixture-password', Origin: 'https://fleet.example.com', 'Content-Type': 'application/json' };
+  const bulk = async (body) => {
+    const res = await ac.worker.fetch(new Request('https://fleet.example.com/api/fleet/inbox/tasks/bulk', {
+      method: 'POST', headers, body: JSON.stringify(body),
+    }), env);
+    return { status: res.status, data: await res.json() };
+  };
+  let out = await bulk({ action: 'read', filters: { view: 'all' }, requestId: 'r1' });
+  assert.equal(out.status, 200);
+  assert.equal(out.data.affected, 2);
+  assert.equal(out.data.counts.unread, 0);
+  assert.equal(out.data.counts.open, 2);
+  out = await bulk({ action: 'done', filters: { view: 'open' }, requestId: 'r2' });
+  assert.equal(out.status, 200);
+  assert.equal(out.data.affected, 2);
+  assert.equal(out.data.counts.open, 0);
+  assert.equal(out.data.counts.done, 2);
+  out = await bulk({ action: 'reopen', filters: { view: 'done' }, requestId: 'r3' });
+  assert.equal(out.status, 200);
+  assert.equal(out.data.affected, 2);
+  assert.equal(out.data.counts.open, 2);
+  assert.equal(out.data.counts.done, 0);
+  // Filters restrict scope.
+  out = await bulk({ action: 'unread', filters: { view: 'all', q: 'Bulk A' }, requestId: 'r4' });
+  assert.equal(out.data.affected, 1);
+  assert.equal(out.data.counts.unread, 1);
+  out = await bulk({ action: 'read', filters: { view: 'all', q: 'Bulk A' }, requestId: 'r5' });
+  assert.equal(out.data.affected, 1);
+  assert.equal(out.data.counts.unread, 0);
+});
+
+test('inbox task retention removes tasks older than 10 days but keeps the latest one', async () => {
+  const insertTask = async (env, id, at, extra = {}) => {
+    await env.INBOX_DB.prepare(
+      `INSERT INTO tasks(id,server_id,provider,session_id,project_ref,location_ref,title,state,run_id,revision,attention_rev,seen_rev,done_rev,pinned,snooze_until,snoozed_at,muted,parent_task_id,started_at,changed_at,last_progress_at,reason_code,reason,last_request_id,created_at,updated_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(
+      id, 'srv-old', 'opencode', 'ses-' + id, 'p_old', '', id, 'ready', 'run', 1, 1, 0, 0, 0,
+      null, null, 0, null, at, at, at, 'ready', '', '', at, at,
+    ).run();
+    await env.INBOX_DB.prepare("INSERT INTO task_runs(task_id,run_id,provider,state,started_at,changed_at,reason_code,reason) VALUES(?,?,?,?,?,?,?,?)")
+      .bind(id, 'run', 'opencode', 'ready', at, at, 'ready', '').run();
+    await env.INBOX_DB.prepare("INSERT INTO task_changes(task_id,server_id,kind,revision,attention_rev,at) VALUES(?,?,?,?,?,?)")
+      .bind(id, 'srv-old', 'attention', 1, 1, at).run();
+    await env.INBOX_DB.prepare("INSERT INTO deliveries(task_id,attention_rev,target_id,channel,purpose,due_at,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)")
+      .bind(id, 1, 'ntfy', 'ntfy', 'notify', at, 'sent', at, at).run();
+    await env.INBOX_DB.prepare("INSERT INTO events(id,source_id,generation,seq,task_id,run_id,kind,occurred_at,safe_json,hash,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+      .bind('evt-' + id, 'src-' + id, 1, 0, id, 'run', 'ready', at, '{}', '', at).run();
+  };
+  const day = 86400_000;
+  const env = fixture();
+  const now = Date.now();
+  await insertTask(env, 'old_30', now - 30 * day, { seq: 1 });
+  await insertTask(env, 'old_20', now - 20 * day, { seq: 2 });
+  await insertTask(env, 'fresh_1', now - day, { seq: 3 });
+  await ac.pruneInbox(env);
+  let ids = (await env.INBOX_DB.prepare('SELECT id FROM tasks ORDER BY id').all()).results.map((r) => r.id);
+  assert.deepEqual(ids, ['fresh_1']);
+  for (const table of ['task_runs', 'task_changes', 'deliveries', 'events']) {
+    const left = (await env.INBOX_DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE task_id=?`).bind('old_30').first()).n;
+    assert.equal(Number(left), 0, table);
+  }
+  // If every task is older than the window, the single most recent one is retained.
+  const env2 = fixture();
+  await insertTask(env2, 'only_30', now - 30 * day, { seq: 1 });
+  await insertTask(env2, 'only_12', now - 12 * day, { seq: 2 });
+  await ac.pruneInbox(env2);
+  ids = (await env2.INBOX_DB.prepare('SELECT id FROM tasks').all()).results.map((r) => r.id);
+  assert.deepEqual(ids, ['only_12']);
+});

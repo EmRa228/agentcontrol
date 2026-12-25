@@ -572,13 +572,13 @@ import {settingsNavigation} from './settings-nav.js';
       lastSystem = s;
       cpuCores = s.cpu.cores;
       const loadPct = s.cpu.load_percent;
-      const cpuLvl = healthLevel(Math.max(s.cpu.percent, loadPct), true);
+      const cpuLvl = healthLevel(s.cpu.percent, false);
       const ramLvl = healthLevel(s.memory.percent, false);
       const diskLvl = healthLevel(s.disk_root.percent, false);
       const swapPct = s.memory.swap_percent;
       const swapLvl = swapPct != null ? healthLevel(swapPct, false) : 'ok';
 
-      sbUpdate('sb-cpu', 'st-cpu', cpuLvl, `${s.cpu.percent}%`, `${s.cpu.cores}c · load ${loadPct}%`);
+      sbUpdate('sb-cpu', 'st-cpu', cpuLvl, `${s.cpu.percent}%`, `${s.cpu.cores}c · 60s avg · load ${loadPct}%`);
       sbUpdate('sb-ram', 'st-ram', ramLvl, `${s.memory.percent}%`, `${s.memory.used_human}/${s.memory.total_human}`);
       sbUpdate('sb-disk', 'st-disk', diskLvl, `${s.disk_root.percent}%`, `${s.disk_root.used_human}/${s.disk_root.total_human}`);
       sbUpdate('sb-swap', 'st-swap', swapLvl, swapPct != null ? `${swapPct}%` : '—',
