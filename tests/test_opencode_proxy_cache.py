@@ -158,7 +158,7 @@ class OfficialProxyRouteTests(unittest.TestCase):
         with (
             mock.patch.object(opencode_routes, "opencode_proxy_access", return_value=None),
             mock.patch.object(opencode_routes.opencode_panel, "official_web_enabled", return_value=True),
-            mock.patch.object(opencode_routes.opencode_panel, "proxy_request", side_effect=fake_proxy),
+            mock.patch.object(opencode_routes.opencode_panel, "proxy_request", side_effect=fake_proxy) as proxy,
             mock.patch.object(opencode_routes.opencode_panel, "web_build_token", return_value="abc12345"),
             mock.patch.object(opencode_routes, "serve_password_for_panel", return_value="fixture-serve-password"),
         ):
@@ -173,6 +173,17 @@ class OfficialProxyRouteTests(unittest.TestCase):
             self.assertEqual(theme_js.headers["Cache-Control"], "no-store")
             self.assertEqual(nav.headers["Cache-Control"], "no-store")
             self.assertIn(("", {"allow_encoding": False, "cache_control": "no-store"}), calls)
+
+            session = self.client.get("/oc/?session=ses_test")
+            self.assertEqual(session.status_code, 200)
+            self.assertEqual(proxy.call_args.args[4], b"session=ses_test")
+            self.assertNotIn("Location", session.headers)
+            self.assertIn(b"boot.js", session.data)
+            self.assertNotIn(b"__agentcontrol_bridge.js", session.data)
+            with mock.patch.object(opencode_routes.opencode_panel, "official_web_enabled", return_value=False):
+                legacy = self.client.get("/oc/?session=ses_test")
+                self.assertEqual(legacy.status_code, 302)
+                self.assertTrue(legacy.location.endswith("/session/ses_test"))
 
             immutable = self.client.get("/oc/app.js?v=abc12345")
             self.assertEqual(immutable.status_code, 200)

@@ -641,17 +641,18 @@ def opencode_proxy(subpath: str):
             if blocked is not None:
                 return blocked
             return _proxy_scoped(subpath, request.method, body_bytes)
-    # Resolve Inbox deep links on the server so they never depend on cached
-    # OpenCode service-worker HTML or app startup timing.
+    # Official boot.js converts /server/.../session/... to /?session=...
+    # Redirecting back would loop. Only the legacy UI needs the path form.
     if request.method in {"GET", "HEAD"} and not subpath:
         query = parse_qs(request.query_string.decode("ascii", errors="ignore"))
         session_id = (query.get("session") or [""])[0].strip()
         if session_id and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", session_id):
             if scoped is not None and not _owned(scoped, session_id):
                 return Response("Session is not available for this account.", status=403, content_type="text/plain")
-            base = request.host_url.rstrip("/") + "/oc"
-            key = base64.urlsafe_b64encode(base.encode("utf-8")).decode("ascii").rstrip("=")
-            return redirect(f"/oc/server/{key}/session/{quote(session_id, safe='')}", code=302)
+            if not opencode_panel.official_web_enabled():
+                base = request.host_url.rstrip("/") + "/oc"
+                key = base64.urlsafe_b64encode(base.encode("utf-8")).decode("ascii").rstrip("=")
+                return redirect(f"/oc/server/{key}/session/{quote(session_id, safe='')}", code=302)
     # Official OpenCode serves its own web UI and assets. Proxy /oc and /oc/<path>
     # to the same loopback server (removing the prefix), including SPA routes.
     web_root = opencode_panel.opencode_web_root()
