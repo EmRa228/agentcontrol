@@ -25,6 +25,38 @@
     let pendingAgentUrl = null;
     const loadingActions = new Set();
     const loadingServers = new Set();
+    const recentlyRefreshed = new Map();
+    let recentlyRefreshedTimer = null;
+
+    function showFleetToast(message, kind = 'ok', ms = 4500) {
+      const host = document.getElementById('fleet-toasts');
+      if (!host) return;
+      const el = document.createElement('div');
+      el.className = 'fleet-toast' + (kind === 'bad' ? ' bad' : '');
+      el.setAttribute('role', kind === 'bad' ? 'alert' : 'status');
+      el.textContent = message;
+      host.appendChild(el);
+      requestAnimationFrame(() => el.classList.add('show'));
+      setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 200); }, ms);
+    }
+
+    function markServersRefreshed(ids) {
+      const until = Date.now() + 3000;
+      let marked = false;
+      for (const id of ids || []) {
+        if (!id) continue;
+        recentlyRefreshed.set(id, until);
+        marked = true;
+      }
+      if (!marked) return;
+      if (recentlyRefreshedTimer) clearTimeout(recentlyRefreshedTimer);
+      recentlyRefreshedTimer = setTimeout(() => {
+        recentlyRefreshedTimer = null;
+        const now = Date.now();
+        for (const [id, expiry] of recentlyRefreshed) if (expiry <= now) recentlyRefreshed.delete(id);
+        if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
+      }, 3200);
+    }
 
     function loadTheme() {
       let saved = 'light';

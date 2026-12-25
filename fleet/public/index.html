@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#f4f6fa">
-  <meta name="fleet-version" content="1.21.1">
+  <meta name="fleet-version" content="1.21.2">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
@@ -221,6 +221,11 @@
     .server-loading .badge.run { animation: pulse 1.2s ease-in-out infinite; }
     @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
     #msg { text-align: center; color: var(--muted); font-size: .78rem; margin-top: 12px; }
+    .fleet-toasts { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; max-width: min(520px, 94vw); pointer-events: none; }
+    .fleet-toast { border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 10px; padding: 9px 14px; box-shadow: 0 8px 24px rgba(0,0,0,.22); font-size: .78rem; line-height: 1.5; text-align: center; opacity: 0; transform: translateY(6px); transition: opacity .18s ease, transform .18s ease; }
+    .fleet-toast.show { opacity: 1; transform: none; }
+    .fleet-toast.bad { border-color: var(--red); color: var(--red); }
+    .server-row.just-refreshed td { background: rgba(61,214,140,.10); }
       #shared-modal .modal{max-width:680px}#copy-form>label{color:var(--text);font-weight:600;margin:16px 0 7px}
     #copy-search{margin-bottom:8px}.copy-footer{font-size:.85rem}.btn-primary{background:#285bc4;color:#fff}
     .options,.copy-footer{background:var(--card);padding:12px;display:grid;gap:10px;border:1px solid var(--border);border-radius:12px}
@@ -497,6 +502,7 @@
     </div>
 
     <p id="msg"></p>
+    <div id="fleet-toasts" class="fleet-toasts" aria-live="polite"></div>
   </div>
 
   <div id="rollout-modal" class="modal-overlay hidden" data-modal-closable="1">
@@ -740,6 +746,38 @@
     let pendingAgentUrl = null;
     const loadingActions = new Set();
     const loadingServers = new Set();
+    const recentlyRefreshed = new Map();
+    let recentlyRefreshedTimer = null;
+
+    function showFleetToast(message, kind = 'ok', ms = 4500) {
+      const host = document.getElementById('fleet-toasts');
+      if (!host) return;
+      const el = document.createElement('div');
+      el.className = 'fleet-toast' + (kind === 'bad' ? ' bad' : '');
+      el.setAttribute('role', kind === 'bad' ? 'alert' : 'status');
+      el.textContent = message;
+      host.appendChild(el);
+      requestAnimationFrame(() => el.classList.add('show'));
+      setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 200); }, ms);
+    }
+
+    function markServersRefreshed(ids) {
+      const until = Date.now() + 3000;
+      let marked = false;
+      for (const id of ids || []) {
+        if (!id) continue;
+        recentlyRefreshed.set(id, until);
+        marked = true;
+      }
+      if (!marked) return;
+      if (recentlyRefreshedTimer) clearTimeout(recentlyRefreshedTimer);
+      recentlyRefreshedTimer = setTimeout(() => {
+        recentlyRefreshedTimer = null;
+        const now = Date.now();
+        for (const [id, expiry] of recentlyRefreshed) if (expiry <= now) recentlyRefreshed.delete(id);
+        if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
+      }, 3200);
+    }
 
     function loadTheme() {
       let saved = 'light';
@@ -1487,7 +1525,8 @@
         const pauseLabel = s.paused ? 'Resume' : 'Pause';
         const pauseClass = s.paused ? 'btn-primary' : 'btn-warn';
         const critical = healthRank(s) >= 4;
-        return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
+        const freshlyRefreshed = !s.paused && Date.now() < (recentlyRefreshed.get(s.id) || 0);
+        return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}${freshlyRefreshed ? ' just-refreshed' : ''}" data-server="${esc(s.id)}">
           <td data-label="Server"><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}<div class="project-sub">${host}${ip} · <a class="link" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">panel</a></div></td>
           <td data-label="Panel">${ver}</td>
           <td data-label="OpenCode">${ocVersion}</td>
@@ -1626,6 +1665,7 @@
         if (data.snapshot) {
           renderSnapshot(data.snapshot);
           saveLocalCache(data.snapshot);
+          markServersRefreshed([serverId]);
         }
         return data;
       } catch (_) {
@@ -1688,7 +1728,9 @@
         }
 
         const serverId = servers[rotateIndex % servers.length].id;
+        const selected = servers.find(s => s.id === serverId);
         rotateIndex += 1;
+        if (selected) document.getElementById('live').textContent = `● refreshing ${selected.name}…`;
         await refreshServer(serverId, false);
         document.getElementById('msg').textContent = '';
       } catch (e) {
@@ -1703,8 +1745,11 @@
       stopPoll();
       const live = document.getElementById('live');
       const msg = document.getElementById('msg');
-      if (btn) { btn.disabled = true; btn.classList.add('loading'); btn.textContent = 'Refresh…'; }
-      live.textContent = '● refreshing…';
+      if (btn) { btn.disabled = true; btn.classList.add('loading'); btn.textContent = 'Refreshing…'; }
+      const targets = (lastSnapshot?.servers || []).filter(s => !s.paused).map(s => s.id);
+      for (const id of targets) loadingServers.add(id);
+      if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
+      live.textContent = targets.length ? `● refreshing ${targets.length} server${targets.length === 1 ? '' : 's'}…` : '● refreshing…';
       msg.textContent = '';
       try {
         const res = await api('/api/fleet/snapshot');
@@ -1712,13 +1757,28 @@
         if (!res.ok || data.error) throw new Error(data.error || 'Snapshot failed');
         renderSnapshot(data);
         saveLocalCache(data);
+        const active = (data.servers || []).filter(s => !s.paused);
+        const paused = (data.servers || []).filter(s => s.paused).length;
+        markServersRefreshed(active.map(s => s.id));
+        const healthy = active.filter(s => s.online && (s.condition === 'healthy' || s.health?.status === 'ok')).length;
+        const offline = active.filter(s => !s.online).length;
+        const attention = Math.max(0, active.length - healthy - offline);
+        const parts = [`Refreshed ${active.length} server${active.length === 1 ? '' : 's'}`, `${healthy} healthy`];
+        if (attention) parts.push(`${attention} needs attention`);
+        if (offline) parts.push(`${offline} offline`);
+        if (paused) parts.push(`${paused} paused skipped`);
+        parts.push(new Date(data.at || Date.now()).toLocaleTimeString());
+        showFleetToast(parts.join(' · '));
         msg.textContent = '';
       } catch (e) {
         if (e.message !== 'unauthorized') {
           live.textContent = '● refresh failed';
           msg.textContent = 'Refresh failed — showing last good snapshot.' + (lastSnapshot?.at ? ` Last updated ${new Date(lastSnapshot.at).toLocaleTimeString()}.` : '');
+          showFleetToast('Refresh failed — showing last good snapshot.', 'bad');
         }
       } finally {
+        for (const id of targets) loadingServers.delete(id);
+        if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
         if (btn) { btn.disabled = false; btn.classList.remove('loading'); btn.textContent = 'Refresh'; }
         startPoll();
       }

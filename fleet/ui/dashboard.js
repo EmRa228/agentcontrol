@@ -281,7 +281,8 @@
         const pauseLabel = s.paused ? 'Resume' : 'Pause';
         const pauseClass = s.paused ? 'btn-primary' : 'btn-warn';
         const critical = healthRank(s) >= 4;
-        return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
+        const freshlyRefreshed = !s.paused && Date.now() < (recentlyRefreshed.get(s.id) || 0);
+        return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}${freshlyRefreshed ? ' just-refreshed' : ''}" data-server="${esc(s.id)}">
           <td data-label="Server"><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}<div class="project-sub">${host}${ip} · <a class="link" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">panel</a></div></td>
           <td data-label="Panel">${ver}</td>
           <td data-label="OpenCode">${ocVersion}</td>
@@ -420,6 +421,7 @@
         if (data.snapshot) {
           renderSnapshot(data.snapshot);
           saveLocalCache(data.snapshot);
+          markServersRefreshed([serverId]);
         }
         return data;
       } catch (_) {
@@ -482,7 +484,9 @@
         }
 
         const serverId = servers[rotateIndex % servers.length].id;
+        const selected = servers.find(s => s.id === serverId);
         rotateIndex += 1;
+        if (selected) document.getElementById('live').textContent = `● refreshing ${selected.name}…`;
         await refreshServer(serverId, false);
         document.getElementById('msg').textContent = '';
       } catch (e) {
@@ -497,8 +501,11 @@
       stopPoll();
       const live = document.getElementById('live');
       const msg = document.getElementById('msg');
-      if (btn) { btn.disabled = true; btn.classList.add('loading'); btn.textContent = 'Refresh…'; }
-      live.textContent = '● refreshing…';
+      if (btn) { btn.disabled = true; btn.classList.add('loading'); btn.textContent = 'Refreshing…'; }
+      const targets = (lastSnapshot?.servers || []).filter(s => !s.paused).map(s => s.id);
+      for (const id of targets) loadingServers.add(id);
+      if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
+      live.textContent = targets.length ? `● refreshing ${targets.length} server${targets.length === 1 ? '' : 's'}…` : '● refreshing…';
       msg.textContent = '';
       try {
         const res = await api('/api/fleet/snapshot');
@@ -506,13 +513,28 @@
         if (!res.ok || data.error) throw new Error(data.error || 'Snapshot failed');
         renderSnapshot(data);
         saveLocalCache(data);
+        const active = (data.servers || []).filter(s => !s.paused);
+        const paused = (data.servers || []).filter(s => s.paused).length;
+        markServersRefreshed(active.map(s => s.id));
+        const healthy = active.filter(s => s.online && (s.condition === 'healthy' || s.health?.status === 'ok')).length;
+        const offline = active.filter(s => !s.online).length;
+        const attention = Math.max(0, active.length - healthy - offline);
+        const parts = [`Refreshed ${active.length} server${active.length === 1 ? '' : 's'}`, `${healthy} healthy`];
+        if (attention) parts.push(`${attention} needs attention`);
+        if (offline) parts.push(`${offline} offline`);
+        if (paused) parts.push(`${paused} paused skipped`);
+        parts.push(new Date(data.at || Date.now()).toLocaleTimeString());
+        showFleetToast(parts.join(' · '));
         msg.textContent = '';
       } catch (e) {
         if (e.message !== 'unauthorized') {
           live.textContent = '● refresh failed';
           msg.textContent = 'Refresh failed — showing last good snapshot.' + (lastSnapshot?.at ? ` Last updated ${new Date(lastSnapshot.at).toLocaleTimeString()}.` : '');
+          showFleetToast('Refresh failed — showing last good snapshot.', 'bad');
         }
       } finally {
+        for (const id of targets) loadingServers.delete(id);
+        if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
         if (btn) { btn.disabled = false; btn.classList.remove('loading'); btn.textContent = 'Refresh'; }
         startPoll();
       }
