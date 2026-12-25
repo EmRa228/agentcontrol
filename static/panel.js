@@ -94,7 +94,8 @@ import {settingsNavigation} from './settings-nav.js';
       if (!refreshTimer) refreshTimer = setInterval(refreshAll, 2000);
       await loadSettingsPanel();
       refreshAll();
-      if (!featureFlags.opencode_enabled) hideOpencodeStatus();
+      if (!featureFlags.opencode_enabled) { hideOpencodeStatus(); renderOpencodeUpdateBanner(null); }
+      else checkOpencodeUpdate();
       checkAndApplyUpdate(false);
       const url = new URL(location.href);
       const project = url.searchParams.get('opencode');
@@ -2808,9 +2809,37 @@ import {settingsNavigation} from './settings-nav.js';
     }
 
     let ocCheckTimer,ocCheckSequence=0;
+    function renderOpencodeUpdateBanner(data) {
+      const banner = document.getElementById('opencode-update-banner');
+      if (!banner) return;
+      if (!featureFlags.opencode_enabled || !data || !data.update_available || !data.eligible || !data.verified || data.job?.stage==='manual_recovery_required') {
+        banner.classList.add('hidden');
+        banner.replaceChildren();
+        return;
+      }
+      const stage=String(data.job?.stage||'');
+      const active=['queued','running','applying'].includes(stage);
+      const ready=['prepared','waiting_for_idle'].includes(stage)&&data.job.version===data.verified;
+      banner.classList.remove('hidden');
+      if (active) {
+        banner.textContent=`OpenCode v${data.installed} → v${data.verified} update in progress (${stage.replaceAll('_',' ')}${data.job?.error_code?` · ${data.job.error_code}`:''})…`;
+        return;
+      }
+      banner.textContent=`OpenCode v${data.installed} → v${data.verified} available. `;
+      const nowBtn=document.createElement('button');
+      nowBtn.type='button';nowBtn.className='btn btn-sm btn-primary';nowBtn.textContent='Update now';
+      nowBtn.title='Update OpenCode immediately; active sessions will be interrupted';
+      nowBtn.addEventListener('click',()=>updateOpencodeVersion(data.verified,ready?data.job.id:null,{force:true}));
+      const idleBtn=document.createElement('button');
+      idleBtn.type='button';idleBtn.className='btn btn-sm btn-ghost';idleBtn.textContent='Update when idle';
+      idleBtn.title='Download and apply when no OpenCode session is active';
+      idleBtn.addEventListener('click',()=>scheduleOpencodeUpdate(data.verified));
+      banner.append(nowBtn,idleBtn);
+    }
+
     async function checkOpencodeUpdate() {
       clearTimeout(ocCheckTimer);
-      if(!featureFlags.opencode_enabled)return;
+      if(!featureFlags.opencode_enabled){renderOpencodeUpdateBanner(null);return;}
       const seq=++ocCheckSequence;
       const el = document.getElementById('opencode-version-status');
       const actions = document.getElementById('opencode-action-buttons');
@@ -2821,6 +2850,7 @@ import {settingsNavigation} from './settings-nav.js';
         const data = await res.json();
         if(seq!==ocCheckSequence)return;
         if (!res.ok) throw Error('Version check failed');
+        renderOpencodeUpdateBanner(data);
         document.getElementById('oc-build-details').textContent=`Binary ${data.installed||'missing'} · Web ${data.web||'missing'}`;
         const stage=data.job?.stage;
         const active=['queued','running','applying','switching','verifying','rolling_back'].includes(stage);
@@ -2849,7 +2879,7 @@ import {settingsNavigation} from './settings-nav.js';
           btn.addEventListener('click',()=>ready?updateOpencodeVersion(data.verified,data.job.id):scheduleOpencodeUpdate(data.verified));
           actions.append(btn);
         }
-      } catch {el.textContent='Check failed. Current installation unchanged.';}
+      } catch {renderOpencodeUpdateBanner(null);el.textContent='Check failed. Current installation unchanged.';}
     }
 
     async function loadOpencodeUpdateSettings() {

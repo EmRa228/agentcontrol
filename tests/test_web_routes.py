@@ -59,6 +59,7 @@ class RouteTests(unittest.TestCase):
         self.assertIn(b"light (default)", response.data.lower())
         self.assertIn(b'theme-boot.js', response.data)
         self.assertIn(b"/static/panel.js", response.data)
+        self.assertIn(b'id="opencode-update-banner"', response.data)
         self.assertIn("Content-Security-Policy", response.headers)
         self.assertNotIn("unsafe-inline'", response.headers["Content-Security-Policy"].split("script-src")[1].split(";")[0])
 
