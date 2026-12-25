@@ -3,6 +3,7 @@ import {database,readServers} from './registry';
 import {json} from './http';
 import {classify, rolloutEligibility, rolloutRegression} from './health';
 import {batch} from './batch';
+import {versionIsAtLeast} from './version';
 
 type Proxy=(s:StoredServer,path:string,method:string,body:unknown,env:Env)=>Promise<Response>;
 const runtime='/api/update/status?runtime=1';
@@ -200,11 +201,13 @@ export async function rolloutReadiness(env:Env,proxy:Proxy){
           if(!status||typeof status!=='object')reasons.push('invalid_response');
           else{
             statusOk=true;protocol=typeof status.protocol==='number'?status.protocol:null;isolated=status.isolated===true;
-            runtimeSha=typeof status.runtime_sha==='string'?status.runtime_sha:'';runtimeVersion=typeof status.runtime_version==='string'?status.runtime_version:'';
+            runtimeSha=typeof status.runtime_sha==='string'?status.runtime_sha:'';
+            runtimeVersion=typeof status.runtime_version==='string'?status.runtime_version:'';
             inProgress=status.in_progress===true||['queued','running'].includes(String(status.job?.stage||''));
+            const supportsBootstrap=protocol===2&&!!runtimeVersion&&versionIsAtLeast(runtimeVersion,'1.19.3');
             if(protocol!==2)reasons.push('protocol_unsupported');
             // Explicit owner-approved panel rollouts may bootstrap isolated units once.
-            if(!isolated&&protocol!==2)reasons.push('isolation_unavailable');
+            if(!isolated&&!supportsBootstrap)reasons.push('isolation_unavailable');
             if(!runtimeSha)reasons.push('runtime_sha_missing');
             if(!status.instance_id)reasons.push('instance_missing');
             if(inProgress)reasons.push('busy');

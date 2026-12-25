@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-const bundle=await build({stdin:{resolveDir:process.cwd(),contents:['registry','settings','health','notify','jobs','identity','totp','multi_http'].map(m=>`export * from './src/${m}'`).join(';')+"; export {default as worker} from './src/index'"},bundle:true,platform:'node',format:'esm',write:false});
+const bundle=await build({stdin:{resolveDir:process.cwd(),contents:['registry','settings','health','notify','jobs','identity','totp','multi_http','version'].map(m=>`export * from './src/${m}'`).join(';')+"; export {default as worker} from './src/index'"},bundle:true,platform:'node',format:'esm',write:false});
 const ac=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 function fixture(){
  const db=new DatabaseSync(':memory:');db.exec(readFileSync('migrations/0001_registry.sql','utf8'));
@@ -601,4 +601,29 @@ test('orchestrated OpenCode canary is sequential and defers busy target after it
   const end=await (await ac.jobStatus(env,body.id)).json();
   assert.equal(end.results.find(x=>x.server_id==='b').stage,'deferred');
  }finally{Date.now=realNow;}
+});
+
+test('legacy repair accepts old protocol-2 panels and skips current ones',async()=>{
+ const env=fixture();env.REGISTRY='kv';env.FLEET_PASSWORD='fixture';
+ env.KV.set('servers',JSON.stringify({servers:[server('tiara')]}));
+ const headers={'X-Fleet-Password':'fixture','Content-Type':'application/json',Origin:'https://fleet.invalid'};
+ let status={protocol:2,runtime_version:'1.18.0',isolated:false};
+ let terminalOpens=0;const sent=[];
+ const socket={accept(){},addEventListener(){},send(data){sent.push(data)},close(){}};
+ global.fetch=async(url)=>{
+   const u=new URL(url);
+   if(u.pathname==='/api/update/status')return Response.json(status);
+   if(u.pathname==='/api/terminal/ws'){terminalOpens++;return {status:200,webSocket:socket};}
+   throw Error('unexpected '+u.href);
+ };
+ const repair=()=>ac.worker.fetch(new Request('https://fleet.invalid/api/fleet/tiara/legacy-bootstrap',{method:'POST',headers,body:'{}'}),env);
+ let res=await repair();
+ assert.equal(res.status,202);assert.equal(terminalOpens,1);
+ assert(sent[0].includes('git reset --hard origin/main'));
+ assert(sent[0].includes('scripts/install.sh'));
+ status={protocol:2,runtime_version:'1.19.3',isolated:false};
+ res=await repair();
+ assert.equal(res.status,409);assert.equal((await res.json()).code,'already_supported');assert.equal(terminalOpens,1);
+ assert.equal(ac.versionIsAtLeast('1.18.0','1.19.3'),false);
+ assert.equal(ac.versionIsAtLeast('1.19.3','1.19.3'),true);
 });

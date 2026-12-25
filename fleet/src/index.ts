@@ -19,6 +19,7 @@ import {
   type FleetNotifyConfig,
 } from "./notify";
 import { json } from "./http";
+import { versionIsAtLeast, versionIsNewer } from "./version";
 import {
   emptySharedStore,
   deleteEntry,
@@ -210,22 +211,6 @@ interface VersionInfo {
   component: string;
   version: string;
   updated: string;
-}
-
-function versionTuple(value: string): [number, number, number] {
-  const parts = value.split(".").map((part) => parseInt(part, 10) || 0);
-  while (parts.length < 3) parts.push(0);
-  return [parts[0], parts[1], parts[2]];
-}
-
-function versionIsNewer(remote: string, local: string): boolean {
-  const r = versionTuple(remote);
-  const l = versionTuple(local);
-  for (let i = 0; i < 3; i += 1) {
-    if (r[i] > l[i]) return true;
-    if (r[i] < l[i]) return false;
-  }
-  return false;
 }
 
 async function getActiveFleetVersion(kv: KVNamespace): Promise<VersionInfo> {
@@ -1957,7 +1942,8 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     try {
       const probe = await proxyAgent(server, "/api/update/status?runtime=1", "GET", undefined, env, 15000);
       const status = await probe.json().catch(() => ({})) as Record<string, unknown>;
-      if (probe.ok && status.protocol === 2) {
+      const runtimeVersion = typeof status.runtime_version === "string" ? status.runtime_version : "";
+      if (probe.ok && status.protocol === 2 && versionIsAtLeast(runtimeVersion, "1.19.3")) {
         return json({ error: "Panel already supports isolated updates", code: "already_supported" }, 409);
       }
     } catch { /* the terminal attempt below reports the actionable failure */ }
