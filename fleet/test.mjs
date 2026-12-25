@@ -620,7 +620,8 @@ test('legacy repair accepts old protocol-2 panels and skips current ones',async(
  let res=await repair();
  assert.equal(res.status,202);assert.equal(terminalOpens,1);
  assert(sent[0].includes('git reset --hard origin/main'));
- assert(sent[0].includes('scripts/install.sh'));
+ assert(sent[0].includes('bash install.sh'));
+ assert(!sent[0].includes('scripts/install.sh'));
  status={protocol:2,runtime_version:'1.19.3',isolated:false};
  res=await repair();
  assert.equal(res.status,409);assert.equal((await res.json()).code,'already_supported');assert.equal(terminalOpens,1);

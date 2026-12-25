@@ -216,7 +216,7 @@
       if (typeof stopInbox === 'function') stopInbox();
       if (typeof window.setFleetBadge === 'function') window.setFleetBadge(0);
     }
-    function showApp() {
+    function showApp(options = {}) {
       document.getElementById('login').classList.add('hidden');
       document.getElementById('setup').classList.add('hidden');
       document.getElementById('app').classList.remove('hidden');
@@ -224,6 +224,9 @@
       startPoll();
       if (typeof initPwa === 'function') initPwa();
       if (typeof initInbox === 'function') initInbox();
+      if (typeof window.autoEnableInboxPush === 'function') {
+        window.autoEnableInboxPush({ force: Boolean(options.justLoggedIn), welcome: Boolean(options.justLoggedIn) });
+      }
     }
     function stopPoll() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
     function startPoll() {
@@ -257,17 +260,21 @@
       await withButtonLoading(btn, async () => {
         try {
           const body = {};
+          const rememberEl = document.getElementById('login-remember');
+          const deviceLabelEl = document.getElementById('login-device-label');
+          const rememberDevice = !fleetMultiUser && Boolean(rememberEl && rememberEl.checked);
+          const deviceLabel = deviceLabelEl ? deviceLabelEl.value.trim() : '';
           if (pendingLoginToken) {
             body.login_token = pendingLoginToken;
+            body.remember_device = rememberDevice;
+            body.device_label = deviceLabel;
             if (useRecovery) body.recovery_code = recoveryEl ? recoveryEl.value.trim() : '';
             else body.totp = totpEl.value.trim();
           } else {
             body.password = p;
             if (fleetMultiUser) body.username = username;
-            const rememberEl = document.getElementById('login-remember');
-            const deviceLabelEl = document.getElementById('login-device-label');
-            body.remember_device = !fleetMultiUser && Boolean(rememberEl && rememberEl.checked);
-            body.device_label = deviceLabelEl ? deviceLabelEl.value.trim() : '';
+            body.remember_device = rememberDevice;
+            body.device_label = deviceLabel;
           }
           const res = await fetch(pendingLoginToken ? '/api/login/totp' : '/api/login', {
             method: 'POST',
@@ -301,7 +308,7 @@
           document.getElementById('login-pw').value = '';
           if (fleetMultiUser) await loadCurrentUser();
           if (data.remembered && typeof showInboxToast === 'function') showInboxToast('Trusted device', 'This device will stay signed in until you sign out or revoke it.');
-          showApp();
+          showApp({ justLoggedIn: true });
           await checkFleetUpdate(false);
           await pollFleet();
         } catch (e) { document.getElementById('login-err').textContent = e.message; }

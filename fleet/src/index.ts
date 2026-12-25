@@ -525,7 +525,7 @@ async function legacyBootstrap(server: StoredServer, env: Env): Promise<{ ok: bo
   const suffix = crypto.randomUUID().replaceAll("-", "").slice(0, 8);
   const inner =
     `cd /opt/agentcontrol && git remote set-url origin https://github.com/EmRa228/agentcontrol.git && ` +
-    `timeout 90 git fetch origin main && git reset --hard origin/main && timeout 1800 bash scripts/install.sh`;
+    `timeout 90 git fetch origin main && git reset --hard origin/main && timeout 1800 bash install.sh`;
   const unit = `agentcontrol-legacy-bootstrap-${suffix}`;
   const command =
     `if [ "$(id -u)" = "0" ]; then ` +

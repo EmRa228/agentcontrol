@@ -880,7 +880,6 @@
         }
       } catch (_) {}
       connectInboxWs();
-      if (inboxState.caps.vapid?.configured) document.getElementById('inbox-install-btn')?.classList.remove('hidden');
     } catch (_) {}
   }
 
@@ -1131,8 +1130,8 @@
         ${diagHtml}`;
       const modal = settingsModal();
       modal.querySelector('#pwa-install-settings')?.addEventListener('click', () => promptPwaInstall());
-      modal.querySelector('#pwa-test-push')?.addEventListener('click', enableInboxPush);
-      modal.querySelector('#pwa-test-notify')?.addEventListener('click', testInboxPush);
+      modal.querySelector('#pwa-test-push')?.addEventListener('click', () => window.enableInboxPush());
+      modal.querySelector('#pwa-test-notify')?.addEventListener('click', () => window.testInboxPush());
       modal.querySelector('#inbox-save-prefs')?.addEventListener('click', saveInboxPrefs);
       modal.querySelector('#inbox-save-channels')?.addEventListener('click', saveInboxChannels);
       modal.querySelector('#inbox-tg-test')?.addEventListener('click', () => testInboxChannel('telegram'));
@@ -1242,52 +1241,124 @@
     showInboxToast(data.ok ? 'Test sent' : 'Test failed', data.ok ? `${channel} accepted the test.` : (data.result?.detail || data.result?.code || data.error || 'Channel failed'));
   };
 
-  window.enableInboxPush = async function () {
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-      showInboxToast('Push not supported', 'This browser does not support Web Push. Install the PWA or use Telegram/ntfy.');
-      return;
+  function pushSupported() {
+    return ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
+  }
+
+  async function inboxPushConfigured() {
+    if (!inboxState.caps) {
+      try {
+        const res = await api('/api/fleet/inbox/capabilities');
+        if (!res.ok) return false;
+        inboxState.caps = await res.json().catch(() => ({}));
+      } catch (_) { return false; }
     }
-    if (!('Notification' in window)) { showInboxToast('Notifications unavailable', 'This browser has no Notification API.'); return; }
+    return Boolean(inboxState.caps?.push) && inboxState.caps?.vapid?.configured !== false;
+  }
+
+  async function sendInboxPushTest(silent = false) {
+    const res = await api('/api/fleet/inbox/push/test', { method: 'POST', body: '{}' });
+    const data = await res.json().catch(() => ({}));
+    if (!silent) {
+      showInboxToast(data.ok ? 'Test sent' : 'Test failed', data.ok ? 'Check this device notification.' : (data.result?.detail || data.result?.status || data.error || 'Push failed'));
+    }
+    return data;
+  }
+
+  let pushGestureRetryBound = false;
+  function bindPushGestureRetry(opts) {
+    if (pushGestureRetryBound) return;
+    pushGestureRetryBound = true;
+    const handler = () => {
+      document.removeEventListener('pointerdown', handler, true);
+      document.removeEventListener('keydown', handler, true);
+      pushGestureRetryBound = false;
+      window.autoEnableInboxPush(opts).catch(() => {});
+    };
+    document.addEventListener('pointerdown', handler, { capture: true });
+    document.addEventListener('keydown', handler, { capture: true });
+  }
+
+  async function enablePush(opts = {}) {
+    const auto = opts.auto === true;
+    const force = opts.force === true;
+    const welcome = opts.welcome === true;
+    if (!pushSupported()) {
+      if (!auto) showInboxToast('Push not supported', 'This browser does not support Web Push. Install the PWA or use Telegram/ntfy.');
+      return 'unsupported';
+    }
     if (Notification.permission === 'denied') {
-      showInboxToast('Notifications blocked', 'Allow notifications for this site in browser settings, then try again.');
-      return;
+      if (!auto) showInboxToast('Notifications blocked', 'Allow notifications for this site in browser settings, then try again.');
+      return 'denied';
     }
     if (Notification.permission !== 'granted') {
-      const permission = await Notification.requestPermission();
-      if (permission !== 'granted') { showInboxToast('Permission not granted', 'Push was not enabled.'); return; }
+      if (auto && navigator.userActivation && !navigator.userActivation.isActive) return 'gesture_required';
+      let permission = 'default';
+      try { permission = await Notification.requestPermission(); } catch (_) {}
+      if (permission !== 'granted') {
+        if (!auto) showInboxToast('Permission not granted', 'Push was not enabled.');
+        return permission === 'default' ? 'gesture_required' : 'denied';
+      }
     }
     try {
-      const keyRes = await api('/api/fleet/inbox/push/vapid-public-key');
-      const keyData = await keyRes.json();
-      if (!keyRes.ok) { showInboxToast('Push unavailable', keyData.error || 'Server has no VAPID key.'); return; }
       const registration = await navigator.serviceWorker.ready;
       let subscription = await registration.pushManager.getSubscription();
+      let created = false;
       if (!subscription) {
+        const keyRes = await api('/api/fleet/inbox/push/vapid-public-key');
+        const keyData = await keyRes.json().catch(() => ({}));
+        if (!keyRes.ok) {
+          if (!auto) showInboxToast('Push unavailable', keyData.error || 'Server has no VAPID key.');
+          return 'unavailable';
+        }
         subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
         });
+        created = true;
       }
+      const endpoint = subscription.endpoint;
+      let stored = '';
+      try { stored = localStorage.getItem('fleet-push-endpoint') || ''; } catch (_) {}
+      if (!force && stored === endpoint) return 'already';
       const res = await api('/api/fleet/inbox/push/subscribe', {
         method: 'POST', body: JSON.stringify({ subscription: subscription.toJSON() }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (data.code === 'device_required') {
-          showInboxToast('Remember this device first', 'Sign out, then sign in again with “Remember this device” checked. This creates a revocable long-lived device login required for Push.');
-        } else showInboxToast('Push failed', data.error || 'Could not register subscription');
-        return;
+          if (!auto) showInboxToast('Remember this device first', 'Sign out, then sign in again with “Remember this device” checked. This creates a revocable long-lived device login required for Push.');
+          return 'device_required';
+        }
+        if (!auto) showInboxToast('Push failed', data.error || 'Could not register subscription');
+        return 'failed';
       }
-      showInboxToast('Push enabled', 'This device will receive task notifications.');
+      try { localStorage.setItem('fleet-push-endpoint', endpoint); } catch (_) {}
+      showInboxToast('Push enabled', 'Push notifications are enabled. You can now receive Agent Inbox notifications on this device.');
+      if (welcome || created) {
+        try { await sendInboxPushTest(true); } catch (_) {}
+      }
+      return 'enabled';
     } catch (e) {
-      showInboxToast('Push failed', e.message || 'Could not subscribe');
+      if (!auto) showInboxToast('Push failed', e.message || 'Could not subscribe');
+      return 'failed';
     }
-  };
+  }
 
-  window.testInboxPush = async function () {
-    const res = await api('/api/fleet/inbox/push/test', { method: 'POST', body: '{}' });
-    const data = await res.json().catch(() => ({}));
-    showInboxToast(data.ok ? 'Test sent' : 'Test failed', data.ok ? 'Check this device notification.' : (data.result?.detail || data.result?.status || data.error || 'Push failed'));
+  window.enableInboxPush = function () { return enablePush({ force: true }); };
+  window.testInboxPush = function () { return sendInboxPushTest(false); };
+
+  window.autoEnableInboxPush = async function (opts = {}) {
+    if (!pushSupported()) return 'unsupported';
+    if (Notification.permission === 'denied') return 'denied';
+    if (!(await inboxPushConfigured())) return 'unavailable';
+    const result = await enablePush({ auto: true, force: Boolean(opts.force), welcome: Boolean(opts.welcome) });
+    if (result === 'gesture_required') {
+      bindPushGestureRetry({ force: Boolean(opts.force), welcome: Boolean(opts.welcome) });
+    } else if (result === 'device_required' && opts.force) {
+      showInboxToast('Push needs remembered device', 'Sign out and sign in again with “Remember this device” checked, then allow notifications.');
+    }
+    return result;
   };
 
   function tmpUuid() { return inboxUuid(); }

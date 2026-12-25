@@ -76,6 +76,10 @@
     .btn-warn { background: rgba(232,196,104,.15); color: var(--yellow); border: 1px solid rgba(232,196,104,.35); }
     .btn-danger { background: rgba(240,113,120,.15); color: var(--red); border: 1px solid rgba(240,113,120,.3); }
     .btn.loading, .btn:disabled { opacity: 0.65; cursor: wait; }
+    .icon-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; padding: 6px 8px; line-height: 1; }
+    .icon-btn svg { display: block; width: 16px; height: 16px; }
+    .icon-btn.spin svg { animation: icon-spin .9s linear infinite; }
+    @keyframes icon-spin { to { transform: rotate(360deg); } }
     .btn-group { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
     .err { color: var(--red); font-size: .78rem; min-height: 1.2em; margin-top: 8px; }
     header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
@@ -356,7 +360,7 @@
         <div id="login-recovery-row" class="hidden"><label>Recovery code</label><input id="login-recovery" autocomplete="off" maxlength="64"></div>
       </div>
       <div id="login-remember-row">
-        <label style="display:flex;align-items:center;gap:8px;color:var(--text);margin-top:10px"><input id="login-remember" type="checkbox" style="width:auto"> Remember this device (trusted device, revocable in Settings)</label>
+        <label style="display:flex;align-items:center;gap:8px;color:var(--text);margin-top:10px"><input id="login-remember" type="checkbox" style="width:auto" checked> Remember this device (trusted device, revocable in Settings)</label>
       <label>Device name (optional)</label>
       <input id="login-device-label" placeholder="Phone / Desktop" maxlength="120">
       </div>
@@ -436,8 +440,7 @@
             <div class="section-title">Agent Inbox</div>
             <div class="btn-group">
               <button class="btn btn-ghost btn-sm" type="button" onclick="openInboxSettings()">Inbox settings</button>
-              <button class="btn btn-ghost btn-sm" type="button" id="inbox-install-btn" onclick="promptPwaInstall()">Install app</button>
-              <button class="btn btn-ghost btn-sm" type="button" onclick="refreshInbox()">Refresh</button>
+              <button class="btn btn-ghost btn-sm icon-btn" type="button" id="inbox-refresh-btn" onclick="refreshInbox()" title="Refresh Inbox" aria-label="Refresh Inbox"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.1A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
             </div>
           </div>
           <span class="search-hint hidden" id="inbox-summary"></span>
@@ -490,7 +493,7 @@
             </select>
             <button class="btn btn-ghost btn-sm" type="button" id="update-opencode-btn" onclick="openOpencodeUpdates()">Update OpenCode</button>
             <button class="btn btn-primary btn-sm" type="button" id="update-all-panels-btn" onclick="updateAllPanels()">Update all panels</button>
-            <button class="btn btn-ghost btn-sm" type="button" id="refresh-btn" onclick="refreshNow()">Refresh</button>
+            <button class="btn btn-ghost btn-sm icon-btn" type="button" id="refresh-btn" onclick="refreshNow()" title="Refresh servers" aria-label="Refresh servers"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.1A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
             <button class="btn btn-ghost btn-sm" type="button" onclick="openAddModal()">+ Add server</button>
           </div>
         </div>

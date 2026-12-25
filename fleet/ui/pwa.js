@@ -23,8 +23,6 @@
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
     deferredInstallPrompt = event;
-    const btn = document.getElementById('inbox-install-btn');
-    if (btn) { btn.classList.remove('hidden'); btn.textContent = 'Install app'; }
   });
   window.addEventListener('appinstalled', () => {
     deferredInstallPrompt = null;

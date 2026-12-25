@@ -501,7 +501,12 @@
       stopPoll();
       const live = document.getElementById('live');
       const msg = document.getElementById('msg');
-      if (btn) { btn.disabled = true; btn.classList.add('loading'); btn.textContent = 'Refreshing…'; }
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.add('loading', 'spin');
+        btn.setAttribute('aria-busy', 'true');
+        btn.title = 'Refreshing servers…';
+      }
       const targets = (lastSnapshot?.servers || []).filter(s => !s.paused).map(s => s.id);
       for (const id of targets) loadingServers.add(id);
       if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
@@ -535,7 +540,12 @@
       } finally {
         for (const id of targets) loadingServers.delete(id);
         if (lastSnapshot) renderServersTable(lastSnapshot.servers || []);
-        if (btn) { btn.disabled = false; btn.classList.remove('loading'); btn.textContent = 'Refresh'; }
+        if (btn) {
+          btn.disabled = false;
+          btn.classList.remove('loading', 'spin');
+          btn.removeAttribute('aria-busy');
+          btn.title = 'Refresh servers';
+        }
         startPoll();
       }
     }

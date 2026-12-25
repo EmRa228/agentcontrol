@@ -2489,6 +2489,8 @@ import {settingsNavigation} from './settings-nav.js';
     let terminalAssetsPromise = null;
     let terminalFitFrame = 0;
     let terminalGeneration = 0;
+    let terminalSelectionTimer = null;
+    let terminalLastCopied = '';
 
     function ensureTerminalAssets() {
       if (window.Terminal && window.FitAddon && window.FitAddon.FitAddon) return Promise.resolve();
@@ -2623,6 +2625,52 @@ import {settingsNavigation} from './settings-nav.js';
       try { terminalInstance.focus(); terminalInstance.paste(text); } catch (_) {}
     }
 
+    function fallbackCopyTerminalSelection(text, done) {
+      try {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand('copy');
+        area.remove();
+        if (ok && done) done();
+      } catch (_) {}
+    }
+
+    function copyTerminalSelection() {
+      if (!terminalInstance) return;
+      const text = terminalInstance.getSelection();
+      if (!text) {
+        terminalLastCopied = '';
+        return;
+      }
+      if (text === terminalLastCopied) return;
+      terminalLastCopied = text;
+      const done = () => {
+        if (!terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) return;
+        setTerminalStatus('copied', 'ok');
+        setTimeout(() => {
+          if (terminalSocket && terminalSocket.readyState === WebSocket.OPEN) setTerminalStatus('connected', 'ok');
+        }, 1200);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopyTerminalSelection(text, done));
+      } else {
+        fallbackCopyTerminalSelection(text, done);
+      }
+    }
+
+    function scheduleTerminalSelectionCopy(delay = 120) {
+      clearTimeout(terminalSelectionTimer);
+      terminalSelectionTimer = setTimeout(() => {
+        terminalSelectionTimer = null;
+        copyTerminalSelection();
+      }, delay);
+    }
+
     async function openTerminal() {
       if (!confirm('Open a shell as the panel service user on this host?')) return;
       const modal = document.getElementById('terminal-modal');
@@ -2653,6 +2701,12 @@ import {settingsNavigation} from './settings-nav.js';
       term.open(container);
       terminalInstance = term;
       terminalFit = fit;
+      terminalLastCopied = '';
+      term.onSelectionChange(() => scheduleTerminalSelectionCopy(140));
+      if (term.element) {
+        term.element.addEventListener('mouseup', () => scheduleTerminalSelectionCopy(0));
+        term.element.addEventListener('touchend', () => scheduleTerminalSelectionCopy(0));
+      }
       setTerminalStatus('connecting…');
       const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${scheme}://${location.host}/api/terminal/ws`);

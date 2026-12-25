@@ -1428,9 +1428,9 @@ export async function pushApi(env: Env, request: Request, url: URL, device: Devi
     if (!device) return json({ error: "device required" }, 409);
     if (actor && multiUserEnabled(env) && device.ownerUserId !== actor.userId) return json({ error: "device belongs to another account", code: "device_mismatch" }, 403);
     const payload = {
-      title: "AgentControl Fleet",
-      body: "Test notification — Inbox is ready.",
-      tag: "agentcontrol-test",
+      title: "Welcome to AgentControl Fleet",
+      body: "Push notifications are enabled. You can now receive Agent Inbox notifications on this device.",
+      tag: "agentcontrol-welcome",
       taskId: null,
       rev: 0,
       intent: "test",
