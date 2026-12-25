@@ -80,25 +80,27 @@
       if (!s?.url || !folder?.opencode_path) return null;
       return s.url.replace(/\/$/, '') + folder.opencode_path;
     }
+    const OPENCODE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>';
     function opencodeBtn(serverId, project, folder) {
       const encProj = encodeURIComponent(project).replace(/'/g, '%27');
       const key = actionKey('opencode', serverId, project);
-      if (isLoading(key)) return loadingBtn('OpenCode', 'btn-ghost');
-      return `<button class="btn btn-ghost btn-sm" type="button" onclick="openOpencodeWorker('${esc(serverId)}','${encProj}')">OpenCode</button>`;
+      if (isLoading(key)) return `<button class="btn btn-opencode btn-sm loading" type="button" disabled aria-busy="true">${OPENCODE_ICON}<span>Opening…</span></button>`;
+      return `<button class="btn btn-opencode btn-sm" type="button" onclick="openOpencodeWorker('${esc(serverId)}','${encProj}')">${OPENCODE_ICON}<span>OpenCode</span></button>`;
     }
     async function openOpencodeWorker(serverId, project) {
       if (busy||!enabled(serverId,'opencode')) return;
-      busy = true;
       const key = actionKey('opencode', serverId, decodeURIComponent(project));
+      if (isLoading(key)) return;
+      busy = true;
+      setLoading(key, true);
       try {
         let res = await api(`/api/fleet/${serverId}/opencode/${project}`, { method: 'POST' });
         let data = await res.json();
         if (data.status === 'install_required') {
           const target = data.version ? `OpenCode ${data.version}` : 'OpenCode';
-          if (!confirm(`Install ${target} on this server? This downloads the binary and builds the web UI, and can take several minutes. Existing chats and settings are kept.`)) {
+          if (!confirm(`Install ${target} on this server? This downloads the official release and can take several minutes. Existing chats and settings are kept.`)) {
             return;
           }
-          setLoading(key, true);
           const installUrl = `/api/fleet/${serverId}/opencode-install`;
           const start = await api(installUrl, { method: 'POST' });
           let installation = await start.json();
@@ -134,6 +136,7 @@
         refreshActionButtons();
       }
     }
+    window.addEventListener('pageshow', () => { if (!busy && loadingActions.size) { loadingActions.clear(); refreshActionButtons(); } });
     function enabled(id, name) {
       const s = lastSnapshot?.servers?.find(x => x.id === id);
       return s?.online && !s.paused && (!s.features || s.features[name+'_enabled'] === true);

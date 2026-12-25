@@ -43,7 +43,6 @@ print(max(rows)[1] if rows else "")' 2>/dev/null || true)"
 }
 if [[ "$dry_run" == 2 ]]; then
   latest="$(resolve_latest)"; [[ -n "$latest" ]] || die "could not resolve latest release"
-  echo "pinned: $(sed -n 's/^opencode_version=//p' "$repo/scripts/opencode-versions.sh")"
   echo "latest: $latest"; exit 0
 fi
 [[ "$dry_run" == 1 || ( -d "$stage" && -z "$(ls -A "$stage")" ) ]] || die "Expected an empty staging directory"
@@ -70,7 +69,7 @@ fi
 # Resolve immutable tag commit through the git ref API (not a moving branch).
 revision="$(git ls-remote "https://github.com/anomalyco/opencode.git" "refs/tags/v$target" | awk '{print $1}' | head -n1)"
 [[ "$revision" =~ ^[0-9a-f]{40}$ && "$revision" == "${AC_REVISION:-$revision}" ]] || die "Unexpected source revision"
-[[ "$digest" =~ ^[0-9a-f]{64}$ && ( -z "${AC_BINARY_HASH:-}" || "$digest" == "$AC_BINARY_HASH" ) ]] || die "Missing or unapproved release digest"
+[[ "$digest" =~ ^[0-9a-f]{64}$ && ( -z "${AC_ARCHIVE_SHA256:-}" || "$digest" == "$AC_ARCHIVE_SHA256" ) ]] || die "Missing or unapproved release digest"
 if [[ "$dry_run" == 1 ]]; then log "dry run: official release metadata verified; nothing changed"; exit 0; fi
 url="https://github.com/anomalyco/opencode/releases/download/v$target/$asset"
 for attempt in "$url" "https://gh-proxy.com/$url"; do
@@ -80,7 +79,9 @@ for attempt in "$url" "https://gh-proxy.com/$url"; do
 done
 [[ -s "$work/opencode.tar.gz" ]] || die "binary download/checksum failed"
 tar -xOzf "$work/opencode.tar.gz" opencode > "$work/opencode"; chmod 755 "$work/opencode"
+binary_digest="$(sha256sum "$work/opencode" | awk '{print $1}')"
+[[ "$binary_digest" =~ ^[0-9a-f]{64}$ && ( -z "${AC_BINARY_HASH:-}" || "$binary_digest" == "$AC_BINARY_HASH" ) ]] || die "Unexpected binary digest"
 version="$("$work/opencode" --version 2>/dev/null | tail -n1 | sed 's/^opencode v//')"
 [[ "$version" == "$target" ]] || die "Downloaded binary reports unexpected version"
-cp -a "$work/opencode" "$stage/opencode"; printf '%s' "$revision" > "$stage/revision"; printf '%s' "$asset" > "$stage/asset-name"; printf '%s' "$digest" > "$stage/asset-sha256"; printf 'official' > "$stage/release-kind"
+cp -a "$work/opencode" "$stage/opencode"; printf '%s' "$revision" > "$stage/revision"; printf '%s' "$asset" > "$stage/asset-name"; printf '%s' "$digest" > "$stage/asset-sha256"; printf '%s' "$binary_digest" > "$stage/binary-sha256"; printf 'official' > "$stage/release-kind"
 log "Official candidate staged. Active installation unchanged."

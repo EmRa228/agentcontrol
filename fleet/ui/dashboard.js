@@ -213,10 +213,10 @@
       const notes = [];
       const versions = servers.filter(x => x.online && x.version).map(x => x.version);
       const latest = versions.reduce((best, v) => (versionNewer(v, best) ? v : best), '0.0.0');
-      if (s.version && latest && s.version !== latest) notes.push(`panel ${s.version} < ${latest}`);
+      if (s.version && latest && versionNewer(latest, s.version)) notes.push(`panel ${s.version} < ${latest}`);
       const oc = s.opencode || {};
-      if (oc.version && oc.pinned && oc.version !== oc.pinned) notes.push(`opencode ${oc.version} ≠ ${oc.pinned}`);
-      if (oc.web_version && oc.pinned && oc.web_version !== oc.pinned) notes.push(`web ${oc.web_version} ≠ ${oc.pinned}`);
+      if (oc.version && oc.latest && versionNewer(oc.latest, oc.version)) notes.push(`OpenCode ${oc.version} < ${oc.latest}`);
+      if (oc.healthy === false && oc.version) notes.push('OpenCode unhealthy');
       if (!notes.length) return '';
       return `<span class="badge pause" title="${esc(notes.join(' · '))}">drift</span>`;
     }
@@ -264,14 +264,19 @@
         tbody.innerHTML = `<tr><td colspan="${colCount}" class="sub">No servers — click Add server</td></tr>`;
         return;
       }
+      const latestPanel = servers.filter(s => s.online && s.version).map(s => s.version)
+        .reduce((best, v) => (versionNewer(v, best) ? v : best), '0.0.0');
       tbody.innerHTML = servers.map(s => {
         const sm = s.summary || {};
         const host = s.hostname ? `${esc(s.hostname)}` : (s.ip ? esc(s.ip) : '—');
         const ip = s.hostname && s.ip ? `<span class="sub"> · ${esc(s.ip)}</span>` : '';
-        const ver = s.version ? `v${esc(s.version)}${s.health?.updateAvailable ? ' <span class="badge info">update</span>' : ''}` : '—';
+        const panelCanUpdate = s.online && !s.paused && s.version && (versionNewer(latestPanel, s.version) || s.health?.updateAvailable === true);
+        const panelLegacy = s.version && versionNewer('1.19.3', s.version);
+        const panelLatestKnown = versionNewer(latestPanel, s.version) ? ` to v${latestPanel}` : '';
+        const ver = s.version ? `<span class="version-cell"><span class="version-value">v${esc(s.version)}</span>${panelCanUpdate ? `<button class="btn-version-update" type="button" data-panel-update="${esc(s.id)}"${panelLegacy ? ' data-legacy-bootstrap="1" title="Repair and upgrade this legacy panel"' : ` title="Update panel${esc(panelLatestKnown)}"`}>${panelLegacy ? 'Repair' : 'Update'}</button>` : ''}</span>` : '—';
         const oc = s.opencode || {};
-        const ocState = !oc.version ? '—' : (oc.healthy === false ? `<span class="badge bad" title="OpenCode unhealthy">${esc(oc.version)}</span>` : `<span title="Web ${esc(oc.web_version || 'unknown')}${oc.pinned ? ` · Panel pin ${esc(oc.pinned)}` : ''}">${esc(oc.version)}</span>`);
-        const ocDrift = oc.version && oc.pinned && oc.version !== oc.pinned ? ` <button class="btn btn-ghost btn-sm" type="button" data-opencode-update="${esc(s.id)}" title="Manage OpenCode update">Update</button>` : '';
+        const ocCanUpdate = s.online && !s.paused && Boolean(oc.update_available || (oc.version && oc.latest && versionNewer(oc.latest, oc.version)));
+        const ocVersion = oc.version ? `<span class="version-cell" title="Web ${esc(oc.web_version || 'unknown')}${oc.latest ? ` · Latest ${esc(oc.latest)}` : ''}">${oc.healthy === false ? `<span class="badge bad" title="OpenCode unhealthy">${esc(oc.version)}</span>` : `<span class="version-value">${esc(oc.version)}</span>`}${ocCanUpdate ? `<button class="btn-version-update" type="button" data-opencode-update="${esc(s.id)}" title="Update OpenCode${oc.latest ? ` to ${esc(oc.latest)}` : ''}">Update</button>` : ''}</span>` : '—';
         const badge = serverStatusBadge(s);
         const pauseLabel = s.paused ? 'Resume' : 'Pause';
         const pauseClass = s.paused ? 'btn-primary' : 'btn-warn';
@@ -279,7 +284,7 @@
         return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
           <td data-label="Server"><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}<div class="project-sub">${host}${ip} · <a class="link" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">panel</a></div></td>
           <td data-label="Panel">${ver}</td>
-          <td data-label="OpenCode">${ocState}${ocDrift}</td>
+          <td data-label="OpenCode">${ocVersion}</td>
           <td data-label="Health">${healthCell(s)}</td>
           <td data-label="CPU">${metricRing('cpu', sm.cpu, s)}</td>
           <td data-label="RAM">${metricRing('ram', sm.ram, s)}</td>
@@ -312,6 +317,13 @@
       });
       tbody.querySelectorAll('[data-opencode-update]').forEach(btn => {
         btn.addEventListener('click', e => { e.stopPropagation(); if (typeof openOpencodeUpdates === 'function') openOpencodeUpdates(btn.dataset.opencodeUpdate); });
+      });
+      tbody.querySelectorAll('[data-panel-update]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          if (btn.dataset.legacyBootstrap === '1' && typeof bootstrapLegacyPanel === 'function') bootstrapLegacyPanel(btn.dataset.panelUpdate);
+          else if (typeof openRolloutModal === 'function') openRolloutModal(btn.dataset.panelUpdate);
+        });
       });
       tbody.querySelectorAll('[data-pause]').forEach(btn => {
         btn.addEventListener('click', e => { e.stopPropagation(); togglePauseServer(btn.dataset.pause); });
@@ -357,7 +369,7 @@
         <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div></div>
         <div class="chart-box"><h3>Disk I/O busy</h3><div class="btn-group">${metricRing('io', sm.disk_io, s)} <span>time disk is busy</span></div></div>
         <div class="chart-box"><h3>Proxy</h3><div>${proxyBadge(s)}</div><div class="sub">${s.proxy?.enabled ? (s.proxy?.listening ? 'Listening' : 'Enabled but not listening') : 'Direct connection'}</div></div>
-        <div class="chart-box"><h3>OpenCode</h3><div>${s.opencode?.version ? esc(s.opencode.version) : '—'} ${s.opencode?.web_version ? `<span class="sub">web ${esc(s.opencode.web_version)}</span>` : ''}</div><div class="sub">${s.opencode?.healthy ? 'Healthy' : (s.opencode?.version ? 'Needs attention' : 'Not installed')}</div></div>
+        <div class="chart-box"><h3>OpenCode</h3><div>${s.opencode?.version ? esc(s.opencode.version) : '—'} ${s.opencode?.web_version ? `<span class="sub">web ${esc(s.opencode.web_version)}</span>` : ''}</div><div class="sub">${s.opencode?.healthy ? 'Healthy' : (s.opencode?.version ? 'Needs attention' : 'Not installed')}${s.opencode?.latest ? ` · latest ${esc(s.opencode.latest)}` : ''}</div></div>
         ${cursorEnabled() ? `<div class="chart-box"><h3>Workers</h3><div>${sm.workers ?? 0} / ${sm.projects ?? 0} projects</div></div>` : ''}`;
       renderServerModalProjects(s);
       document.getElementById('server-modal').classList.remove('hidden');

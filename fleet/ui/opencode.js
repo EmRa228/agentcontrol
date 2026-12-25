@@ -3,7 +3,7 @@
 // explicit selection. No automatic installation is started here.
 (function () {
   'use strict';
-  let ocUpdateState = { loading: false, servers: [], selected: new Set(), timer: null, scheduled: null };
+  let ocUpdateState = { loading: false, servers: [], selected: new Set(), timer: null, scheduled: null, focusId: '' };
 
   function render() {
     const summary = document.getElementById('opencode-update-summary');
@@ -11,12 +11,14 @@
     const submit = document.getElementById('opencode-update-submit');
     if (!summary || !list || !submit) return;
     const eligible = ocUpdateState.servers.filter(s => s.eligible && s.data?.update_available && s.data?.verified);
+    const chosen = eligible.filter(s => ocUpdateState.selected.has(s.id));
     const canary = document.getElementById('opencode-update-canary');
     if (canary) {
       const previous = canary.value;
-      canary.innerHTML = eligible.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
-      if (eligible.some(s => s.id === previous)) canary.value = previous;
-      canary.disabled = !eligible.length || ocUpdateState.loading;
+      const canaryChoice = chosen.length ? chosen : eligible;
+      canary.innerHTML = canaryChoice.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+      if (canaryChoice.some(s => s.id === previous)) canary.value = previous;
+      canary.disabled = !canaryChoice.length || ocUpdateState.loading;
     }
     summary.textContent = ocUpdateState.loading ? 'Checking servers…'
       : `Official OpenCode release status · ${eligible.length} ready, ${ocUpdateState.servers.length} server${ocUpdateState.servers.length === 1 ? '' : 's'} checked`;
@@ -26,18 +28,20 @@
       list.innerHTML = ocUpdateState.servers.map(s => {
         const d = s.data || {};
         const ready = s.eligible && d.update_available && d.verified;
-        const reason = ready ? 'Ready to prepare when idle' : (s.eligible ? (d.update_available ? 'Compatible build not verified yet' : 'Already current') : (s.reason === 'already_current' ? 'Already current' : String(s.reason || 'unavailable').replaceAll('_', ' ')));
-        const meta = [d.running && `running ${d.running}`, d.latest && `latest ${d.latest}`, d.verified && `verified ${d.verified}`].filter(Boolean).join(' · ');
+        const reason = ready ? 'Ready to update when idle' : (s.eligible ? (d.update_available ? 'Compatible official release not verified yet' : 'Already current') : (s.reason === 'already_current' ? 'Already current' : String(s.reason || 'unavailable').replaceAll('_', ' ')));
+        const auto = d.policy ? (d.policy.enabled ? 'auto on' : 'auto off') : '';
+        const autoErr = d.auto?.last_error ? ` · auto error ${d.auto.last_error}` : '';
+        const meta = [d.running && `running ${d.running}`, d.latest && `latest ${d.latest}`, d.verified && `target ${d.verified}`, auto].filter(Boolean).join(' · ');
         const job = d.job?.stage ? ` · ${String(d.job.stage).replaceAll('_', ' ')}${d.job.error_code ? ` (${d.job.error_code})` : ''}` : '';
         const checked = ocUpdateState.selected.has(s.id) && ready;
         return `<label class="rollout-target-row" style="margin-bottom:8px">
           <input type="checkbox" data-opencode-target value="${esc(s.id)}" ${checked ? 'checked' : ''} ${ready && !ocUpdateState.loading ? '' : 'disabled'} onchange="toggleOpencodeTarget(this.value,this.checked)">
-          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason)}</span><div class="sub">${esc(meta + job)}</div></span>
+          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason)}</span><div class="sub">${esc(meta + job + autoErr)}</div></span>
         </label>`;
       }).join('');
     }
-    submit.textContent = ocUpdateState.loading ? 'Checking…' : (ocUpdateState.scheduled ? 'Scheduled' : 'Prepare selected');
-    submit.disabled = ocUpdateState.loading || Boolean(ocUpdateState.scheduled) || ![...ocUpdateState.selected].some(id => eligible.some(s => s.id === id));
+    submit.textContent = ocUpdateState.loading ? 'Checking…' : (ocUpdateState.scheduled ? 'Scheduled' : 'Update when idle');
+    submit.disabled = ocUpdateState.loading || Boolean(ocUpdateState.scheduled) || !chosen.length;
   }
 
   async function refresh() {
@@ -50,7 +54,11 @@
       const ids = new Set(ocUpdateState.servers.map(s => s.id));
       ocUpdateState.selected = new Set([...ocUpdateState.selected].filter(id => ids.has(id)));
       const ready = ocUpdateState.servers.filter(s => s.eligible && s.data?.update_available && s.data?.verified).map(s => s.id);
-      for (const id of ready) ocUpdateState.selected.add(id);
+      if (ocUpdateState.focusId) {
+        if (ready.includes(ocUpdateState.focusId) && !ocUpdateState.selected.size) ocUpdateState.selected.add(ocUpdateState.focusId);
+      } else {
+        for (const id of ready) ocUpdateState.selected.add(id);
+      }
     } catch (e) {
       document.getElementById('opencode-update-err').textContent = e.message || 'Could not check updates';
     } finally { ocUpdateState.loading = false; render(); }
@@ -61,8 +69,9 @@
     document.getElementById('opencode-update-modal').classList.remove('hidden');
     document.getElementById('opencode-update-err').textContent = '';
     document.getElementById('opencode-update-when').value = 'now';
+    ocUpdateState.focusId = focusId || '';
     ocUpdateState.selected = new Set();
-    if (focusId) ocUpdateState.selected.add(focusId);
+    if (ocUpdateState.focusId) ocUpdateState.selected.add(ocUpdateState.focusId);
     await refresh();
   };
   window.closeOpencodeUpdates = function () {
@@ -114,6 +123,29 @@
   };
   window.addEventListener('online', () => { if (!document.getElementById('opencode-update-modal')?.classList.contains('hidden') && ocUpdateState.servers.length) refresh(); });
 
+  window.applyOpencodeAutoPolicy = async function () {
+    const enabled = document.getElementById('opencode-auto-enabled')?.value !== 'false';
+    const allowMajor = document.getElementById('opencode-auto-major')?.value !== 'false';
+    const msg = document.getElementById('opencode-auto-msg');
+    const servers = ocUpdateState.servers || [];
+    if (!servers.length || !msg) return;
+    msg.textContent = 'Applying…';
+    let ok = 0; const failed = [];
+    for (const s of servers) {
+      try {
+        const res = await api(`/api/fleet/${encodeURIComponent(s.id)}/opencode/auto-update`, {
+          method: 'POST', body: JSON.stringify({ enabled, allow_major: allowMajor }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          failed.push(`${s.name}: ${data.error || res.status}`);
+        } else ok += 1;
+      } catch (e) { failed.push(`${s.name}: ${e.message || 'unreachable'}`); }
+    }
+    msg.textContent = failed.length ? `Updated ${ok}; failed ${failed.length}: ${failed.join('; ')}` : `Updated ${ok} server${ok === 1 ? '' : 's'}.`;
+    await refresh();
+  };
+
   window.maybeShowOpencodeUpdate = async function () {
     const notice = document.getElementById('opencode-notice');
     if (!notice || (currentUser && currentUser.role !== 'owner')) return;
@@ -130,7 +162,7 @@
       if (localStorage.getItem('fleet-opencode-notice-version') === versions + ':' + count) return;
       notice.dataset.key = versions + ':' + count;
       notice.classList.remove('hidden');
-      notice.innerHTML = `OpenCode update ${esc(versions)} is verified for ${count} server${count === 1 ? '' : 's'}. Manual confirmation is required before installation. <button class="btn btn-primary btn-sm" type="button" onclick="openOpencodeUpdates()">Review update</button> <button class="btn btn-ghost btn-sm" type="button" onclick="dismissOpencodeNotice()">Remind me later</button>`;
+      notice.innerHTML = `OpenCode update ${esc(versions)} is available for ${count} server${count === 1 ? '' : 's'}. Automatic updates apply on idle when enabled. <button class="btn btn-primary btn-sm" type="button" onclick="openOpencodeUpdates()">Review update</button> <button class="btn btn-ghost btn-sm" type="button" onclick="dismissOpencodeNotice()">Remind me later</button>`;
     } catch (_) {}
   };
   window.dismissOpencodeNotice = function () {

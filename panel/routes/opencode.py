@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote
 
-from flask import Blueprint, Response, g, redirect, request
+from flask import Blueprint, Response, after_this_request, g, redirect, request
 
 from . import _live
 from panel import ownership
@@ -262,56 +262,90 @@ def api_opencode_install():
 @bp.get("/api/opencode/versions")
 def api_opencode_versions():
     binary = opencode_panel.find_opencode_bin(CFG)
-    pinned = opencode_panel.pinned_version()
     installed = opencode_panel.binary_version(binary)
     web = opencode_panel.web_build_version()
     latest = STORE.meta_get("opencode_latest", "")
-    checked=STORE.meta_get('opencode_checked','')
-    if request.args.get("refresh") == "1" and (not checked or time.time()-float(checked)>300):
+    checked = STORE.meta_get("opencode_checked", "")
+    cache = releases.read_upstream(STATE_DIR)
+    updates_error = not cache
+    if request.args.get("refresh") == "1" and (not cache or time.time()-float(cache.get('checked_at') or 0)>300):
         try:
-            upstream = json.loads(urlopen(
-                "https://api.github.com/repos/anomalyco/opencode/releases?per_page=30", timeout=10
-            ).read().decode("utf-8"))
-            versions = []
-            for rel in upstream:
-                tag = str(rel.get("tag_name") or "").lstrip("v")
-                if rel.get("prerelease") or rel.get("draft") or not releases.number(tag):
-                    continue
-                try:
-                    versions.append((tuple(int(x) for x in tag.split(".")), tag))
-                except ValueError:
-                    continue
-            if versions:
-                latest = max(versions)[1]
-                STORE.meta_set("opencode_latest", latest)
-                checked=str(time.time())
-                STORE.meta_set('opencode_checked',checked)
-        except (URLError, OSError, ValueError, json.JSONDecodeError):
-            pass
-    approved=releases.candidate(installed)
-    current_release=releases.current_release(installed)
-    running=releases.runtime(CFG,serve_password_for_panel()) if installed else None
-    eligible=bool(approved and running==web==installed and processes.enabled())
-    up_to_date=bool(current_release and running==web==installed)
-    job=releases.status(STATE_DIR)
-    patch_file = INSTALL_DIR / "scripts" / f"opencode-web-{latest}.patch"
+            releases.refresh_upstream(STATE_DIR)
+            cache = releases.read_upstream(STATE_DIR)
+            auto_state = releases.read_auto(STATE_DIR)
+            if auto_state.get('next_check_at'):
+                auto_state['next_check_at'] = 0
+                releases.write_auto(STATE_DIR, auto_state)
+        except (OSError, ValueError, TypeError, KeyError):
+            updates_error = True
+    if cache:
+        latest = cache.get('version') or latest
+        checked = str(cache.get('checked_at') or checked)
+        STORE.meta_set('opencode_latest', latest)
+        STORE.meta_set('opencode_checked', checked)
+    approved = releases.candidate(installed, STATE_DIR)
+    current_release = releases.current_release(installed, STATE_DIR)
+    running = releases.runtime(CFG, serve_password_for_panel()) if installed else None
+    eligible = bool(approved and running == web == installed and processes.enabled())
+    up_to_date = bool(installed and running == web == installed and (
+        current_release or (releases.number(latest) and releases.number(latest) <= releases.number(installed))
+    ))
+    verified = approved['version'] if approved else (current_release['version'] if current_release else (installed if up_to_date and installed else None))
+    policy = releases.read_policy(STATE_DIR)
+    auto = releases.read_auto(STATE_DIR)
+    job = releases.status(STATE_DIR)
     return jsonify(
         {
             "installed": installed,
             "web": web,
-            "pinned": pinned,
             "latest": latest or None,
-            "patch_available": patch_file.is_file(),
-            "update_available": releases.number(latest)>releases.number(installed),
-            'running':running,
-            'verified':approved['version'] if approved else (current_release['version'] if current_release else None),
+            "update_available": bool(releases.number(latest) and releases.number(installed) and releases.number(latest)>releases.number(installed)),
+            "running":running,
+            'verified': verified,
             'already_current':up_to_date,
             'eligible':eligible,
-            'reason_code':None if eligible else ('already_current' if up_to_date else ('unverified' if not approved else 'preflight_required')),
+            'reason_code':None if eligible else ('already_current' if up_to_date else ('update_unavailable' if not approved else 'preflight_required')),
+            'update_check_failed': updates_error,
             'checked_at':float(checked) if checked else None,
+            'policy': policy,
+            'auto': {k: auto.get(k) for k in ('last_check_at','next_check_at','last_attempt_at','last_version','last_error') if auto.get(k) is not None},
+            'upstream': {k: cache.get(k) for k in ('version','asset','archive_sha256','checked_at') if cache.get(k) is not None} if cache else None,
             'job':{k:job.get(k) for k in ('id','version','stage','error_code','updated_at')},
         }
     )
+
+@bp.get("/api/opencode/auto-update")
+def api_opencode_auto_update_get():
+    policy = releases.read_policy(STATE_DIR)
+    auto = releases.read_auto(STATE_DIR)
+    return jsonify(ok=True, policy=policy, auto={k: auto.get(k) for k in ('last_check_at','next_check_at','last_attempt_at','last_version','last_error') if auto.get(k) is not None})
+
+@bp.post("/api/opencode/auto-update")
+def api_opencode_auto_update_set():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify(error="Expected object"), 400
+    update = {}
+    for key in ('enabled', 'allow_major'):
+        if key in data:
+            if not isinstance(data[key], bool):
+                return jsonify(error=f"{key} must be a boolean"), 400
+            update[key] = data[key]
+    if 'interval' in data:
+        try:
+            interval = int(data['interval'])
+        except (TypeError, ValueError):
+            return jsonify(error="interval must be an integer number of seconds"), 400
+        if interval < 900 or interval > 7 * 86400:
+            return jsonify(error="interval must be between 900 and 604800 seconds"), 400
+        update['interval'] = interval
+    policy = releases.write_policy(STATE_DIR, {**releases.read_policy(STATE_DIR), **update})
+    auto_state = releases.read_auto(STATE_DIR)
+    if auto_state:
+        auto_state['next_check_at'] = 0
+        releases.write_auto(STATE_DIR, auto_state)
+    audit_log.record(STORE, 'opencode.auto_update', detail=policy)
+    return jsonify(ok=True, policy=policy)
 
 
 @bp.post("/api/opencode/update")
@@ -320,9 +354,9 @@ def api_opencode_update():
     if not isinstance(data,dict):return jsonify(error="Expected object"),400
     target = str(data.get("version") or "").strip()
     installed=opencode_panel.binary_version(opencode_panel.find_opencode_bin(CFG))
-    approved=releases.candidate(installed)
+    approved=releases.candidate(installed, STATE_DIR)
     if not processes.enabled() or not approved or target!=approved['version']:
-        return jsonify(error='Verified compatible release required'),409
+        return jsonify(error='Compatible official release required'),409
     if installed!=opencode_panel.web_build_version() or installed!=releases.runtime(CFG,serve_password_for_panel()):
         return jsonify(error='Runtime mismatch'),409
     try:
@@ -360,8 +394,8 @@ def api_opencode_schedule_set():
     target=str(data.get('version') or '').strip()
     due=data.get('due_at')
     installed=opencode_panel.binary_version(opencode_panel.find_opencode_bin(CFG))
-    approved=releases.candidate(installed)
-    if not processes.enabled() or not approved or target!=approved['version']:return jsonify(error='Verified compatible release required'),409
+    approved=releases.candidate(installed, STATE_DIR)
+    if not processes.enabled() or not approved or target!=approved['version']:return jsonify(error='Compatible official release required'),409
     try: due_at=float(due)
     except (TypeError,ValueError):return jsonify(error='Valid schedule time required'),400
     if not (time.time()+5 <= due_at <= time.time()+35*86400):return jsonify(error='Schedule must be within the next 35 days'),400
@@ -396,7 +430,7 @@ def api_opencode_open(name: str):
             {
                 "ok": False,
                 "status": "install_required",
-                "version": opencode_panel.pinned_version(),
+                "version": opencode_panel.latest_installed_version(CFG),
                 "error": "OpenCode needs to be installed.",
             }
         ), 409
@@ -405,6 +439,7 @@ def api_opencode_open(name: str):
     if not ensure.get("ok"):
         return jsonify(ensure), 503
     public_path = opencode_panel.opencode_public_path(str(path))
+    installed_version = opencode_panel.latest_installed_version(CFG)
     payload = {
         "status": "ready",
         "name": name,
@@ -412,7 +447,7 @@ def api_opencode_open(name: str):
         "opencode_path": public_path,
         "opencode_url": request.host_url.rstrip("/") + public_path,
         "public_base": request.host_url.rstrip("/"),
-        "opencode_version": opencode_panel.pinned_version(),
+        "opencode_version": installed_version,
     }
     if auth_enabled() and (not panel_totp.totp_enabled() or opencode_sso_with_totp()):
         launch_path = opencode_panel.create_launch_path(str(path))
@@ -455,6 +490,82 @@ self.addEventListener('activate', (event) => {
 """
 
 
+_PUBLIC_ASSET_SUFFIXES = (
+    ".wasm", ".js", ".css", ".woff2", ".woff", ".ttf", ".otf",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".webmanifest",
+)
+_PRIVATE_SUBPATH_PREFIXES = ("api/", "server/", "global/", "experimental/", "auth/")
+THEME_SCRIPT_TAG = '<script src="/oc/__agentcontrol_theme.js"></script>'
+OPENCODE_THEME_JS = r"""/* AgentControl: default OpenCode to light unless the user chose a scheme. */
+(function () {
+  'use strict';
+  try {
+    var keys = [
+      'opencode.global.dat:rune.settings',
+      'opencode.global.dat:theme',
+      'opencode.global.dat:settings.v3',
+      'opencode-color-scheme'
+    ];
+    function normalize(value) {
+      if (typeof value !== 'string') return null;
+      var text = value.trim().toLowerCase();
+      return text === 'light' || text === 'dark' || text === 'system' ? text : null;
+    }
+    function hasScheme(raw) {
+      var direct = normalize(raw);
+      if (direct) return true;
+      var parsed = JSON.parse(raw);
+      if (typeof parsed === 'string') return Boolean(normalize(parsed));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      return Boolean(
+        normalize(parsed.appearance) || normalize(parsed.colorScheme) ||
+        normalize(parsed.scheme) || normalize(parsed.mode) ||
+        (parsed.appearance && (normalize(parsed.appearance.colorScheme) || normalize(parsed.appearance.scheme)))
+      );
+    }
+    for (var i = 0; i < keys.length; i += 1) {
+      var raw = window.localStorage.getItem(keys[i]);
+      if (raw === null) continue;
+      try { if (hasScheme(raw)) return; } catch (_) { /* ignore malformed preference */ }
+    }
+    window.localStorage.setItem('opencode-color-scheme', 'light');
+  } catch (_) {}
+})();
+"""
+
+
+def _is_public_asset(subpath: str) -> bool:
+    if not subpath or subpath.startswith(_PRIVATE_SUBPATH_PREFIXES):
+        return False
+    if "\x00" in subpath or "\\" in subpath:
+        return False
+    parts = subpath.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    return subpath.lower().endswith(_PUBLIC_ASSET_SUFFIXES)
+
+
+def _navigation(subpath: str) -> bool:
+    return (
+        not subpath
+        or subpath == "index.html"
+        or re.fullmatch(r"server/[^/]+/session/[^/]+(?:/.*)?", subpath) is not None
+        or request.headers.get("Sec-Fetch-Mode") == "navigate"
+        or request.accept_mimetypes.best == "text/html"
+    )
+
+
+def _inject_theme_script(html: str) -> str:
+    if THEME_SCRIPT_TAG in html:
+        return html
+    marker = re.search(r'<script\b[^>]*\btype=["\']module["\'][^>]*>', html, re.I)
+    if marker:
+        return html[:marker.start()] + THEME_SCRIPT_TAG + html[marker.start():]
+    if "</head>" in html:
+        return html.replace("</head>", THEME_SCRIPT_TAG + "</head>", 1)
+    return THEME_SCRIPT_TAG + html
+
+
 @bp.get("/oc/__agentcontrol_bridge.js")
 def opencode_inbox_bridge_js():
     # Same-origin first-party bridge; /oc/ is intentionally outside panel CSP.
@@ -465,6 +576,13 @@ def opencode_inbox_bridge_js():
     except OSError:
         return Response("", status=404, content_type="application/javascript")
     response = Response(body, content_type="application/javascript; charset=utf-8")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@bp.get("/oc/__agentcontrol_theme.js")
+def opencode_default_theme_js():
+    response = Response(OPENCODE_THEME_JS, content_type="application/javascript; charset=utf-8")
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -481,6 +599,14 @@ def opencode_proxy_redirect():
 @bp.route("/oc/", defaults={"subpath": ""}, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
 @bp.route("/oc/<path:subpath>", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
 def opencode_proxy(subpath: str):
+    started = time.perf_counter()
+
+    @after_this_request
+    def _opencode_timing(response):
+        if response is not None and "Server-Timing" not in response.headers:
+            response.headers["Server-Timing"] = f"app;dur={(time.perf_counter() - started) * 1000:.1f}"
+        return response
+
     denied = opencode_proxy_access()
     if denied is not None:
         return denied
@@ -531,27 +657,76 @@ def opencode_proxy(subpath: str):
             response = send_from_directory(web_root, subpath)
             response.headers["Cache-Control"] = "private, no-cache"
             return response
-        if subpath.startswith("assets/"):
-            return Response("OpenCode asset not found.", status=404)
+        if subpath:
+            if subpath.startswith("assets/"):
+                return Response("OpenCode asset not found.", status=404)
         if navigation:
             if not (web_root / "index.html").is_file():
-                return Response("OpenCode web build missing. Run scripts/build-opencode-web.sh.", status=503)
+                return Response("OpenCode web build missing. Install the official OpenCode release.", status=503)
             index_file = Path(web_root) / "index.html"
             html = index_file.read_text(encoding="utf-8")
-            marker = '<script src="/oc/__agentcontrol_bridge.js"></script>'
-            if marker not in html:
+            html = _inject_theme_script(html)
+            bridge = '<script src="/oc/__agentcontrol_bridge.js"></script>'
+            if bridge not in html:
                 # Run the bridge before the OpenCode module so a ?session= deep
                 # link is redirected before the app rewrites the URL to /new-session.
-                if '<script type="module"' in html:
-                    html = html.replace('<script type="module"', marker + '<script type="module"', 1)
+                if THEME_SCRIPT_TAG in html:
+                    html = html.replace(THEME_SCRIPT_TAG, THEME_SCRIPT_TAG + bridge, 1)
+                elif '<script type="module"' in html:
+                    html = html.replace('<script type="module"', bridge + '<script type="module"', 1)
                 elif "</head>" in html:
-                    html = html.replace("</head>", marker + "</head>", 1)
+                    html = html.replace("</head>", bridge + "</head>", 1)
                 elif "</body>" in html:
-                    html = html.replace("</body>", marker + "</body>", 1)
+                    html = html.replace("</body>", bridge + "</body>", 1)
                 else:
-                    html += marker
+                    html += bridge
             response = Response(html, content_type="text/html; charset=utf-8")
             response.headers["Cache-Control"] = "no-store"
+            return response
+    if request.method in {"GET", "HEAD"} and opencode_panel.official_web_enabled():
+        if _is_public_asset(subpath):
+            query = parse_qs(request.query_string.decode("ascii", errors="ignore"))
+            supplied = (query.get("v") or [""])[0].strip()
+            token = getattr(g, "opencode_build_token", "")
+            if not token:
+                token = opencode_panel.web_build_token(CFG, serve_password_for_panel())
+                g.opencode_build_token = token
+            immutable = bool(token and supplied == token)
+            cache_control = "private, max-age=31536000, immutable" if immutable else "private, no-cache"
+            status, headers, payload, close = opencode_panel.proxy_request(
+                CFG, read_panel_password(), subpath, request.method, request.query_string,
+                dict(request.headers), None, allow_encoding=True, cache_control=cache_control,
+            )
+            response = Response(payload, status=status, headers=headers)
+            if close is not None:
+                response.call_on_close(close)
+            return response
+        if _navigation(subpath):
+            status, headers, payload, close = opencode_panel.proxy_request(
+                CFG, read_panel_password(), subpath, request.method, request.query_string,
+                dict(request.headers), None, allow_encoding=False, cache_control="no-store",
+            )
+            content_type = next((value for key, value in headers if key.lower() == "content-type"), "")
+            if request.method == "GET" and status == 200 and content_type.partition(";")[0].strip().lower() == "text/html":
+                _, _, raw = _read_payload(status, headers, payload, close)
+                html = raw.decode("utf-8", errors="replace")
+                opencode_panel._remember_build_token(CFG, html)
+                keep_headers = [
+                    (key, value) for key, value in headers
+                    if key.lower() not in {
+                        "content-length", "content-encoding", "content-type", "etag",
+                        "cache-control", "transfer-encoding", "connection",
+                    }
+                ]
+                response = Response(
+                    _inject_theme_script(html), status=200, headers=keep_headers,
+                    content_type="text/html; charset=utf-8",
+                )
+                response.headers["Cache-Control"] = "no-store"
+                return response
+            response = Response(payload, status=status, headers=headers)
+            if close is not None:
+                response.call_on_close(close)
             return response
     status, headers, payload, close = opencode_panel.proxy_request(
         CFG, read_panel_password(), subpath, request.method, request.query_string,

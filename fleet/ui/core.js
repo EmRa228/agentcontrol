@@ -11,6 +11,7 @@
       ROLLOUT_KEY = `fleet-rollout:${actor}`;
     }
     const THEME_KEY = 'agentcontrol_fleet_theme';
+    const THEMES = ['light', 'midnight', 'nord', 'dracula', 'solarized', 'github', 'rose'];
     const POLL_MS = 60000;
     const REGISTRY_POLL_EVERY = 10;
     let lastSnapshot = null;
@@ -26,14 +27,19 @@
     const loadingServers = new Set();
 
     function loadTheme() {
-      const saved = localStorage.getItem(THEME_KEY) || 'midnight';
+      let saved = 'light';
+      try {
+        const stored = localStorage.getItem(THEME_KEY);
+        if (THEMES.includes(stored)) saved = stored;
+      } catch (_) {}
       document.documentElement.setAttribute('data-theme', saved);
       const sel = document.getElementById('theme-select');
       if (sel) sel.value = saved;
     }
     function setTheme(name) {
+      if (!THEMES.includes(name)) name = 'light';
       document.documentElement.setAttribute('data-theme', name);
-      localStorage.setItem(THEME_KEY, name);
+      try { localStorage.setItem(THEME_KEY, name); } catch (_) {}
     }
     loadTheme();
 

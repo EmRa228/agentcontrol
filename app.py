@@ -659,6 +659,8 @@ def required_role(path: str, method: str) -> str:
         return security_mod.ROLE_ADMIN
     if path.startswith("/api/opencode/update") or path.startswith("/api/opencode/restart"):
         return security_mod.ROLE_ADMIN
+    if path == "/api/opencode/auto-update" and method not in {"GET", "HEAD", "OPTIONS"}:
+        return security_mod.ROLE_ADMIN
     if path == "/api/update/apply":
         return security_mod.ROLE_ADMIN
     if method in {"GET", "HEAD", "OPTIONS"}:
@@ -806,7 +808,7 @@ def require_panel_auth():
         ), 403
     path = request.path.replace('/api/v1/', '/api/', 1)
     features = integration_flags()
-    if path.startswith(('/api/opencode/','/api/settings/sync','/api/settings/opencode')) and releases.status(STATE_DIR).get('stage') in releases.SWITCHING and path!='/api/opencode/versions':
+    if path.startswith(('/api/opencode/','/api/settings/sync','/api/settings/opencode')) and releases.status(STATE_DIR).get('stage') in releases.SWITCHING and path not in ('/api/opencode/versions','/api/opencode/auto-update'):
         return jsonify(error='OpenCode maintenance',code='maintenance'),503
     if request.method == 'POST' and not features['cursor_enabled'] and path.startswith(
         ('/api/start/', '/api/restart/', '/api/agent/update')
@@ -815,7 +817,7 @@ def require_panel_auth():
     if request.method == 'POST' and not features['opencode_enabled']:
         if path.startswith((
             '/api/opencode/open/', '/api/opencode/ensure', '/api/opencode/install',
-            '/api/opencode/update', '/api/opencode/restart', '/api/settings/opencode/remote/refresh',
+            '/api/opencode/update', '/api/opencode/restart', '/api/opencode/auto-update', '/api/settings/opencode/remote/refresh',
         )):
             return jsonify(error='Integration disabled in Settings', code='integration_disabled'), 409
         if path in ('/api/settings/opencode', '/api/settings/sync', '/api/settings/opencode/network'):

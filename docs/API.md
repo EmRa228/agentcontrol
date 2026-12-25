@@ -72,8 +72,9 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | GET | `/api/notifications/history` | admin | recent notification deliveries |
 | POST | `/api/notifications/test` | admin | `{channel}` test send |
 | GET | `/api/agent/status`, `POST /api/agent/update` | admin | agent CLI version/update |
-| GET | `/api/opencode/versions` | session/header | installed/web/running/latest, verified, eligible, `already_current`, reason/job (`?refresh=1` refreshes upstream latest) |
-| POST | `/api/opencode/update` | admin | prepare/apply an explicitly approved compatible release (official or legacy catalog entry); never auto-applies an unverified release |
+| GET | `/api/opencode/versions` | session/header | installed/web/running/latest, target/verified, eligible, `already_current`, reason/job, auto policy/state (`?refresh=1` refreshes upstream metadata) |
+| POST | `/api/opencode/update` | admin | prepare/apply a newer compatible official release resolved from GitHub; no catalog |
+| GET/POST | `/api/opencode/auto-update` | session/read; admin write | automatic official update policy `{enabled,interval,allow_major}` and last/next check state |
 | GET/POST | `/api/opencode/schedule` | session/header | idle-safe standalone update schedule (`{version,due_at}` or `{cancel:true}`); monitor triggers existing release service |
 | POST | `/api/opencode/restart` | admin | restart only shared OpenCode serve under exclusive lock |
 | GET | `/api/openapi.json` | open | route list/schema |
@@ -96,9 +97,10 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | POST | `/api/settings/opencode/network/test` | session/header | test OpenCode network routes |
 | GET | `/api/opencode/status` | session/header | serve + install state |
 | POST | `/api/opencode/ensure` | session/header | start serve |
-| GET/POST | `/api/opencode/install` | session/header | async install/build |
-| GET | `/api/opencode/versions` | session/header | installed/web/running/latest, verified, eligible, `already_current`, reason/job; `?refresh=1` refreshes upstream latest |
-| POST | `/api/opencode/update` | admin | prepare/apply an explicitly approved compatible release (official or legacy catalog entry); never auto-applies an unverified release |
+| GET/POST | `/api/opencode/install` | session/header | async official release install |
+| GET | `/api/opencode/versions` | session/header | installed/web/running/latest, target/verified, eligible, `already_current`, reason/job, auto policy/state; `?refresh=1` refreshes upstream metadata |
+| POST | `/api/opencode/update` | admin | prepare/apply a newer compatible official release resolved from GitHub; no catalog |
+| GET/POST | `/api/opencode/auto-update` | session/read; admin write | automatic official update policy `{enabled,interval,allow_major}` and last/next check state |
 | GET/POST | `/api/opencode/schedule` | session/header | idle-safe standalone update schedule (`{version,due_at}` or `{cancel:true}`); monitor triggers existing release service |
 | POST | `/api/opencode/restart` | admin | restart only the isolated OpenCode service under the shared lock |
 | POST | `/api/opencode/open/<name>` | session/header | ensure serve + launch path |
@@ -128,21 +130,32 @@ Notes:
 - `<name>` is a direct child folder name; `/` and `.`/`..` are rejected.
 - Errors are `{"error": "message"}` with 4xx/5xx; OpenCode install uses
   `409 {"status":"install_required"}` only when the managed binary/web pair is
-  missing. A different installed version is not forced to downgrade; official
-  upgrades are offered only when `candidate()` finds an approved catalog entry
-  matching current panel version/architecture/rollback compatibility.
+  missing. A different installed version is not force-downgraded. Official
+  OpenCode releases are resolved dynamically from GitHub (`opencode-upstream.json`
+  cache) and validated locally by digest/revision/smoke before activation; there
+  is no pinned version or compatibility catalog.
 - `GET /api/opencode/versions` returns `already_current: true` + `reason_code:
-  "already_current"` for an installed verified release (UI **Already current**),
-  distinct from `unverified`. Official entries are published by the compatibility
-  workflow; legacy entries require web/patch digests.
+  "already_current"` for an installed current release (UI **Already current**),
+  distinct from `update_unavailable`/`preflight_required`. `policy`/`auto` expose automatic update settings and
+  monitor state; `POST /api/opencode/auto-update` persists the policy.
+- Automatic official updates default to enabled (6-hour checks, stable releases,
+  major versions allowed) and wait for idle sessions; failures roll back when
+  safe and retry after the interval. The monitor ticks `releases.auto_tick()`;
+  manual schedule entries still take precedence.
 - `/api/fleet/sso` consumes a one-time launch token (60 s runtime TTL) and signs
   the browser in; with TOTP enabled it redirects to `/` unless
   `opencode_sso_with_totp` is true (default). Scoped multi-user entries use the
   separate `/api/fleet/scoped-launch/*` endpoints and `ac_scoped` cookie.
 - Panel `/api/update/apply` with empty body is allowed on current non-isolated
   code; the updater bootstraps isolation. Panels older than 1.19.3 (v1.18.0)
-  reject the request before the updater runs and require one local root bootstrap;
-  this cannot be fixed remotely by a new release.
+  reject the request before the updater runs; Fleet's owner-only
+  `POST /api/fleet/:id/legacy-bootstrap` opens the legacy admin terminal and runs
+  the fixed detached installer command, so no manual SSH command is required.
+- `/oc/` public static GET/HEAD assets negotiate `br`/`gzip` with loopback
+  OpenCode and use private immutable caching only when `?v=` matches the current
+  build token; API/SSE/HTML/SSO/errors remain `no-store`. Fresh OpenCode HTML
+  loads an external same-origin theme script that defaults to light only when no
+  user scheme is stored.
 
 ## Shared settings sync contract (OpenCode only)
 
@@ -244,15 +257,17 @@ passwords or credential secret values.
 | POST | `/api/fleet/proxy/push` | push proxy settings only to explicit selected server IDs |
 | POST | `/api/fleet/:sid/{start,restart,stop,touch}/:project` | project actions |
 | GET | `/api/fleet/:sid/ready/:project` | readiness |
+| POST | `/api/fleet/:sid/legacy-bootstrap` | owner-only repair/upgrade for pre-1.19.3 panels via fixed admin-terminal installer command |
 | GET/POST | `/api/fleet/:sid/opencode-install` | install OpenCode |
 | POST | `/api/fleet/:sid/opencode/:project` | open OpenCode (returns `fleet_opencode_url`) |
 | GET/POST | `/api/notifications` | Fleet alert config (webhook/telegram, threshold); history/test endpoints below |
 | POST | `/api/notifications/test` | send a test alert |
 | GET | `/api/fleet/health/:id` | hourly health history samples |
 | GET/POST | `/api/fleet/config` | Fleet-level Cursor integration switch (default off) and config; changing does not kill workers |
-| GET | `/api/fleet/opencode/readiness` | read-only OpenCode eligibility snapshot / per-server versions status |
+| GET/POST | `/api/fleet/opencode/readiness` | read-only OpenCode eligibility snapshot / per-server versions plus auto-update policy status |
 | GET/POST/DELETE | `/api/fleet/opencode/schedule` | list/enqueue durable sequential OpenCode canary plan; DELETE returns guidance to cancel via job ID (cancel queued targets via jobs endpoint) |
 | POST | `/api/fleet/:sid/opencode/update` | proxy OpenCode prepare/apply for one server (admin/role-gated, paused rejected) |
+| GET/POST | `/api/fleet/:sid/opencode/auto-update` | proxy automatic official OpenCode update policy settings to one server |
 | GET/POST | `/api/fleet/:sid/opencode/schedule` | read/set standalone panel OpenCode schedule |
 | GET | `/api/fleet/rollout/readiness` | read-only D1 migration/release/per-server rollout eligibility and reasons |
 | GET/POST | `/api/fleet/settings` | deprecated legacy saved entries (kept for compatibility; not used by UI) |

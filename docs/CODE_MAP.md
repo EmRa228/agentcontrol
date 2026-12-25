@@ -3,7 +3,7 @@
 A dense router for coding agents. Read `AGENTS.md` first, then use the section
 you need here instead of reading the repository top-to-bottom. Keep this file
 and `docs/ARCHITECTURE.md` in sync when a module, flow, or invariant changes.
-Current code baseline: `1.19.5` (always trust `version.json` over this note).
+Current code baseline: `1.20.0` (always trust `version.json` over this note).
 
 ## Runtime topology
 
@@ -59,7 +59,7 @@ Flask `30328`, OpenCode `4096`.
 | `panel_totp.py` | Optional TOTP state in `/etc/agentcontrol/totp.json` (`enabled`, `secret`, pending); verification/recovery lifecycle |
 | `panel/workers.py` | `AGENTCONTROL_UNITS` switch, per-project file locks, `/proc` identity, systemd `Managed` units, descriptors under `/run/agentcontrol-services`, stop/reap semantics |
 | `panel/updates.py` | Process identity (`VERSION`, `SHA`, random `INSTANCE`), protocol-2 status/journal, one-shot runtime token, `request_job()` immutable target/request-id checks |
-| `panel/releases.py` | OpenCode catalog (`candidate`, `current_release`), artifact/digest validation, smoke/idle/schema checks, snapshot + atomic `current` switch + rollback, durable `opencode-job.json`, standalone idle-safe schedule (`opencode-schedule.json`, `scheduled_tick`) |
+| `panel/releases.py` | Official upstream resolver (`refresh_upstream`, `read_upstream`), upgrade target (`candidate`, `current_release`), auto-update policy/state (`opencode-update-policy.json`, `opencode-auto.json`, `auto_tick`), artifact/digest validation, smoke/idle/schema checks, snapshot + atomic `current` switch + rollback, durable `opencode-job.json`, standalone idle-safe schedule (`opencode-schedule.json`, `scheduled_tick`) |
 | `opencode_panel.py` | Official/legacy binary discovery, web/root/version, secrets + provider config, serve start/kill/health, `/oc` HTTP/SSE/WS proxy, launch SSO paths, loopback `/api/credential` list/apply, remote URL refresh |
 | `opencode_network.py` | OpenCode network mode `direct`/`bridge`/`xray`, managed `/etc/hosts` block, serve env proxy vars, route tests/status |
 | `cursor_bridge.py` | Cursor edge bridge config in `/etc/agentcontrol/.env`, hosts entry, bridge env, connectivity test |
@@ -104,36 +104,46 @@ Flask `30328`, OpenCode `4096`.
 
 ### OpenCode lifecycle and official releases
 
-- `scripts/opencode-versions.sh` is the bootstrap official pin source of truth:
-  currently OpenCode `2.6.6` + x64/arm64 binary SHA-256; no source frontend
-  patch/build. `scripts/update-opencode.sh` supports `--check`,
-  `--version X --dry-run`, `--version X --stage EMPTY_DIR`; it downloads the
-  official binary and verifies published digest (GitHub API release asset or
-  `SHA256SUMS` fallback). The verified catalog may publish newer official
-  releases (currently `2.6.7` for panel `1.19.5`).
-- `scripts/opencode-verified.json` is the reviewed catalog generated/updated by
-  `.github/workflows/opencode-compatibility.yml` (candidate smoke on both
-  architectures, then bot commit `[skip ci]` with `panel` set from `version.json`).
-  Official entries have `release_kind: "official"`, `source: "anomalyco/opencode"`,
-  `revision`, `binary`, `data_compatibility: "same-schema"`, `rollback_from`,
-  `approved`, `suspended`; legacy entries additionally need `web`/`patch` hashes.
-- `panel/releases.candidate(installed)` picks the highest approved entry newer
-  than installed for this panel version/arch; `current_release(installed)` finds
-  the matching already-installed entry. `/api/opencode/versions` returns
-  `installed`, `web`, `running`, `verified`, `eligible`, `update_available`,
-  `already_current`, `reason_code` and durable job summary. `already_current` is
-  not `unverified`.
-- `POST /api/opencode/update` (admin) is two-step for Fleet schedules and direct
-  `prepare`/`apply`; `releases.execute()` stages under `oc-releases/<job>`,
+- `scripts/update-opencode.sh` is the single official staging resolver/installer
+  (`--check` resolves latest stable, `--version X --dry-run` validates without
+  touching active binaries, `--version X --stage EMPTY_DIR` stages the official
+  binary; no source frontend patch/build). There is no pinned version file or
+  reviewed compatibility catalog. `panel/releases.refresh_upstream()` resolves
+  the latest stable official release directly from GitHub (asset digest/
+  `SHA256SUMS` fallback, immutable tag revision), caches it in
+  `state_dir/opencode-upstream.json`, and local `validate()`/`smoke()` gate
+  activation. Auto-update waiting/policy and retry state live in
+  `opencode-update-policy.json`, `opencode-auto.json`, `opencode-schedule.json`
+  and `opencode-job.json`.
+- `panel/releases.candidate(installed, root)` returns the cached upstream release
+  only when it is newer; `current_release(installed, root)` recognizes an
+  installed version matching that release. `/api/opencode/versions` returns
+  `installed`, `web`, `running`, `latest`, `verified`, `eligible`,
+  `update_available`, `already_current`, `reason_code`, `policy`, `auto`,
+  `upstream`, `checked_at` and durable job summary. `GET/POST
+  /api/opencode/auto-update` persists `opencode-update-policy.json` (default
+  enabled, 6-hour interval, major allowed); monitor `auto_tick()` checks, stages
+  and applies official updates when idle, retries stuck queued jobs and starts
+  `running` stages again after a crash.
+- `/oc/` public static assets are served with upstream `br`/`gzip` negotiation
+  and private caching (immutable only with the build token; otherwise no-cache),
+  while API/SSE/HTML/SSO stay `no-store`. Navigation HTML injects the external
+  same-origin theme bootstrap so fresh OpenCode sessions default to light.
+- Fleet legacy panel repair `POST /api/fleet/:id/legacy-bootstrap`: owner-only
+  fixed admin-terminal `systemd-run` command for pre-1.19.3 panels; it resets to
+  `origin/main` and runs `install.sh`, which passes the updater target/job to
+  `enable-caddy.sh` → `bootstrap_isolation.py` automatically. No hand-run SSH
+  migration is required.
   validates digests/schema/smoke, waits for `idle()` (no active sessions/PTY),
   snapshots `~/.local/share/opencode`, atomically flips `oc-releases/current`,
   restarts only `agentcontrol-opencode.service`, verifies runtime/version/web/API,
   and rolls back to `oc-releases/previous` on failure. Ambiguous state is
   `manual_recovery_required`; never loop blindly.
 - Standalone idle-safe scheduling: `GET/POST /api/opencode/schedule` persists
-  `state_dir/opencode-schedule.json`; monitor's `scheduled_tick` triggers the
-  existing release service only when due and idle. Fleet has a separate D1
-  sequential canary plan (`fleet/src/jobs.ts:enqueueOpencode`/`advanceOpencode`).
+  `state_dir/opencode-schedule.json`; monitor's `scheduled_tick` handles manual
+  schedules first and then `auto_tick` for automatic official updates, downloading/
+  staging without interrupting active sessions and applying only when due and
+  idle. Fleet has a separate D1 sequential canary plan (`fleet/src/jobs.ts:enqueueOpencode`/`advanceOpencode`).
 - `ensure_serve()` starts one shared serve lazily (or at panel startup), using
   `OPENCODE_SERVER_PASSWORD` from `opencode-serve-password`; state/log in
   `opencode-serve.json`/`.log`. `/oc` proxy strips hop headers, enforces panel
@@ -252,8 +262,7 @@ registry `DB`. Missing binding/key/schema fails closed, never acts as empty list
 | `scripts/enable-caddy.sh` / `scripts/install-caddy.sh` | config internal ports + Caddy setup; install Caddy binary/Caddyfile/TLS front + units |
 | `scripts/bootstrap_isolation.py` | one-time update-authorized legacy → isolated units migration with backups |
 | `scripts/verify_panel_update.py` | loopback runtime SHA/job/lock/token verification |
-| `scripts/opencode-versions.sh` | official OpenCode pin + x64/arm64 asset hashes |
-| `scripts/update-opencode.sh` / `scripts/install-opencode.sh` | stage official OpenCode candidates / install missing binary |
+| `scripts/update-opencode.sh` / `scripts/install-opencode.sh` | resolve/stage official OpenCode candidates / install latest official binary |
 | `scripts/activate-opencode.py` | systemd `agentcontrol-oc-update.service` entrypoint; resume/execute journal and rollback |
 | `scripts/backup.py` / `scripts/maintenance.py` | nightly DB/restic backup + verify/maintain / daily retention, cleanup, alerts, version notification |
 | `scripts/agent-inbox.py` | entrypoint for `agentcontrol-inbox.service` (calls `panel/agents/watcher.py`) |
@@ -265,7 +274,6 @@ registry `DB`. Missing binding/key/schema fails closed, never acts as empty list
 | root `agentcontrol*.service` / `*.timer` | panel, TLS front, Caddy, isolated worker/OpenCode/update, backup daily/maintain/verify, maintenance, Inbox |
 | `.github/workflows/ci.yml` | panel ruff/compile/version/unittest, Fleet build/test/tsc/browser/loopback/wrangler dry-run, shell syntax |
 | `.github/workflows/fleet-deploy.yml` | deploy Worker/UI to Cloudflare/KV/D1 migrations; optional Fleet `/api/fleet/update-all` (TOTP panels require signed-in dashboard) |
-| `.github/workflows/opencode-compatibility.yml` | x64+arm64 official OpenCode candidate smoke, publish catalog bot commit `[skip ci]` |
 | `.github/workflows/fleet-d1.yml` | manual/operator D1 provision/activation workflow |
 
 ## Data inventory (details in `docs/CONFIG.md`)
@@ -277,6 +285,7 @@ registry `DB`. Missing binding/key/schema fails closed, never acts as empty list
 - `state_dir` files: `update.log`, `update.lock`, `rollout.flock`,
   `update-job.json`, `update-runtime-token`, `isolation-backup-*`,
   `isolation-bootstrap.log`, `opencode-job.json`, `opencode-schedule.json`,
+  `opencode-update-policy.json`, `opencode-auto.json`, `opencode-upstream.json`,
   `opencode-serve.json|log`, `opencode-model-store.json`, `opencode-install.log`,
   `oc-releases/current|previous|<job>|snapshot-<job>`, `backup-status.json`,
   `backup.log`, proxy/xray status caches, Inbox pairing in
@@ -337,10 +346,6 @@ migrations, auth/security, update flow, or OpenCode release changes.
    discards uncommitted local changes.
 3. GitHub Actions on exact SHA:
    - `CI`: panel ruff/compile/version/tests + Fleet build/test/tsc/browser/loopback/dry-run + shell syntax.
-   - `OpenCode official compatibility and catalog`: checks both arches;
-     publishes/updates `scripts/opencode-verified.json` with current panel version
-     (bot commit `[skip ci]`). If bumping panel, wait for this catalog commit
-     before claiming `already_current` on live panel.
    - `Deploy Fleet Worker`: build/test/deploy Worker + sync UI to KV; applies
      idempotent D1 migrations; optional `/api/fleet/update-all` (TOTP panels return
      `totp_required` — owner must run signed-in dashboard update).

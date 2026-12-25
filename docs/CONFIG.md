@@ -164,13 +164,13 @@ Installer-only: `CURSOR_API_KEY`, `PANEL_PASSWORD`, `AGENTCONTROL_REPO`,
 
 ## OpenCode data and credentials (`~/.config/opencode`, `~/.local/share/opencode`)
 
-The bootstrap official OpenCode pin and x64/arm64 SHA-256 live in
-`scripts/opencode-versions.sh` (currently `2.6.6`); the upstream binary bundles
-its own web UI, so no source patch or frontend build is required. The reviewed
-compatibility catalog is `scripts/opencode-verified.json`
-(`release_kind: "official"` entries carry revision + binary digest + panel
-version; legacy entries also carry `web`/`patch` digests) and may include newer
-verified releases (currently `2.6.7` for panel `1.19.5`).
+`scripts/update-opencode.sh --check` resolves the current stable upstream release;
+the upstream binary bundles its own web UI, so no source patch or frontend build
+is required. There is no pinned version or compatibility catalog. Official
+install/update resolves the latest stable release dynamically from GitHub
+(published asset digest/`SHA256SUMS`, immutable tag revision), caches it in
+`state_dir/opencode-upstream.json`, and locally smoke-tests before activation.
+New official releases require no matching catalog entry or panel version.
 
 | Path | Purpose |
 |---|---|
@@ -210,7 +210,7 @@ covers selective credential copies; see `docs/SHARED_SETTINGS.md`.
 | `isolation-backup-*`, `isolation-bootstrap.log` | pre-migration env/unit/DB backups and bootstrap audit log |
 | `opencode-bin/`, `opencode-serve.json`, `opencode-serve.log` | legacy managed OpenCode pair and serve state/log |
 | `oc-releases/current`, `oc-releases/previous`, `oc-releases/<job>`, `oc-releases/snapshot-<job>`, `oc-releases/legacy-*` | verified active/previous/staged OpenCode pairs, quiescent data snapshots and pre-release legacy backup |
-| `opencode-job.json`, `opencode-schedule.json` | durable OpenCode prepare/apply/verify/rollback journal and standalone idle-safe schedule |
+| `opencode-job.json`, `opencode-schedule.json`, `opencode-update-policy.json`, `opencode-auto.json`, `opencode-upstream.json` | durable OpenCode prepare/apply/verify/rollback journal, standalone idle-safe schedule, automatic update policy/state, and cached resolved upstream release metadata |
 | `opencode-model-store.json` | panel OpenCode model favorites/recent store |
 | `opencode-install.log`, `opencode-install.lock` | async installer |
 | `bin/caddy`, `caddy/` | bundled Caddy binary + data |

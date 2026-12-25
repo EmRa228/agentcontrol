@@ -183,12 +183,17 @@
       else state.selected = new Set([...state.selected].filter(id => eligibleIds.has(id)));
       list.innerHTML = targets.map(s => {
         const checked = state.selected.has(s.id);
-        const reason = s.eligible ? 'Ready' : (s.reasons || []).map(r => r.replaceAll('_', ' ')).join(', ');
-        return `<label class="rollout-target-row">
+        const reasonList = s.reasons || [];
+        const reason = s.eligible ? 'Ready' : reasonList.map(r => r.replaceAll('_', ' ')).join(', ');
+        const legacy = reasonList.includes('protocol_unsupported') || reasonList.includes('isolation_unavailable');
+        return `<div class="rollout-target-row">
           <input type="checkbox" data-rollout-target value="${esc(s.id)}" ${checked ? 'checked' : ''} ${s.eligible && !active ? '' : 'disabled'} onchange="toggleRolloutTarget(this.value, this.checked)">
-          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason || 'Not eligible')}</span></span>
-        </label>`;
+          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason || 'Not eligible')}</span>${legacy && !active ? ` <button class="btn-version-update" type="button" data-legacy-repair="${esc(s.id)}">Repair panel</button>` : ''}</span>
+        </div>`;
       }).join('') || '<span class="sub">No servers registered.</span>';
+      list.querySelectorAll('[data-legacy-repair]').forEach(btn => {
+        btn.addEventListener('click', () => { closeRolloutModal(); bootstrapLegacyPanel(btn.dataset.legacyRepair); });
+      });
       const selected = eligible.filter(s => state.selected.has(s.id));
       canary.innerHTML = selected.map(s => `<option value="${esc(s.id)}">${esc(s.name)}${s.runtimeSha && readiness.release && s.runtimeSha === readiness.release.sha ? ' (current)' : ''}</option>`).join('');
       if (state.canary && selected.some(s => s.id === state.canary)) canary.value = state.canary;
@@ -206,8 +211,8 @@
       renderRolloutReadiness();
     }
 
-    async function openRolloutModal() {
-      rolloutState = { readiness: null, loading: false, selected: null, canary: '' };
+    async function openRolloutModal(focusId = '') {
+      rolloutState = { readiness: null, loading: false, selected: focusId ? new Set([focusId]) : null, canary: focusId || '' };
       document.getElementById('rollout-err').textContent = '';
       document.getElementById('rollout-modal').classList.remove('hidden');
       renderRolloutReadiness();
@@ -226,6 +231,23 @@
 
     async function updateAllPanels() {
       await openRolloutModal();
+    }
+
+    async function bootstrapLegacyPanel(id) {
+      const s = (lastSnapshot?.servers || []).find(x => x.id === id);
+      if (!s) return;
+      if (!confirm(`Repair and upgrade ${s.name} (v${s.version || 'legacy'})? This runs a one-time migration, backs up panel databases and restarts the panel. Active sessions on that server may be interrupted.`)) return;
+      const msg = document.getElementById('msg');
+      if (msg) msg.textContent = `Starting legacy migration on ${s.name}…`;
+      try {
+        const res = await api(`/api/fleet/${encodeURIComponent(id)}/legacy-bootstrap`, { method: 'POST', body: '{}' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Legacy migration could not start');
+        if (msg) msg.textContent = `${s.name}: migration started. The panel reconnects automatically when installation finishes.`;
+        setTimeout(() => { if (typeof refreshNow === 'function') refreshNow(); }, 12000);
+      } catch (e) {
+        if (msg) msg.textContent = e.message || 'Legacy migration failed to start';
+      }
     }
 
     async function submitRollout() {

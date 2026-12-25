@@ -39,17 +39,16 @@ _LAUNCH_LOCK = threading.Lock()
 # token -> (directory, session_id, expires_at)
 _LAUNCH_TOKENS: dict[str, tuple[str, str, float]] = {}
 _VERSION_CACHE: dict[tuple[str, float], str] = {}
+_BUILD_TOKEN_LOCK = threading.Lock()
+_BUILD_TOKEN_CACHE: dict[str, tuple[float, str]] = {}
 
 
-def pinned_version() -> str:
-    path = Path(__file__).resolve().parent / "scripts/opencode-versions.sh"
-    try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.startswith("opencode_version="):
-                return line.split("=", 1)[1].strip()
-    except OSError:
-        pass
-    return "2.4.1"
+def latest_installed_version(cfg: dict) -> str:
+    version = binary_version(find_opencode_bin(cfg))
+    if version:
+        return version
+    cache = RELEASE_ROOT / "current/opencode"
+    return binary_version(cache) if cache.is_file() else ""
 
 
 def binary_version(path: str | Path | None) -> str:
@@ -146,7 +145,7 @@ def find_opencode_bin(cfg: dict) -> str | None:
     if active.is_file():return str(active)
     custom = (cfg.get("opencode_bin") or "").strip()
     custom_executable = custom and Path(custom).is_file() and os.access(custom, os.X_OK)
-    if custom_executable and binary_version(custom) == pinned_version():
+    if custom_executable:
         return custom
     managed = Path(cfg.get("state_dir", "/var/lib/agentcontrol")) / "opencode-bin/opencode"
     if managed.is_file() and os.access(managed, os.X_OK):
@@ -171,8 +170,6 @@ def opencode_web_root() -> Path:
 
 
 def web_install_required(cfg: dict) -> bool:
-    # A version difference from the pin is only advisory (an upgrade offer);
-    # a working binary + web build pair must never be blocked or downgraded.
     binary = find_opencode_bin(cfg)
     if not binary:
         return True
@@ -190,11 +187,11 @@ def install_status(cfg: dict, state_dir: Path) -> dict[str, Any]:
         if _INSTALL_PROC and exit_code is None:
             return {"status": "installing"}
         if not web_install_required(cfg):
-            return {"status": "ready", "version": pinned_version()}
+            return {"status": "ready", "version": latest_installed_version(cfg)}
         if _INSTALL_PROC:
             error = f"OpenCode installation failed. See {state_dir / 'opencode-install.log'}."
             return {"status": "failed", "error": error}
-        return {"status": "missing", "version": pinned_version()}
+        return {"status": "missing", "version": latest_installed_version(cfg)}
 
 
 def start_install(cfg: dict, state_dir: Path) -> tuple[dict[str, Any], int]:
@@ -608,7 +605,6 @@ def opencode_status(cfg: dict, state_dir: Path, panel_password: str | None) -> d
     return {
         "installed": bool(binary),
         "version": binary_version(binary) if binary else "",
-        "pinned_version": pinned_version(),
         "web_version": web_build_version(),
         "install_required": web_install_required(cfg),
         "healthy": healthy,
@@ -626,6 +622,108 @@ _HOP_HEADERS = {
 }
 
 
+def accepted_encoding(header: str | None) -> str:
+    """Pick a representation the loopback OpenCode server can emit.
+
+    The browser's full list is not forwarded (it may include zstd or an
+    unsupported token); explicit q=0 and wildcard semantics are preserved.
+    """
+    if not header:
+        return "identity"
+    qualities: dict[str, float] = {}
+    wildcard = 0.0
+    for part in header.split(","):
+        bits = [bit.strip() for bit in part.split(";")]
+        token = bits[0].lower() if bits else ""
+        if not token:
+            continue
+        quality = 1.0
+        for param in bits[1:]:
+            key, sep, value = param.partition("=")
+            if sep and key.strip().lower() == "q":
+                try:
+                    quality = max(0.0, min(1.0, float(value.strip())))
+                except ValueError:
+                    quality = 0.0
+        if token == "*":
+            wildcard = quality
+        else:
+            qualities[token] = quality
+    br = qualities.get("br", wildcard)
+    gzip = qualities.get("gzip", wildcard)
+    best = max(br, gzip)
+    if best <= 0:
+        return "identity"
+    return "br" if br >= best else "gzip"
+
+
+def _build_cache_key(cfg: dict) -> str:
+    binary = find_opencode_bin(cfg)
+    try:
+        stamp = os.stat(binary).st_mtime_ns if binary else 0
+    except OSError:
+        stamp = 0
+    return f"{serve_base_url(cfg)}|{stamp}|{web_build_version()}"
+
+
+def _remember_build_token(cfg: dict, html: str) -> str:
+    match = re.search(r'[?&]v=([a-f0-9]{8,32})\b', html)
+    if not match:
+        return ""
+    token = match.group(1)
+    with _BUILD_TOKEN_LOCK:
+        if len(_BUILD_TOKEN_CACHE) > 8:
+            _BUILD_TOKEN_CACHE.clear()
+        _BUILD_TOKEN_CACHE[_build_cache_key(cfg)] = (time.time(), token)
+    return token
+
+
+def web_build_token(cfg: dict, password: str) -> str:
+    """Return the asset revision token of the currently served OpenCode web build."""
+    key = _build_cache_key(cfg)
+    now = time.time()
+    with _BUILD_TOKEN_LOCK:
+        cached = _BUILD_TOKEN_CACHE.get(key)
+        if cached and now - cached[0] < 600:
+            return cached[1]
+    endpoint = urlsplit(serve_base_url(cfg))
+    try:
+        conn = HTTPConnection(endpoint.hostname, endpoint.port, timeout=5)
+        try:
+            conn.request("GET", "/", headers={
+                "Authorization": _basic_auth_header(password),
+                "Accept-Encoding": "identity",
+                "Accept": "text/html",
+            })
+            response = conn.getresponse()
+            body = response.read(512 * 1024)
+        finally:
+            conn.close()
+        if response.status != 200:
+            return ""
+        return _remember_build_token(cfg, body.decode("utf-8", "ignore"))
+    except (OSError, HTTPException, ValueError):
+        return ""
+
+
+def _merge_vary_pairs(headers: list[tuple[str, str]], force_encoding: bool) -> list[tuple[str, str]]:
+    tokens: list[str] = []
+    out: list[tuple[str, str]] = []
+    for key, value in headers:
+        if key.lower() == "vary":
+            for token in value.split(","):
+                token = token.strip()
+                if token and token.lower() not in {t.lower() for t in tokens}:
+                    tokens.append(token)
+        else:
+            out.append((key, value))
+    if force_encoding and "accept-encoding" not in {t.lower() for t in tokens}:
+        tokens.append("Accept-Encoding")
+    if tokens:
+        out.append(("Vary", ", ".join(tokens)))
+    return out
+
+
 def _upstream_target(subpath: str, query: bytes) -> str:
     path = "/" + quote(subpath.lstrip("/"), safe="/")
     return path + ("?" + query.decode("ascii") if query else "")
@@ -639,6 +737,9 @@ def proxy_request(
     query_string: bytes,
     headers: dict[str, str],
     body: bytes | None,
+    *,
+    allow_encoding: bool = False,
+    cache_control: str | None = None,
 ):
     origin = serve_base_url(cfg)
     endpoint = urlsplit(origin)
@@ -656,7 +757,11 @@ def proxy_request(
         if key.lower() not in skip and not key.lower().startswith(("forwarded", "x-forwarded-"))
     }
     forwarded["Authorization"] = _basic_auth_header(serve_password(cfg, panel_password))
-    forwarded["Accept-Encoding"] = "identity"
+    forwarded["Accept-Encoding"] = (
+        accepted_encoding(headers.get("Accept-Encoding"))
+        if allow_encoding and method in {"GET", "HEAD"}
+        else "identity"
+    )
     if "Origin" in headers:
         forwarded["Origin"] = origin
     try:
@@ -673,7 +778,11 @@ def proxy_request(
         if key.lower() not in _HOP_HEADERS | pinned_headers | response_connections
         and not key.lower().startswith("access-control-")
     ]
-    out.append(("Cache-Control", "no-store"))
+    out = _merge_vary_pairs(out, allow_encoding and method in {"GET", "HEAD"})
+    if cache_control and response.status in {200, 304}:
+        out.append(("Cache-Control", cache_control))
+    else:
+        out.append(("Cache-Control", "no-store"))
     location = response.headers.get("Location")
     if location:
         destination = urlsplit(urljoin(origin + target, location))

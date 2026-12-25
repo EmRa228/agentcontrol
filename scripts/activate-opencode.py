@@ -7,7 +7,5 @@ import app
 from panel import releases
 root=app.STATE_DIR
 job=releases.status(root)
-if job.get('stage') in releases.SWITCHING or job.get('stage') in ('queued','applying'):
+if job.get('stage') in releases.SWITCHING or job.get('stage') in ('queued','running','applying'):
     releases.execute(app.CFG,root,app.serve_password_for_panel(),job)
-elif job.get('stage')=='running':
-    releases.save(root,job,'failed')

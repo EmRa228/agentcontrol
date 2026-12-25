@@ -531,6 +531,50 @@ async function proxyAgent(
   return res;
 }
 
+/** Launch the installer on a legacy (pre-isolation) panel through its own
+ *  admin terminal. This only sends one fixed command; the new installer performs
+ *  the device backup, stops legacy children and enables isolated units. */
+async function legacyBootstrap(server: StoredServer, env: Env): Promise<{ ok: boolean; status: number; error?: string; code?: string }> {
+  const base = server.url.replace(/\/$/, "");
+  const httpsBase = base.startsWith("http://") ? `https://${base.slice("http://".length)}` : "";
+  const suffix = crypto.randomUUID().replaceAll("-", "").slice(0, 8);
+  const command =
+    `systemd-run --unit=agentcontrol-legacy-bootstrap-${suffix} --collect --no-block --property=Type=oneshot ` +
+    `--property=WorkingDirectory=/opt/agentcontrol /bin/bash -lc ` +
+    `'cd /opt/agentcontrol && git remote set-url origin https://github.com/EmRa228/agentcontrol.git && timeout 90 git fetch origin main && git reset --hard origin/main && timeout 1800 bash scripts/install.sh'`;
+  const headers = { ...authHeadersFor(await unlock(server, env)), "X-AgentControl-Fleet": "1", Upgrade: "websocket" };
+  const open = (origin: string) =>
+    fetch(`${origin}/api/terminal/ws`, { headers, redirect: "manual", signal: AbortSignal.timeout(15000) });
+  let response: Response;
+  try {
+    response = await open(base);
+    if (httpsBase && (response.status === 400 || [301, 302, 307, 308].includes(response.status))) {
+      response = await open(httpsBase);
+    }
+  } catch {
+    return { ok: false, status: 502, error: "Legacy panel terminal is unreachable", code: "legacy_terminal_unreachable" };
+  }
+  if (response.status === 404) {
+    return { ok: false, status: 409, error: "This panel does not expose the migration terminal", code: "legacy_bootstrap_unsupported" };
+  }
+  const socket = response.webSocket;
+  if (!socket) {
+    return { ok: false, status: 502, error: "Legacy panel did not accept the migration terminal", code: "legacy_terminal_rejected" };
+  }
+  socket.accept();
+  let output = "";
+  socket.addEventListener("message", (event) => {
+    if (typeof event.data === "string" && output.length < 4000) output += event.data;
+  });
+  socket.send(command + "\r");
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  try { socket.close(1000, "bootstrap started"); } catch { /* already closed */ }
+  if (/command not found|Failed to start|No such file or directory|Permission denied/i.test(output)) {
+    return { ok: false, status: 502, error: "Legacy panel refused the migration command", code: "legacy_bootstrap_failed" };
+  }
+  return { ok: true, status: 202 };
+}
+
 /** Exchange panel credentials (password + TOTP when enabled) for an opaque
  *  panel session token. Returns the session token and whether the panel is
  *  TOTP-protected. */
@@ -1039,7 +1083,14 @@ async function snapshotOneServer(server: StoredServer, env?: Env) {
       proxy:{enabled:bundle.proxy?.enabled===true,listening:bundle.proxy?.listening===true},
       health:publicHealth(bundle.health),
       agent:{version:bundle.agent?.version},
-      opencode:{version:bundle.opencode?.version,pinned:bundle.opencode?.pinned,web_version:bundle.opencode?.web_version,healthy:bundle.opencode?.healthy===true},
+      opencode:{
+        version:bundle.opencode?.version,
+        latest:bundle.opencode?.latest,
+        update_available:bundle.opencode?.update_available===true,
+        auto:bundle.opencode?.auto===true,
+        web_version:bundle.opencode?.web_version,
+        healthy:bundle.opencode?.healthy===true,
+      },
       summary: {
         cpu: cpu?.percent ?? null,
         load_pct: cpu?.load_percent ?? null,
@@ -1882,6 +1933,27 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     return json(result);
   }
 
+  const legacyBootstrapMatch = path.match(/^\/api\/fleet\/([^/]+)\/legacy-bootstrap$/);
+  if (legacyBootstrapMatch && request.method === "POST") {
+    if (actor && multiUserEnabled(env) && actor.role !== "owner") return json({ error: "forbidden" }, 403);
+    const serverId = legacyBootstrapMatch[1];
+    const server = (await readServers(env.KV, env)).find((s) => s.id === serverId);
+    if (!server) return json({ error: "Unknown server" }, 404);
+    if (server.paused) return json({ error: "Server is paused", code: "paused" }, 409);
+    try {
+      const probe = await proxyAgent(server, "/api/update/status?runtime=1", "GET", undefined, env, 15000);
+      const status = await probe.json().catch(() => ({})) as Record<string, unknown>;
+      if (probe.ok && status.protocol === 2) {
+        return json({ error: "Panel already supports isolated updates", code: "already_supported" }, 409);
+      }
+    } catch { /* the terminal attempt below reports the actionable failure */ }
+    const result = await legacyBootstrap(server, env);
+    await recordAudit(env, actor?.userId || "legacy", "panel.legacy_bootstrap", {
+      serverId, result: result.ok ? "started" : "failed",
+    });
+    if (!result.ok) return json({ error: result.error, code: result.code }, result.status);
+    return json({ ok: true, status: "started", serverId }, 202);
+  }
   if (path === "/api/fleet/opencode/readiness" && request.method === "GET") {
     let servers: StoredServer[] = [];
     try { servers = await readServers(env.KV, env); } catch { return json({ ok: false, error: 'registry_error', servers: [] }, 502); }
@@ -1905,6 +1977,16 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
             update_available: body.update_available === true,
             already_current: body.already_current === true,
             checked_at: typeof body.checked_at === 'number' ? body.checked_at : null,
+            policy: body.policy && typeof body.policy === 'object' ? {
+              enabled: body.policy.enabled === true,
+              allow_major: body.policy.allow_major === true,
+              interval: typeof body.policy.interval === 'number' ? body.policy.interval : 0,
+            } : null,
+            auto: body.auto && typeof body.auto === 'object' ? {
+              last_check_at: typeof body.auto.last_check_at === 'number' ? body.auto.last_check_at : null,
+              next_check_at: typeof body.auto.next_check_at === 'number' ? body.auto.next_check_at : null,
+              last_error: typeof body.auto.last_error === 'string' ? body.auto.last_error : '',
+            } : null,
             job: body.job && typeof body.job === 'object' ? {
               id: typeof body.job.id === 'string' ? body.job.id : '',
               version: typeof body.job.version === 'string' ? body.job.version : '',
@@ -1958,6 +2040,21 @@ async function handleApi(request: Request, env: Env, url: URL, ctx?: ExecutionCo
     if (server.paused) return json({ error: 'Server is paused', code: 'paused' }, 409);
     const res = await proxyAgent(server, '/api/opencode/schedule', request.method, body, env);
     if (request.method === 'POST') await recordAudit(env, actor?.userId || 'legacy', 'opencode.schedule', { result: res.ok ? 'ok' : 'failed', serverId: serverId });
+    return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') || 'application/json' } });
+  }
+  const ocAutoMatch = path.match(/^\/api\/fleet\/([^/]+)\/opencode\/auto-update$/);
+  if (ocAutoMatch && (request.method === 'GET' || request.method === 'POST')) {
+    const [, serverId] = ocAutoMatch;
+    const body = request.method === 'POST' ? await request.json().catch(() => ({})) as Record<string, unknown> : undefined;
+    if (body && typeof body !== 'object') return json({ error: 'Invalid request' }, 400);
+    if (body && request.method === 'POST' && typeof body.enabled !== 'boolean' && typeof body.allow_major !== 'boolean' && typeof body.interval !== 'number')
+      return json({ error: 'No auto-update settings supplied', code: 'invalid_settings' }, 400);
+    const servers = await readServers(env.KV, env);
+    const server = servers.find(s => s.id === serverId);
+    if (!server) return json({ error: 'Unknown server' }, 404);
+    if (server.paused) return json({ error: 'Server is paused', code: 'paused' }, 409);
+    const res = await proxyAgent(server, '/api/opencode/auto-update', request.method, body, env);
+    if (request.method === 'POST') await recordAudit(env, actor?.userId || 'legacy', 'opencode.auto_update', { result: res.ok ? 'ok' : 'failed', serverId: serverId });
     return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') || 'application/json' } });
   }
   if (path === "/api/fleet/rollout/readiness" && request.method === "GET") {

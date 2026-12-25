@@ -3,27 +3,32 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#141820">
-  <meta name="fleet-version" content="1.19.5">
+  <meta name="theme-color" content="#f4f6fa">
+  <meta name="fleet-version" content="1.20.0">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <title>Fleet AgentControl</title>
+  <script>(function(){try{var v=localStorage.getItem('agentcontrol_fleet_theme');document.documentElement.dataset.theme=['light','midnight','nord','dracula','solarized','github','rose'].indexOf(v)>=0?v:'light';}catch(_){document.documentElement.dataset.theme='light';}})();</script>
   <style>
-    :root, [data-theme="midnight"] {
+    :root, [data-theme="light"] {
+      --bg: #f4f6fb; --card: #ffffff; --surface: #eef2f8; --border: #d5ddea;
+      --text: #182033; --muted: #5d687c; --accent: #2563eb;
+      --green: #087f5b; --yellow: #a16207; --red: #c92a2a;
+      --overlay: rgba(244,246,250,.96);
+      --accent-soft: #eff6ff; --accent-border: #bfdbfe; --shadow: 0 10px 28px rgba(24,38,74,.09);
+      --header-bg: rgba(244,246,251,.9);
+    }
+    [data-theme="midnight"] {
       --bg: #0b0d12; --card: #141820; --surface: #0d1016; --border: #252b38;
       --text: #eef1f6; --muted: #8b93a7; --accent: #5b8cff;
       --green: #3dd68c; --yellow: #e8c468; --red: #f07178;
       --overlay: rgba(11,13,18,.92);
-    }
-    [data-theme="light"] {
-      --bg: #f4f6fa; --card: #ffffff; --surface: #eef1f6; --border: #d5dbe6;
-      --text: #1a1f2e; --muted: #5c6578; --accent: #2563eb;
-      --green: #059669; --yellow: #d97706; --red: #dc2626;
-      --overlay: rgba(244,246,250,.95);
+      --accent-soft: rgba(91,140,255,.12); --accent-border: rgba(91,140,255,.38); --shadow: 0 12px 32px rgba(0,0,0,.38);
+      --header-bg: rgba(11,13,18,.88);
     }
     [data-theme="nord"] {
       --bg: #2e3440; --card: #3b4252; --surface: #434c5e; --border: #4c566a;
@@ -276,6 +281,38 @@
       .inbox-toasts{bottom:calc(68px + env(safe-area-inset-bottom))}
       .inbox-list{max-height:none}
     }
+    /* visual polish */
+    body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+    .wrap { max-width: 1500px; padding-top: 24px; }
+    .section { border-radius: 16px; box-shadow: var(--shadow); }
+    .section-head { margin-bottom: 14px; }
+    .section-title { letter-spacing: .075em; }
+    .btn-ghost:hover:not(:disabled) { background: var(--surface); border-color: var(--accent-border, var(--border)); }
+    .btn-primary:hover:not(:disabled) { filter: brightness(.96); }
+    .fleet-header { gap: 14px; }
+    .fleet-header h1 { letter-spacing: -.02em; }
+    .options { right: 0; top: calc(100% + 6px); box-shadow: var(--shadow); border-radius: 14px; }
+    .stat { box-shadow: inset 0 1px 0 rgba(255,255,255,.04); }
+    .stat .value { font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+    .servers-table tbody tr:last-child td { border-bottom: 0; }
+    .version-cell { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+    .version-value { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .version-note { color: var(--muted); font-size: .65rem; }
+    .btn-version-update { border: 1px solid var(--accent-border, var(--border)); background: var(--accent-soft, rgba(91,140,255,.12)); color: var(--accent); border-radius: 7px; padding: 3px 8px; font-size: .65rem; font-weight: 700; cursor: pointer; line-height: 1.35; }
+    .btn-version-update:hover { background: var(--surface); border-color: var(--accent); }
+    .btn-version-update:focus-visible, .btn-opencode:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn-opencode { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 11px; border-radius: 9px; border: 1px solid var(--accent-border, var(--border)); background: var(--accent-soft, rgba(91,140,255,.12)); color: var(--accent); font-weight: 700; letter-spacing: -.01em; }
+    .btn-opencode:hover:not(:disabled) { background: var(--surface); border-color: var(--accent); }
+    .btn-opencode svg { width: 15px; height: 15px; flex: 0 0 auto; }
+    .btn-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .75s linear infinite; display: inline-block; flex: 0 0 auto; }
+    .alert { border-radius: 10px; }
+    .badge { letter-spacing: .01em; }
+    .modal { box-shadow: var(--shadow); }
+    .project-cell-name { letter-spacing: -.01em; }
+    @media (max-width: 760px) {
+      .wrap { padding-top: 12px; }
+      .servers-table tr.server-row td:nth-child(2), .servers-table tr.server-row td:nth-child(3) { color: var(--text); }
+    }
   </style>
 </head>
 <body>
@@ -331,8 +368,8 @@
           <strong>General</strong>
           <span class="sub">Appearance</span>
           <select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
-            <option value="midnight">Theme: Midnight</option>
             <option value="light">Theme: Light</option>
+            <option value="midnight">Theme: Midnight</option>
             <option value="nord">Theme: Nord</option>
             <option value="dracula">Theme: Dracula</option>
             <option value="solarized">Theme: Solarized</option>
@@ -647,14 +684,23 @@
     <div class="modal modal-wide">
       <div class="modal-header"><h2>Update OpenCode</h2><button type="button" class="modal-close-x" onclick="closeOpencodeUpdates()" aria-label="Close">×</button></div>
       <p class="sub">Official OpenCode releases. Servers update only when their OpenCode service is idle; existing sessions and drafts are preserved.</p>
+      <p class="sub">Automatic updates are on by default and follow the schedule below.</p>
       <div id="opencode-update-summary" class="inline-note"></div>
       <div id="opencode-update-list"></div>
       <label>Canary server (updated and verified first)</label>
       <select id="opencode-update-canary"></select>
       <label>When</label>
       <select id="opencode-update-when"><option value="now">Now, as soon as each server is idle</option><option value="0200">Tonight at 02:00 (local time)</option></select>
+      <div class="inline-note" style="margin-top:12px">
+        <label for="opencode-auto-enabled">Automatic official updates</label>
+        <select id="opencode-auto-enabled"><option value="true">Enabled</option><option value="false">Disabled</option></select>
+        <label for="opencode-auto-major">Major versions</label>
+        <select id="opencode-auto-major"><option value="true">Allowed</option><option value="false">Same major only</option></select>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="applyOpencodeAutoPolicy()">Apply to all servers</button>
+        <span id="opencode-auto-msg" class="sub"></span>
+      </div>
       <p id="opencode-update-err" class="err"></p>
-      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="closeOpencodeUpdates()">Close</button><button class="btn btn-primary btn-sm" type="button" id="opencode-update-submit" onclick="submitOpencodeUpdates()">Prepare selected</button></div>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="closeOpencodeUpdates()">Close</button><button class="btn btn-primary btn-sm" type="button" id="opencode-update-submit" onclick="submitOpencodeUpdates()">Update when idle</button></div>
     </div>
   </div>
 
@@ -672,6 +718,7 @@
       ROLLOUT_KEY = `fleet-rollout:${actor}`;
     }
     const THEME_KEY = 'agentcontrol_fleet_theme';
+    const THEMES = ['light', 'midnight', 'nord', 'dracula', 'solarized', 'github', 'rose'];
     const POLL_MS = 60000;
     const REGISTRY_POLL_EVERY = 10;
     let lastSnapshot = null;
@@ -687,14 +734,19 @@
     const loadingServers = new Set();
 
     function loadTheme() {
-      const saved = localStorage.getItem(THEME_KEY) || 'midnight';
+      let saved = 'light';
+      try {
+        const stored = localStorage.getItem(THEME_KEY);
+        if (THEMES.includes(stored)) saved = stored;
+      } catch (_) {}
       document.documentElement.setAttribute('data-theme', saved);
       const sel = document.getElementById('theme-select');
       if (sel) sel.value = saved;
     }
     function setTheme(name) {
+      if (!THEMES.includes(name)) name = 'light';
       document.documentElement.setAttribute('data-theme', name);
-      localStorage.setItem(THEME_KEY, name);
+      try { localStorage.setItem(THEME_KEY, name); } catch (_) {}
     }
     loadTheme();
 
@@ -867,25 +919,27 @@
       if (!s?.url || !folder?.opencode_path) return null;
       return s.url.replace(/\/$/, '') + folder.opencode_path;
     }
+    const OPENCODE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>';
     function opencodeBtn(serverId, project, folder) {
       const encProj = encodeURIComponent(project).replace(/'/g, '%27');
       const key = actionKey('opencode', serverId, project);
-      if (isLoading(key)) return loadingBtn('OpenCode', 'btn-ghost');
-      return `<button class="btn btn-ghost btn-sm" type="button" onclick="openOpencodeWorker('${esc(serverId)}','${encProj}')">OpenCode</button>`;
+      if (isLoading(key)) return `<button class="btn btn-opencode btn-sm loading" type="button" disabled aria-busy="true">${OPENCODE_ICON}<span>Opening…</span></button>`;
+      return `<button class="btn btn-opencode btn-sm" type="button" onclick="openOpencodeWorker('${esc(serverId)}','${encProj}')">${OPENCODE_ICON}<span>OpenCode</span></button>`;
     }
     async function openOpencodeWorker(serverId, project) {
       if (busy||!enabled(serverId,'opencode')) return;
-      busy = true;
       const key = actionKey('opencode', serverId, decodeURIComponent(project));
+      if (isLoading(key)) return;
+      busy = true;
+      setLoading(key, true);
       try {
         let res = await api(`/api/fleet/${serverId}/opencode/${project}`, { method: 'POST' });
         let data = await res.json();
         if (data.status === 'install_required') {
           const target = data.version ? `OpenCode ${data.version}` : 'OpenCode';
-          if (!confirm(`Install ${target} on this server? This downloads the binary and builds the web UI, and can take several minutes. Existing chats and settings are kept.`)) {
+          if (!confirm(`Install ${target} on this server? This downloads the official release and can take several minutes. Existing chats and settings are kept.`)) {
             return;
           }
-          setLoading(key, true);
           const installUrl = `/api/fleet/${serverId}/opencode-install`;
           const start = await api(installUrl, { method: 'POST' });
           let installation = await start.json();
@@ -921,6 +975,7 @@
         refreshActionButtons();
       }
     }
+    window.addEventListener('pageshow', () => { if (!busy && loadingActions.size) { loadingActions.clear(); refreshActionButtons(); } });
     function enabled(id, name) {
       const s = lastSnapshot?.servers?.find(x => x.id === id);
       return s?.online && !s.paused && (!s.features || s.features[name+'_enabled'] === true);
@@ -1356,10 +1411,10 @@
       const notes = [];
       const versions = servers.filter(x => x.online && x.version).map(x => x.version);
       const latest = versions.reduce((best, v) => (versionNewer(v, best) ? v : best), '0.0.0');
-      if (s.version && latest && s.version !== latest) notes.push(`panel ${s.version} < ${latest}`);
+      if (s.version && latest && versionNewer(latest, s.version)) notes.push(`panel ${s.version} < ${latest}`);
       const oc = s.opencode || {};
-      if (oc.version && oc.pinned && oc.version !== oc.pinned) notes.push(`opencode ${oc.version} ≠ ${oc.pinned}`);
-      if (oc.web_version && oc.pinned && oc.web_version !== oc.pinned) notes.push(`web ${oc.web_version} ≠ ${oc.pinned}`);
+      if (oc.version && oc.latest && versionNewer(oc.latest, oc.version)) notes.push(`OpenCode ${oc.version} < ${oc.latest}`);
+      if (oc.healthy === false && oc.version) notes.push('OpenCode unhealthy');
       if (!notes.length) return '';
       return `<span class="badge pause" title="${esc(notes.join(' · '))}">drift</span>`;
     }
@@ -1407,14 +1462,19 @@
         tbody.innerHTML = `<tr><td colspan="${colCount}" class="sub">No servers — click Add server</td></tr>`;
         return;
       }
+      const latestPanel = servers.filter(s => s.online && s.version).map(s => s.version)
+        .reduce((best, v) => (versionNewer(v, best) ? v : best), '0.0.0');
       tbody.innerHTML = servers.map(s => {
         const sm = s.summary || {};
         const host = s.hostname ? `${esc(s.hostname)}` : (s.ip ? esc(s.ip) : '—');
         const ip = s.hostname && s.ip ? `<span class="sub"> · ${esc(s.ip)}</span>` : '';
-        const ver = s.version ? `v${esc(s.version)}${s.health?.updateAvailable ? ' <span class="badge info">update</span>' : ''}` : '—';
+        const panelCanUpdate = s.online && !s.paused && s.version && (versionNewer(latestPanel, s.version) || s.health?.updateAvailable === true);
+        const panelLegacy = s.version && versionNewer('1.19.3', s.version);
+        const panelLatestKnown = versionNewer(latestPanel, s.version) ? ` to v${latestPanel}` : '';
+        const ver = s.version ? `<span class="version-cell"><span class="version-value">v${esc(s.version)}</span>${panelCanUpdate ? `<button class="btn-version-update" type="button" data-panel-update="${esc(s.id)}"${panelLegacy ? ' data-legacy-bootstrap="1" title="Repair and upgrade this legacy panel"' : ` title="Update panel${esc(panelLatestKnown)}"`}>${panelLegacy ? 'Repair' : 'Update'}</button>` : ''}</span>` : '—';
         const oc = s.opencode || {};
-        const ocState = !oc.version ? '—' : (oc.healthy === false ? `<span class="badge bad" title="OpenCode unhealthy">${esc(oc.version)}</span>` : `<span title="Web ${esc(oc.web_version || 'unknown')}${oc.pinned ? ` · Panel pin ${esc(oc.pinned)}` : ''}">${esc(oc.version)}</span>`);
-        const ocDrift = oc.version && oc.pinned && oc.version !== oc.pinned ? ` <button class="btn btn-ghost btn-sm" type="button" data-opencode-update="${esc(s.id)}" title="Manage OpenCode update">Update</button>` : '';
+        const ocCanUpdate = s.online && !s.paused && Boolean(oc.update_available || (oc.version && oc.latest && versionNewer(oc.latest, oc.version)));
+        const ocVersion = oc.version ? `<span class="version-cell" title="Web ${esc(oc.web_version || 'unknown')}${oc.latest ? ` · Latest ${esc(oc.latest)}` : ''}">${oc.healthy === false ? `<span class="badge bad" title="OpenCode unhealthy">${esc(oc.version)}</span>` : `<span class="version-value">${esc(oc.version)}</span>`}${ocCanUpdate ? `<button class="btn-version-update" type="button" data-opencode-update="${esc(s.id)}" title="Update OpenCode${oc.latest ? ` to ${esc(oc.latest)}` : ''}">Update</button>` : ''}</span>` : '—';
         const badge = serverStatusBadge(s);
         const pauseLabel = s.paused ? 'Resume' : 'Pause';
         const pauseClass = s.paused ? 'btn-primary' : 'btn-warn';
@@ -1422,7 +1482,7 @@
         return `<tr class="server-row${s.paused ? ' paused' : ''}${critical ? ' critical' : ''}${loadingServers.has(s.id) ? ' server-loading' : ''}" data-server="${esc(s.id)}">
           <td data-label="Server"><strong>${esc(s.name)}</strong> ${badge} ${driftBadge(s, servers)}<div class="project-sub">${host}${ip} · <a class="link" href="${esc(s.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">panel</a></div></td>
           <td data-label="Panel">${ver}</td>
-          <td data-label="OpenCode">${ocState}${ocDrift}</td>
+          <td data-label="OpenCode">${ocVersion}</td>
           <td data-label="Health">${healthCell(s)}</td>
           <td data-label="CPU">${metricRing('cpu', sm.cpu, s)}</td>
           <td data-label="RAM">${metricRing('ram', sm.ram, s)}</td>
@@ -1455,6 +1515,13 @@
       });
       tbody.querySelectorAll('[data-opencode-update]').forEach(btn => {
         btn.addEventListener('click', e => { e.stopPropagation(); if (typeof openOpencodeUpdates === 'function') openOpencodeUpdates(btn.dataset.opencodeUpdate); });
+      });
+      tbody.querySelectorAll('[data-panel-update]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          if (btn.dataset.legacyBootstrap === '1' && typeof bootstrapLegacyPanel === 'function') bootstrapLegacyPanel(btn.dataset.panelUpdate);
+          else if (typeof openRolloutModal === 'function') openRolloutModal(btn.dataset.panelUpdate);
+        });
       });
       tbody.querySelectorAll('[data-pause]').forEach(btn => {
         btn.addEventListener('click', e => { e.stopPropagation(); togglePauseServer(btn.dataset.pause); });
@@ -1500,7 +1567,7 @@
         <div class="chart-box"><h3>Disk</h3><div class="btn-group">${metricRing('disk', sm.disk, s, diskDetail(sm))} <span>${formatDiskSummary(sm)}</span></div></div>
         <div class="chart-box"><h3>Disk I/O busy</h3><div class="btn-group">${metricRing('io', sm.disk_io, s)} <span>time disk is busy</span></div></div>
         <div class="chart-box"><h3>Proxy</h3><div>${proxyBadge(s)}</div><div class="sub">${s.proxy?.enabled ? (s.proxy?.listening ? 'Listening' : 'Enabled but not listening') : 'Direct connection'}</div></div>
-        <div class="chart-box"><h3>OpenCode</h3><div>${s.opencode?.version ? esc(s.opencode.version) : '—'} ${s.opencode?.web_version ? `<span class="sub">web ${esc(s.opencode.web_version)}</span>` : ''}</div><div class="sub">${s.opencode?.healthy ? 'Healthy' : (s.opencode?.version ? 'Needs attention' : 'Not installed')}</div></div>
+        <div class="chart-box"><h3>OpenCode</h3><div>${s.opencode?.version ? esc(s.opencode.version) : '—'} ${s.opencode?.web_version ? `<span class="sub">web ${esc(s.opencode.web_version)}</span>` : ''}</div><div class="sub">${s.opencode?.healthy ? 'Healthy' : (s.opencode?.version ? 'Needs attention' : 'Not installed')}${s.opencode?.latest ? ` · latest ${esc(s.opencode.latest)}` : ''}</div></div>
         ${cursorEnabled() ? `<div class="chart-box"><h3>Workers</h3><div>${sm.workers ?? 0} / ${sm.projects ?? 0} projects</div></div>` : ''}`;
       renderServerModalProjects(s);
       document.getElementById('server-modal').classList.remove('hidden');
@@ -3262,12 +3329,17 @@
       else state.selected = new Set([...state.selected].filter(id => eligibleIds.has(id)));
       list.innerHTML = targets.map(s => {
         const checked = state.selected.has(s.id);
-        const reason = s.eligible ? 'Ready' : (s.reasons || []).map(r => r.replaceAll('_', ' ')).join(', ');
-        return `<label class="rollout-target-row">
+        const reasonList = s.reasons || [];
+        const reason = s.eligible ? 'Ready' : reasonList.map(r => r.replaceAll('_', ' ')).join(', ');
+        const legacy = reasonList.includes('protocol_unsupported') || reasonList.includes('isolation_unavailable');
+        return `<div class="rollout-target-row">
           <input type="checkbox" data-rollout-target value="${esc(s.id)}" ${checked ? 'checked' : ''} ${s.eligible && !active ? '' : 'disabled'} onchange="toggleRolloutTarget(this.value, this.checked)">
-          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason || 'Not eligible')}</span></span>
-        </label>`;
+          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason || 'Not eligible')}</span>${legacy && !active ? ` <button class="btn-version-update" type="button" data-legacy-repair="${esc(s.id)}">Repair panel</button>` : ''}</span>
+        </div>`;
       }).join('') || '<span class="sub">No servers registered.</span>';
+      list.querySelectorAll('[data-legacy-repair]').forEach(btn => {
+        btn.addEventListener('click', () => { closeRolloutModal(); bootstrapLegacyPanel(btn.dataset.legacyRepair); });
+      });
       const selected = eligible.filter(s => state.selected.has(s.id));
       canary.innerHTML = selected.map(s => `<option value="${esc(s.id)}">${esc(s.name)}${s.runtimeSha && readiness.release && s.runtimeSha === readiness.release.sha ? ' (current)' : ''}</option>`).join('');
       if (state.canary && selected.some(s => s.id === state.canary)) canary.value = state.canary;
@@ -3285,8 +3357,8 @@
       renderRolloutReadiness();
     }
 
-    async function openRolloutModal() {
-      rolloutState = { readiness: null, loading: false, selected: null, canary: '' };
+    async function openRolloutModal(focusId = '') {
+      rolloutState = { readiness: null, loading: false, selected: focusId ? new Set([focusId]) : null, canary: focusId || '' };
       document.getElementById('rollout-err').textContent = '';
       document.getElementById('rollout-modal').classList.remove('hidden');
       renderRolloutReadiness();
@@ -3305,6 +3377,23 @@
 
     async function updateAllPanels() {
       await openRolloutModal();
+    }
+
+    async function bootstrapLegacyPanel(id) {
+      const s = (lastSnapshot?.servers || []).find(x => x.id === id);
+      if (!s) return;
+      if (!confirm(`Repair and upgrade ${s.name} (v${s.version || 'legacy'})? This runs a one-time migration, backs up panel databases and restarts the panel. Active sessions on that server may be interrupted.`)) return;
+      const msg = document.getElementById('msg');
+      if (msg) msg.textContent = `Starting legacy migration on ${s.name}…`;
+      try {
+        const res = await api(`/api/fleet/${encodeURIComponent(id)}/legacy-bootstrap`, { method: 'POST', body: '{}' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Legacy migration could not start');
+        if (msg) msg.textContent = `${s.name}: migration started. The panel reconnects automatically when installation finishes.`;
+        setTimeout(() => { if (typeof refreshNow === 'function') refreshNow(); }, 12000);
+      } catch (e) {
+        if (msg) msg.textContent = e.message || 'Legacy migration failed to start';
+      }
     }
 
     async function submitRollout() {
@@ -3401,7 +3490,7 @@
 // explicit selection. No automatic installation is started here.
 (function () {
   'use strict';
-  let ocUpdateState = { loading: false, servers: [], selected: new Set(), timer: null, scheduled: null };
+  let ocUpdateState = { loading: false, servers: [], selected: new Set(), timer: null, scheduled: null, focusId: '' };
 
   function render() {
     const summary = document.getElementById('opencode-update-summary');
@@ -3409,12 +3498,14 @@
     const submit = document.getElementById('opencode-update-submit');
     if (!summary || !list || !submit) return;
     const eligible = ocUpdateState.servers.filter(s => s.eligible && s.data?.update_available && s.data?.verified);
+    const chosen = eligible.filter(s => ocUpdateState.selected.has(s.id));
     const canary = document.getElementById('opencode-update-canary');
     if (canary) {
       const previous = canary.value;
-      canary.innerHTML = eligible.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
-      if (eligible.some(s => s.id === previous)) canary.value = previous;
-      canary.disabled = !eligible.length || ocUpdateState.loading;
+      const canaryChoice = chosen.length ? chosen : eligible;
+      canary.innerHTML = canaryChoice.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+      if (canaryChoice.some(s => s.id === previous)) canary.value = previous;
+      canary.disabled = !canaryChoice.length || ocUpdateState.loading;
     }
     summary.textContent = ocUpdateState.loading ? 'Checking servers…'
       : `Official OpenCode release status · ${eligible.length} ready, ${ocUpdateState.servers.length} server${ocUpdateState.servers.length === 1 ? '' : 's'} checked`;
@@ -3424,18 +3515,20 @@
       list.innerHTML = ocUpdateState.servers.map(s => {
         const d = s.data || {};
         const ready = s.eligible && d.update_available && d.verified;
-        const reason = ready ? 'Ready to prepare when idle' : (s.eligible ? (d.update_available ? 'Compatible build not verified yet' : 'Already current') : (s.reason === 'already_current' ? 'Already current' : String(s.reason || 'unavailable').replaceAll('_', ' ')));
-        const meta = [d.running && `running ${d.running}`, d.latest && `latest ${d.latest}`, d.verified && `verified ${d.verified}`].filter(Boolean).join(' · ');
+        const reason = ready ? 'Ready to update when idle' : (s.eligible ? (d.update_available ? 'Compatible official release not verified yet' : 'Already current') : (s.reason === 'already_current' ? 'Already current' : String(s.reason || 'unavailable').replaceAll('_', ' ')));
+        const auto = d.policy ? (d.policy.enabled ? 'auto on' : 'auto off') : '';
+        const autoErr = d.auto?.last_error ? ` · auto error ${d.auto.last_error}` : '';
+        const meta = [d.running && `running ${d.running}`, d.latest && `latest ${d.latest}`, d.verified && `target ${d.verified}`, auto].filter(Boolean).join(' · ');
         const job = d.job?.stage ? ` · ${String(d.job.stage).replaceAll('_', ' ')}${d.job.error_code ? ` (${d.job.error_code})` : ''}` : '';
         const checked = ocUpdateState.selected.has(s.id) && ready;
         return `<label class="rollout-target-row" style="margin-bottom:8px">
           <input type="checkbox" data-opencode-target value="${esc(s.id)}" ${checked ? 'checked' : ''} ${ready && !ocUpdateState.loading ? '' : 'disabled'} onchange="toggleOpencodeTarget(this.value,this.checked)">
-          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason)}</span><div class="sub">${esc(meta + job)}</div></span>
+          <span><strong>${esc(s.name)}</strong> <span class="sub">${esc(reason)}</span><div class="sub">${esc(meta + job + autoErr)}</div></span>
         </label>`;
       }).join('');
     }
-    submit.textContent = ocUpdateState.loading ? 'Checking…' : (ocUpdateState.scheduled ? 'Scheduled' : 'Prepare selected');
-    submit.disabled = ocUpdateState.loading || Boolean(ocUpdateState.scheduled) || ![...ocUpdateState.selected].some(id => eligible.some(s => s.id === id));
+    submit.textContent = ocUpdateState.loading ? 'Checking…' : (ocUpdateState.scheduled ? 'Scheduled' : 'Update when idle');
+    submit.disabled = ocUpdateState.loading || Boolean(ocUpdateState.scheduled) || !chosen.length;
   }
 
   async function refresh() {
@@ -3448,7 +3541,11 @@
       const ids = new Set(ocUpdateState.servers.map(s => s.id));
       ocUpdateState.selected = new Set([...ocUpdateState.selected].filter(id => ids.has(id)));
       const ready = ocUpdateState.servers.filter(s => s.eligible && s.data?.update_available && s.data?.verified).map(s => s.id);
-      for (const id of ready) ocUpdateState.selected.add(id);
+      if (ocUpdateState.focusId) {
+        if (ready.includes(ocUpdateState.focusId) && !ocUpdateState.selected.size) ocUpdateState.selected.add(ocUpdateState.focusId);
+      } else {
+        for (const id of ready) ocUpdateState.selected.add(id);
+      }
     } catch (e) {
       document.getElementById('opencode-update-err').textContent = e.message || 'Could not check updates';
     } finally { ocUpdateState.loading = false; render(); }
@@ -3459,8 +3556,9 @@
     document.getElementById('opencode-update-modal').classList.remove('hidden');
     document.getElementById('opencode-update-err').textContent = '';
     document.getElementById('opencode-update-when').value = 'now';
+    ocUpdateState.focusId = focusId || '';
     ocUpdateState.selected = new Set();
-    if (focusId) ocUpdateState.selected.add(focusId);
+    if (ocUpdateState.focusId) ocUpdateState.selected.add(ocUpdateState.focusId);
     await refresh();
   };
   window.closeOpencodeUpdates = function () {
@@ -3512,6 +3610,29 @@
   };
   window.addEventListener('online', () => { if (!document.getElementById('opencode-update-modal')?.classList.contains('hidden') && ocUpdateState.servers.length) refresh(); });
 
+  window.applyOpencodeAutoPolicy = async function () {
+    const enabled = document.getElementById('opencode-auto-enabled')?.value !== 'false';
+    const allowMajor = document.getElementById('opencode-auto-major')?.value !== 'false';
+    const msg = document.getElementById('opencode-auto-msg');
+    const servers = ocUpdateState.servers || [];
+    if (!servers.length || !msg) return;
+    msg.textContent = 'Applying…';
+    let ok = 0; const failed = [];
+    for (const s of servers) {
+      try {
+        const res = await api(`/api/fleet/${encodeURIComponent(s.id)}/opencode/auto-update`, {
+          method: 'POST', body: JSON.stringify({ enabled, allow_major: allowMajor }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          failed.push(`${s.name}: ${data.error || res.status}`);
+        } else ok += 1;
+      } catch (e) { failed.push(`${s.name}: ${e.message || 'unreachable'}`); }
+    }
+    msg.textContent = failed.length ? `Updated ${ok}; failed ${failed.length}: ${failed.join('; ')}` : `Updated ${ok} server${ok === 1 ? '' : 's'}.`;
+    await refresh();
+  };
+
   window.maybeShowOpencodeUpdate = async function () {
     const notice = document.getElementById('opencode-notice');
     if (!notice || (currentUser && currentUser.role !== 'owner')) return;
@@ -3528,7 +3649,7 @@
       if (localStorage.getItem('fleet-opencode-notice-version') === versions + ':' + count) return;
       notice.dataset.key = versions + ':' + count;
       notice.classList.remove('hidden');
-      notice.innerHTML = `OpenCode update ${esc(versions)} is verified for ${count} server${count === 1 ? '' : 's'}. Manual confirmation is required before installation. <button class="btn btn-primary btn-sm" type="button" onclick="openOpencodeUpdates()">Review update</button> <button class="btn btn-ghost btn-sm" type="button" onclick="dismissOpencodeNotice()">Remind me later</button>`;
+      notice.innerHTML = `OpenCode update ${esc(versions)} is available for ${count} server${count === 1 ? '' : 's'}. Automatic updates apply on idle when enabled. <button class="btn btn-primary btn-sm" type="button" onclick="openOpencodeUpdates()">Review update</button> <button class="btn btn-ghost btn-sm" type="button" onclick="dismissOpencodeNotice()">Remind me later</button>`;
     } catch (_) {}
   };
   window.dismissOpencodeNotice = function () {

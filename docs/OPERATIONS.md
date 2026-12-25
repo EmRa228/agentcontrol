@@ -159,8 +159,13 @@ above; active OpenCode sessions are interrupted and data is preserved):
 
 Panels older than 1.19.3 reject a targeted update before the updater runs when
 isolation is off; older untargeted UI updates (for example v1.18.0) also refuse
-while legacy workers/OpenCode share the panel cgroup. Those hosts need one local
-root update/bootstrap to reach code that includes the automatic migration hook.
+while legacy workers/OpenCode share the panel cgroup. Fleet's panel Update/Rollout
+checks expose **Repair panel** for these hosts. The owner-only
+`POST /api/fleet/:id/legacy-bootstrap` route opens the legacy panel's admin
+terminal and sends one fixed detached `systemd-run` command that resets to
+`origin/main` and runs `install.sh`; the new installer passes the updater
+target/job to `enable-caddy.sh` → `bootstrap_isolation.py`. No separate SSH
+migration command is required.
 
 Restarting only OpenCode does not restart panel login, but interrupts active
 OpenCode sessions. An owner-approved panel update now bootstraps isolation and
@@ -333,7 +338,7 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
 | TOTP lost | root: remove/rename `/etc/agentcontrol/totp.json` (disables 2FA), then re-enrol |
 | Update busy | PID in `state_dir/update.lock`; stale lock is ignored if the PID is gone |
 | Update fails | `update.log`; origin must reach `origin/main`; venv exists |
-| OpenCode button returns `install_required` repeatedly | `opencode-install.log`; needs GitHub + package registry; pinned version/build mismatch |
+| OpenCode button returns `install_required` repeatedly | `opencode-install.log`; needs GitHub + package registry; check network and latest-release resolution |
 | `/oc/` is blank | binary missing or OpenCode serve unhealthy; check `opencode-install.log`/`opencode-serve.log`, run `scripts/install-opencode.sh` if binary missing, hard reload; official releases use upstream bundled UI |
 | OpenRouter returns `401 No cookie auth credentials found` | Request had no `Authorization` header: active `openrouter` credential is missing from `~/.local/share/opencode/opencode.db` (restoring `auth.json` will not help after v1→v2 migration). Copy it via Fleet Shared settings or run `opencode auth export/import`/login against the panel's serve; verify with `opencode auth list --server http://127.0.0.1:4096`. |
 | Fleet Shared settings preview shows no credentials | Source/target `opencode serve` is down or its `/api/credential` API failed; check `opencode_credentials_error` warning, port 4096, `state_dir/opencode-serve.log`, `systemctl status agentcontrol`. |
@@ -355,24 +360,20 @@ curl -s -H "X-AgentControl-Token: $TOKEN" \
   `fail2ban-client status agentcontrol`.
 - Prefer scoped API tokens (Settings → API tokens) for Fleet/automation instead of
   the panel password.
-- OpenCode updates: `scripts/opencode-versions.sh` pins the bootstrap official
-  release and x64/arm64 binary SHA-256 (currently `2.6.6`); `scripts/update-opencode.sh
-  --check` only reports upstream, `--version X --dry-run` validates a candidate
-  without touching active binaries, and `--version X --stage EMPTY_DIR` stages
-  the official binary (upstream bundles its own web UI; no source patch/rebuild).
-  Activation requires a reviewed matching entry in
-  `scripts/opencode-verified.json` (`release_kind: "official"` with revision,
-  arch, panel version, binary SHA-256, `same-schema`, `approved`, `rollback_from`;
-  legacy entries additionally require web/patch digests). The compatibility
-  workflow smokes x64+arm64 and bot-commits catalog entries matching the current
-  panel version. The UI exposes only that approved target and shows Running /
-  Latest verified / Upstream / Last checked. An already-installed verified release
-  is reported as `already_current` (UI: Already current), not `unverified`, and is
-  not offered as an upgrade. Apply waits for no active sessions (`session/active`
-  and PTY checks), snapshots OpenCode data in a quiescent state, switches the
-  single `oc-releases/current` pointer atomically, restarts only the OpenCode
-  service, verifies live version/API/web and rolls back on failure. Active
-  sessions are never killed to force an update.
+- OpenCode updates: `scripts/update-opencode.sh --check` resolves the current
+  stable official release; `--version X --dry-run` validates a candidate without
+  touching active binaries, and `--version X --stage EMPTY_DIR` stages the
+  official binary (upstream bundles its own web UI; no source patch/rebuild and
+  no pinned version or catalog). Activation resolves the latest stable official
+  release directly from GitHub (release digest/`SHA256SUMS`, immutable tag
+  revision), stages and smoke-tests it locally. Automatic updates are enabled by
+  default (`opencode-update-policy.json`: 6-hour checks, stable releases, major
+  allowed), can be changed in Settings or `GET/POST /api/opencode/auto-update`,
+  and wait for no active sessions. Apply waits
+  for no active sessions (`session/active` and PTY checks), snapshots OpenCode
+  data in a quiescent state, switches the single `oc-releases/current` pointer
+  atomically, restarts only the OpenCode service, verifies live version/API/web
+  and rolls back on failure. Active sessions are never killed to force an update.
 - `agentcontrol-maintenance.timer` runs daily at 04:00: retention, `/etc` + SQLite
   backups (`state_dir/backups`), verified-build cleanup guarded by the update
   lock, disk/cert/version alerts. Its version notice only reports upstream; it
@@ -605,25 +606,26 @@ with the manual checkpoints:
 
 OpenCode releases are staged as the official binary only by
 `scripts/update-opencode.sh` (`--check`, `--version X --dry-run`, `--stage`).
-No upstream source patch or web rebuild is used. The served `/oc/` prefix is
-removed once by the Flask proxy so the official bundled UI and API work behind
-the existing panel authentication. `scripts/opencode-versions.sh` currently pins
-bootstrap official `2.6.6`; `.github/workflows/opencode-compatibility.yml` smokes
-both arches and publishes `scripts/opencode-verified.json` entries for the current
-panel version (catalog currently includes `2.6.7` for panel `1.19.5`) (falling back to GitHub `releases/latest` redirect and published
-`SHA256SUMS` when shared-runner API quota is exhausted). Catalog entries with
-`release_kind: "official"` require the binary hash and immutable revision; they
-do not require `web`/`patch` hashes. Legacy catalog entries remain accepted for
-rollback; an installed verified entry reports `already_current` rather than
-`unverified`.
+No upstream source patch, pinned version or web rebuild is used. The served
+`/oc/` prefix is removed once by the Flask proxy so the official bundled UI and
+API work behind the existing panel authentication; `/oc/` compresses static
+assets with Brotli/Gzip and caches build-addressed assets privately while API,
+HTML, SSE and errors stay no-store. Runtime official updates are resolved
+directly from GitHub (`opencode-upstream.json`), validated locally and
+enabled automatically by default (`opencode-update-policy.json`), falling back
+to GitHub `releases/latest` redirect and published `SHA256SUMS` when API quota is
+exhausted. Fresh OpenCode sessions default to light through an external
+same-origin theme bootstrap unless the user already saved a scheme.
+gate official upgrades.
 
 Owners get a once-per-day aggregated update notice in Fleet; actions in the
 Update OpenCode dialog require explicit selection. The panel exposes durable
 `GET/POST /api/opencode/schedule` (`version`, `due_at`, `cancel`); its monitor
 triggers the existing idle-safe release service at the scheduled time and does
 not interrupt active sessions. Fleet proxies these endpoints at
-`/api/fleet/:id/opencode/schedule`. Before production use, run the official
-two-architecture compatibility workflow and full panel proxy acceptance.
+`/api/fleet/:id/opencode/schedule`. Before production use, run the CI checks and
+panel proxy acceptance (`tests/loopback.mjs`); legacy panels can be repaired from
+Fleet via `POST /api/fleet/:id/legacy-bootstrap`.
 
 
 Disk I/O Busy now uses the peak busy percentage across distinct top-level

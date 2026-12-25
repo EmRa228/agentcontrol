@@ -10,52 +10,155 @@ from . import workers
 
 ROOT=Path(__file__).resolve().parents[1]
 SWITCHING={'switching','verifying','rolling_back','manual_recovery_required'}
+UPSTREAM_REPO='anomalyco/opencode'
+UPSTREAM_API=f'https://api.github.com/repos/{UPSTREAM_REPO}/releases?per_page=30'
+DEFAULT_POLICY={'enabled':True,'interval':21600,'allow_major':True}
+AUTO_RETRY_SECONDS=900
 
 def number(v):
     return tuple(map(int,v.split('.'))) if isinstance(v,str) and re.fullmatch(r'\d+\.\d+\.\d+',v) else ()
 
+def state_root(root=None):
+    return Path(root) if root is not None else Path(os.environ.get('STATE_DIR','/var/lib/agentcontrol'))
+
+def arch_asset(arch=None):
+    arch=arch or platform.machine()
+    if arch in ('x86_64','amd64'):return 'opencode-linux-x64-baseline.tar.gz'
+    if arch in ('aarch64','arm64'):return 'opencode-linux-arm64.tar.gz'
+    raise ValueError('unsupported_arch')
+
+def _fetch_json(url,timeout=10):
+    req=Request(url,headers={'User-Agent':'AgentControl','Accept':'application/vnd.github+json'})
+    with urlopen(req,timeout=timeout) as response:
+        return json.load(response)
+
+def _release_digest(release,asset,version,timeout=10):
+    for item in release.get('assets') or []:
+        if isinstance(item,dict) and item.get('name')==asset:
+            digest=str(item.get('digest') or '').removeprefix('sha256:')
+            if re.fullmatch('[a-f0-9]{64}',digest):return digest
+    url=f'https://github.com/{UPSTREAM_REPO}/releases/download/v{version}/SHA256SUMS'
+    req=Request(url,headers={'User-Agent':'AgentControl'})
+    with urlopen(req,timeout=timeout) as response:
+        for line in response.read().decode('utf-8','ignore').splitlines():
+            parts=line.split()
+            if len(parts)>=2 and parts[-1].lstrip('*')==asset and re.fullmatch('[a-f0-9]{64}',parts[0]):
+                return parts[0]
+    raise ValueError('release_digest_unavailable')
+
+def _tag_revision(version,timeout=20):
+    result=subprocess.run(
+        ['git','ls-remote',f'https://github.com/{UPSTREAM_REPO}.git',f'refs/tags/v{version}'],
+        capture_output=True,text=True,timeout=timeout,check=False,
+    )
+    for line in result.stdout.splitlines():
+        parts=line.split()
+        if len(parts)>=2 and re.fullmatch('[a-f0-9]{40}',parts[0]):return parts[0]
+    raise ValueError('release_revision_unavailable')
+
+def upstream_valid(entry):
+    return (isinstance(entry,dict) and entry.get('release_kind')=='official'
+        and entry.get('source',UPSTREAM_REPO) in (None,UPSTREAM_REPO)
+        and entry.get('arch')==platform.machine()
+        and bool(re.fullmatch('[a-f0-9]{40}',str(entry.get('revision') or '')))
+        and bool(re.fullmatch('[a-f0-9]{64}',str(entry.get('archive_sha256') or '')))
+        and bool(number(entry.get('version'))) and not entry.get('suspended'))
+
+def refresh_upstream(root=None,timeout=10):
+    root=state_root(root);asset=arch_asset()
+    try:
+        rows=_fetch_json(UPSTREAM_API,timeout)
+    except (OSError,ValueError):
+        req=Request(f'https://github.com/{UPSTREAM_REPO}/releases/latest',headers={'User-Agent':'AgentControl'})
+        rows=[]
+        try:
+            with urlopen(req,timeout=timeout) as response:
+                match=re.search(r'/releases/tag/v?(\d+\.\d+\.\d+)(?:[?#].*)?$',response.geturl())
+                if match:rows=[dict(tag_name='v'+match.group(1),prerelease=False,draft=False,assets=[])]
+        except (OSError,ValueError):rows=[]
+    if not isinstance(rows,list):raise ValueError('invalid_release_list')
+    candidates=[]
+    for rel in rows:
+        if not isinstance(rel,dict) or rel.get('prerelease') or rel.get('draft'):continue
+        version=str(rel.get('tag_name') or '').lstrip('v')
+        if number(version):candidates.append((number(version),version,rel))
+    for _,version,rel in sorted(candidates,reverse=True)[:5]:
+        try:
+            digest=_release_digest(rel,asset,version,timeout)
+            revision=_tag_revision(version,max(10,timeout*2))
+        except (OSError,ValueError,TypeError,KeyError):continue
+        entry=dict(version=version,release_kind='official',source=UPSTREAM_REPO,revision=revision,
+            arch=platform.machine(),asset=asset,archive_sha256=digest,
+            data_compatibility='same-schema',approved=True,suspended=False,
+            dynamic=True,checked_at=time.time())
+        atomic_json(root/'opencode-upstream.json',entry)
+        return entry
+    raise ValueError('no_official_release_available')
+
+def read_upstream(root=None):
+    try:
+        data=json.loads((state_root(root)/'opencode-upstream.json').read_text())
+        return data if upstream_valid(data) else {}
+    except (OSError,ValueError,TypeError):return {}
+
+def normalize_policy(data):
+    data=data if isinstance(data,dict) else {}
+    enabled=data.get('enabled',DEFAULT_POLICY['enabled'])
+    if isinstance(enabled,str):enabled=enabled.strip().lower() not in ('false','0','off','no')
+    enabled=bool(enabled)
+    try:interval=int(float(data.get('interval',DEFAULT_POLICY['interval'])))
+    except (TypeError,ValueError):interval=DEFAULT_POLICY['interval']
+    interval=max(900,min(7*86400,interval))
+    allow_major=data.get('allow_major',DEFAULT_POLICY['allow_major'])
+    if isinstance(allow_major,str):allow_major=allow_major.strip().lower() not in ('false','0','off','no')
+    return {'enabled':enabled,'interval':interval,'allow_major':bool(allow_major)}
+
+def read_policy(root):
+    try:
+        data=json.loads((Path(root)/'opencode-update-policy.json').read_text())
+        return normalize_policy(data)
+    except (OSError,ValueError,TypeError):return dict(DEFAULT_POLICY)
+
+def write_policy(root,data):
+    policy=normalize_policy(data)
+    atomic_json(Path(root)/'opencode-update-policy.json',policy)
+    return policy
+
+def read_auto(root):
+    try:
+        data=json.loads((Path(root)/'opencode-auto.json').read_text())
+        return data if isinstance(data,dict) else {}
+    except (OSError,ValueError,TypeError):return {}
+
+def write_auto(root,data):
+    atomic_json(Path(root)/'opencode-auto.json',data)
 
 def integration_enabled(cfg):
     return str(cfg.get('opencode_enabled', True)).lower() not in ('false','0','off','no')
 
-
-def candidate(installed):
+def candidate(installed,root=None):
     if not number(installed): return None
-    try:
-        catalog=json.loads((ROOT/'scripts/opencode-verified.json').read_text())['releases']
-        panel=json.loads((ROOT/'version.json').read_text())['version']
-        valid=[]
-        for entry in catalog:
-            version=entry['version']
-            official=entry.get('release_kind')=='official'
-            base_ok=(number(version)>number(installed) and entry['arch']==platform.machine() and entry['panel']==panel
-                and entry.get('data_compatibility')=='same-schema' and isinstance(entry['rollback_from'],list) and installed in entry['rollback_from'] and entry.get('approved') is True and not entry.get('suspended')
-                and bool(re.fullmatch('[a-f0-9]{40}',entry.get('revision',''))) and bool(re.fullmatch('[a-f0-9]{64}',entry.get('binary',''))))
-            if official:
-                if base_ok and entry.get('source') in (None,'anomalyco/opencode'):valid.append(entry)
-            elif base_ok and all(re.fullmatch('[a-f0-9]{64}',entry.get(k,'')) for k in ('web','patch')) and checksum(ROOT/f'scripts/opencode-web-{version}.patch')==entry['patch']:
-                valid.append(entry)
-        return max(valid,key=lambda e:number(e['version']),default=None)
-    except (OSError,ValueError,TypeError,KeyError):return None
+    dynamic=read_upstream(root)
+    if dynamic and upstream_valid(dynamic) and number(dynamic['version'])>number(installed):
+        return dynamic
+    return None
 
-
-def current_release(installed):
-    """Catalog entry matching the already-installed version (not an upgrade)."""
+def current_release(installed,root=None):
+    """Return the verified upstream release matching the installed version."""
     if not number(installed): return None
-    try:
-        catalog=json.loads((ROOT/'scripts/opencode-verified.json').read_text())['releases']
-        panel=json.loads((ROOT/'version.json').read_text())['version']
-        for entry in catalog:
-            official=entry.get('release_kind')=='official'
-            if not (entry.get('version')==installed and entry.get('arch')==platform.machine()
-                    and entry.get('panel')==panel and entry.get('data_compatibility')=='same-schema'
-                    and entry.get('approved') is True and not entry.get('suspended')
-                    and re.fullmatch('[a-f0-9]{40}',entry.get('revision',''))
-                    and re.fullmatch('[a-f0-9]{64}',entry.get('binary',''))):continue
-            if official and entry.get('source') in (None,'anomalyco/opencode'):return entry
-            if not official and all(re.fullmatch('[a-f0-9]{64}',entry.get(k,'')) for k in ('web','patch')) and checksum(ROOT/f'scripts/opencode-web-{installed}.patch')==entry['patch']:return entry
-        return None
-    except (OSError,ValueError,TypeError,KeyError):return None
+    dynamic=read_upstream(root)
+    if dynamic and upstream_valid(dynamic) and number(dynamic['version'])==number(installed):
+        return dynamic
+    return None
+
+
+def _error_code(exc):
+    message=str(exc)
+    if re.fullmatch(r'[a-z][a-z0-9_]{1,39}',message):
+        return message
+    if isinstance(exc,subprocess.TimeoutExpired):return 'timeout'
+    if isinstance(exc,subprocess.CalledProcessError):return 'staging_failed'
+    return type(exc).__name__
 
 def status(root):
     try:return json.loads((root/'opencode-job.json').read_text())
@@ -122,11 +225,16 @@ def verify_web_files(web,version):
 
 
 def validate(path,meta):
-    if checksum(path/'opencode')!=meta['binary']:
+    binary_digest=checksum(path/'opencode')
+    if meta.get('binary') and binary_digest!=meta['binary']:
         raise ValueError('invalid_artifact')
     if meta.get('release_kind')=='official':
         if (path/'release-kind').read_text().strip()!='official' or (path/'revision').read_text().strip()!=meta['revision']:
             raise ValueError('invalid_artifact')
+        if not meta.get('binary'):
+            marker=path/'binary-sha256'
+            if not marker.is_file() or marker.read_text().strip()!=binary_digest:
+                raise ValueError('invalid_artifact')
         return
     web=path/'web'
     if web_hash(web)!=meta['web']:
@@ -244,15 +352,21 @@ def execute(cfg,root,password,job):
             if job['stage']!='manual_recovery_required':rollback(cfg,root,password,job)
             return
         try:
-            old=job['from_version'];version=job['version'];meta=candidate(old)
+            old=job['from_version'];version=job['version'];meta=candidate(old,root=root)
             if not workers.enabled() or not integration_enabled(cfg) or not meta or meta['version']!=version or runtime(cfg,password)!=old or oc.web_build_version()!=old:raise ValueError('preflight')
             releases=root/'oc-releases';releases.mkdir(mode=0o700,exist_ok=True)
             dst=releases/job['id']
-            if job['stage']=='queued':
+            if job['stage'] in ('queued','running'):
                 save(root,job,'running')
                 if shutil.disk_usage(root).free<2**30:raise ValueError('space')
+                if dst.is_symlink():
+                    raise ValueError('staging_path_invalid')
+                if dst.exists():shutil.rmtree(dst)
                 dst.mkdir(mode=0o700)
-                subprocess.run(['bash',str(ROOT/'scripts/update-opencode.sh'),'--version',version,'--stage',str(dst)],check=True,timeout=1800,env={**os.environ,'STATE_DIR':str(root),'AC_REVISION':meta['revision'],'AC_BINARY_HASH':meta['binary']})
+                env={**os.environ,'STATE_DIR':str(root),'AC_REVISION':meta['revision']}
+                if meta.get('archive_sha256'):env['AC_ARCHIVE_SHA256']=meta['archive_sha256']
+                if meta.get('binary'):env['AC_BINARY_HASH']=meta['binary']
+                subprocess.run(['bash',str(ROOT/'scripts/update-opencode.sh'),'--version',version,'--stage',str(dst)],check=True,timeout=1800,env=env)
                 validate(dst,meta);smoke(dst,version);save(root,job,'prepared');return
             validate(dst,meta)
             if not integration_enabled(cfg):raise ValueError('integration_disabled')
@@ -285,7 +399,7 @@ def execute(cfg,root,password,job):
             if schema(database)!=job['schema']:raise ValueError('schema_changed')
             save(root,job,'succeeded')
         except Exception as exc:
-            job['error_code']=type(exc).__name__
+            job['error_code']=_error_code(exc)
             if job['stage'] in SWITCHING:rollback(cfg,root,password,job)
             else:save(root,job,'failed')
             raise
@@ -305,17 +419,12 @@ def write_schedule(root, data):
     atomic_json(schedule_path(root), data)
     return data
 
-def scheduled_tick(cfg, root, password, trigger):
-    """Called by the panel monitor. Only triggers the existing updater service;
-    release validation, idle checks and rollback stay in execute()."""
-    data=read_schedule(root)
-    if not data or data.get('stage') not in ('scheduled','preparing','waiting_for_idle'):
-        return None
+def _manual_scheduled_tick(cfg, root, password, trigger, data):
     try:
         if time.time() < float(data.get('due_at') or 0):
             return None
         installed=runtime(cfg,password)
-        meta=candidate(installed)
+        meta=candidate(installed,root=root)
         if not meta or meta.get('version')!=data.get('version') or not integration_enabled(cfg): raise ValueError('preflight')
         job=status(root)
         stage=job.get('stage')
@@ -344,5 +453,81 @@ def scheduled_tick(cfg, root, password, trigger):
             trigger()
         return data
     except Exception as exc:
-        data.update(stage='failed', error_code=type(exc).__name__, updated_at=time.time()); write_schedule(root,data)
+        data.update(stage='failed', error_code=_error_code(exc), updated_at=time.time()); write_schedule(root,data)
         return data
+
+def auto_tick(cfg, root, password, trigger):
+    """Durable automatic official OpenCode updates. Network/policy/tick work is
+    throttled; execute() still owns artifact checks, idle wait and rollback."""
+    policy=read_policy(root)
+    if not policy['enabled'] or not cfg: return None
+    if not integration_enabled(cfg) or not workers.enabled(): return None
+    root=Path(root);now=time.time();auto=read_auto(root);job=status(root);stage=job.get('stage')
+    if job.get('auto') and stage in SWITCHING|{'queued','running','applying'}:
+        stale=now-float(job.get('updated_at') or 0)>=60
+        if stale and stage in {'queued','running','applying'}:
+            try:
+                trigger()
+                auto.update(last_error='',last_trigger_at=now,updated_at=now)
+            except Exception as exc:
+                auto.update(last_error=_error_code(exc),last_trigger_at=now,updated_at=now)
+            write_auto(root,auto)
+        return auto
+    if job.get('auto') and stage in ('prepared','waiting_for_idle'):
+        if idle(cfg,password):
+            with exclusive(root):
+                current=status(root)
+                if current.get('id')==job.get('id') and current.get('stage') in ('prepared','waiting_for_idle'):
+                    current.update(stage='applying',updated_at=now);atomic_json(root/'opencode-job.json',current)
+            try:trigger()
+            except Exception as exc:
+                auto.update(last_error=_error_code(exc),updated_at=now);write_auto(root,auto)
+        elif stage!='waiting_for_idle':
+            job.update(stage='waiting_for_idle',updated_at=now);atomic_json(root/'opencode-job.json',job)
+        return auto
+    if now < float(auto.get('next_check_at') or 0): return auto
+    installed=runtime(cfg,password)
+    if not number(installed):
+        auto.update(last_check_at=now,next_check_at=now+AUTO_RETRY_SECONDS,last_error='runtime_unavailable',updated_at=now)
+        write_auto(root,auto);return auto
+    cache=read_upstream(root)
+    if not upstream_valid(cache) or now-float(cache.get('checked_at') or 0)>=policy['interval']:
+        try:cache=refresh_upstream(root)
+        except Exception as exc:
+            auto.update(last_check_at=now,next_check_at=now+min(policy['interval'],AUTO_RETRY_SECONDS*2),last_error=_error_code(exc),updated_at=now)
+            write_auto(root,auto);return auto
+    auto.update(last_check_at=now,next_check_at=now+policy['interval'],updated_at=now)
+    meta=candidate(installed,root=root)
+    if not meta:
+        auto['last_error']='';write_auto(root,auto);return auto
+    if not policy['allow_major'] and number(meta['version'])[0]!=number(installed)[0]:
+        auto['last_error']='major_version_disabled';write_auto(root,auto);return auto
+    if job.get('version')==meta['version'] and stage in ('failed','rolled_back','manual_recovery_required'):
+        auto['last_error']=str(job.get('error_code') or stage)
+        if stage=='manual_recovery_required' or now-float(job.get('updated_at') or 0)<max(900,policy['interval']):
+            write_auto(root,auto);return auto
+    if stage in SWITCHING|{'queued','running','applying','prepared','waiting_for_idle'}:
+        write_auto(root,auto);return auto
+    try:
+        with exclusive(root):
+            current=status(root)
+            if current.get('stage') in SWITCHING|{'queued','running','applying','prepared','waiting_for_idle'}:
+                write_auto(root,auto);return auto
+            created=dict(id=uuid.uuid4().hex,version=meta['version'],from_version=installed,created_at=now,auto=True)
+            save(root,created,'queued')
+    except BlockingIOError:
+        write_auto(root,auto);return auto
+    auto.update(last_attempt_at=now,last_version=meta['version'],last_error='',updated_at=now)
+    write_auto(root,auto)
+    try:trigger()
+    except Exception as exc:
+        auto['last_error']=_error_code(exc);write_auto(root,auto)
+    return auto
+
+def scheduled_tick(cfg, root, password, trigger):
+    """Called by the panel monitor. Manual due schedules take precedence; then
+    automatic official updates run under the durable policy."""
+    data=read_schedule(root)
+    if data and data.get('stage') in ('scheduled','preparing','waiting_for_idle'):
+        return _manual_scheduled_tick(cfg,root,password,trigger,data)
+    return auto_tick(cfg,root,password,trigger)

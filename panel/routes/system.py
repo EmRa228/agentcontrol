@@ -18,6 +18,9 @@ def api_fleet_bundle():
     health = panel_health_snapshot()
     health.pop("workers", None)
     binary = opencode_panel.find_opencode_bin(CFG)
+    installed = opencode_panel.binary_version(binary)
+    upstream = releases.read_upstream(STATE_DIR)
+    candidate = releases.candidate(installed, STATE_DIR)
     return jsonify(
         {
             "features": integration_flags(),
@@ -34,9 +37,11 @@ def api_fleet_bundle():
             "opencode": {
                 'healthy':health.get('opencode_healthy'),
                 "proxy_prefix": "/oc",
-                "version": opencode_panel.binary_version(binary),
-                "pinned": opencode_panel.pinned_version(),
+                "version": installed,
+                "latest": (candidate or upstream or {}).get("version") or "",
+                "update_available": bool(candidate),
                 "web_version": opencode_panel.web_build_version(),
+                "auto": releases.read_policy(STATE_DIR).get("enabled") is True,
             },
         }
     )

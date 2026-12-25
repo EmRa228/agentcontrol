@@ -41,18 +41,39 @@ instructions.
   `multi_http.ts` own opt-in multi-user (`MULTIUSER=1`). TOTP-enabled panels
   reject legacy `X-Fleet-Password` (`401 totp_required`); owner runs signed-in
   dashboard updates. `fleet/CLOUDFLARE.md` documents quota/polling rules.
-- **OpenCode releases:** `scripts/opencode-versions.sh` pins the bootstrap
-  official release (currently 2.6.6) + x64/arm64 SHA-256; `scripts/update-opencode.sh`
-  stages the official binary only (upstream bundled web UI, no source patch or
-  rebuild). `.github/workflows/opencode-compatibility.yml` smokes both arches and
-  bot-commits `scripts/opencode-verified.json` entries matching current
-  `version.json` panel version (`release_kind: "official"`); the catalog may
-  publish newer verified releases (currently 2.6.7 for panel 1.19.5). `panel/releases.py`
-  `candidate()` = upgrade target; `current_release()` = already-installed verified
-  entry; `/api/opencode/versions` exposes `already_current` (UI **Already
-  current**, not `unverified`). Apply/schedule requires isolation + idle sessions
-  and restarts only OpenCode; journal/rollback in `opencode-job.json`.
+- **OpenCode releases:** `scripts/update-opencode.sh` stages a requested official
+  binary only (upstream bundled web UI, no source patch or rebuild), `--check`
+  resolves the current stable upstream release dynamically, and
+  `scripts/install-opencode.sh` installs that latest release on demand. There is
+  no pinned OpenCode version, compatibility catalog or approved-version list.
+  Runtime `panel/releases.py` resolves the latest stable official GitHub release
+  (`opencode-upstream.json`), validates digest/revision and smoke-tests locally.
+  Automatic official updates are enabled by default (`opencode-update-policy.json`,
+  `GET/POST /api/opencode/auto-update`, monitor `auto_tick`), wait for idle
+  sessions, snapshot/rollback, and require no catalog entry or panel version bump.
+  `candidate()` = newer verified upstream target; `current_release()` = matching
+  installed upstream release; `/api/opencode/versions` exposes `already_current`,
+  `policy`, `auto`, `upstream`; apply/schedule still require isolation + idle
+  sessions and restart only OpenCode; journal/rollback in `opencode-job.json`.
+- **OpenCode `/oc/` proxy:** public static GET/HEAD assets negotiate `br`/`gzip`
+  with loopback OpenCode, preserve upstream `Content-Encoding`/`Content-Length`/
+  `ETag`/`Vary`, switch the loopback cap off for API/SSE/HTML, and cache assets
+  privately: immutable only with a `?v=` matching the current build token,
+  otherwise `private, no-cache`. HTML navigation uses an external same-origin
+  theme bootstrap so fresh OpenCode sessions default to light without rewriting
+  stored user preferences; sensitive API/SSO/error responses remain `no-store`.
+- **Panel/Fleet visual defaults:** light is the default theme for AgentControl,
+  Fleet and fresh OpenCode sessions; per-browser saved choices win. Fleet's
+  OpenCode launch button is an icon+label `btn-opencode` with an immediate
+  `Opening…` loading state, panel/OpenCode version cells show compact below-
+  version Update buttons, and legacy panels (before 1.19.3) can be repaired from
+  Fleet through the fixed admin-terminal bootstrap command. Fleet snapshot cards
+  include cached OpenCode `latest`/`update_available`/`auto`; no `pinned` field.
 - **Panel UI:** `templates/index.html` + external `static/panel.js` (CSP, delegated
+  `data-action`, `TEMPLATES_AUTO_RELOAD` + no-store). **Fleet UI:** edit
+  `fleet/ui/*`, bundle to `fleet/public/index.html` via
+  `npm --prefix fleet run build`; never edit generated HTML. Browser fixtures:
+  `tests/{browser,multiuser,loopback}.mjs` with `BROWSER_DEPS=/tmp/ac-browser`
   `data-action`, `TEMPLATES_AUTO_RELOAD` + no-store). **Fleet UI:** edit
   `fleet/ui/*`, bundle to `fleet/public/index.html` via
   `npm --prefix fleet run build`; never edit generated HTML. Browser fixtures:
@@ -102,7 +123,7 @@ Python test names omit `tests/test_` and `.py`. Fleet checks are below.
 | Panel UI | `templates/index.html` + `static/panel.js` | `web_routes`, `tests/browser.mjs` |
 | Cursor lifecycle, git, networking | `routes/workers.py`, `panel/workers.py`, `worker_git.py`, `cursor_bridge.py`, `proxy_pool.py`, `xray_client.py` | `lifecycle`, `worker_*`, `proxy_*` |
 | OpenCode serve, proxy, credentials | `opencode_panel.py`, `routes/opencode.py`, `panel/static/agent_inbox_bridge.js` | `opencode_panel`, `opencode_network`, `tests/loopback.mjs` |
-| OpenCode updates/schedules | `panel/releases.py`, `scripts/{opencode-versions,update-opencode,install-opencode}.sh`, workflow `opencode-compatibility.yml` | `official_*`, `lifecycle` |
+| OpenCode updates/schedules | `panel/releases.py`, `scripts/{update-opencode,install-opencode}.sh` | `official_*`, `lifecycle`, `opencode_proxy_cache` |
 | Copy OpenCode settings | `fleet/ui/copy.js` → `fleet/src/{index,settings,capabilities,jobs}.ts` → `routes/settings.py` → `opencode_panel.py` | `settings_sync`, Fleet; `docs/SHARED_SETTINGS.md` |
 | Inbox missing task / push / deep link | `panel/agents/{watcher,opencode_v2,tracker,store,outbox}.py` → `fleet/src/{inbox,inbox_store,device,webpush}.ts` + `fleet/ui/inbox.js` | `agent_inbox*`, Fleet; `docs/ARCHITECTURE.md` § Agent Inbox |
 | Fleet dashboard, reload, registry, rollout | `fleet/ui/{index.html,boot.js,dashboard.js,operations.js,pwa.js}`, `fleet/src/{index,auth,registry,jobs}.ts` | Fleet `npm test`/`tsc`/dry-run, browser; `fleet/CLOUDFLARE.md` |
@@ -132,8 +153,8 @@ Python test names omit `tests/test_` and `.py`. Fleet checks are below.
   migrations/rotation/rollback out of public HTTP routes.
 - Copy **only OpenCode** data/settings, never panel auth/config/Cursor settings.
   Use loopback `/api/credential` via `opencode_panel.py`, never direct SQLite
-  writes or OAuth delete-to-replace. Read OpenCode pins from
-  `scripts/opencode-versions.sh`; use `scripts/update-opencode.sh` for staging.
+  writes or OAuth delete-to-replace. Resolve latest official release dynamically;
+  use `scripts/update-opencode.sh` for staging.
 - Fleet needs hostnames (no raw IP fetch) and quota discipline; read
   `fleet/CLOUDFLARE.md` before polling/cache/KV/D1 changes. Missing D1 binding/key/
   schema fails closed. Never provision an empty D1 and set `REGISTRY=d1`.
@@ -157,9 +178,7 @@ Python test names omit `tests/test_` and `.py`. Fleet checks are below.
   changed; do not stage local preexisting edits.
 - Release: run full checks, push verified commit to `main` before rollout
   (updater uses hard reset). CI tests panel + Fleet/browser; `fleet-deploy.yml`
-  deploys Worker/UI + D1 migrations; `opencode-compatibility.yml` publishes the
-  catalog bot commit (wait for it after panel version bumps); `fleet-d1.yml` is
-  manual operator D1 activation. Verify exact-SHA Actions, `/health`,
+  deploys Worker/UI + D1 migrations. Verify exact-SHA Actions, `/health`,
   `/api/version`, running process SHA, `update.log`, and live OpenCode/worker PIDs
   for panel updates. See `docs/DEVELOPMENT.md` § Versioning & release and
   `docs/OPERATIONS.md` § Update.

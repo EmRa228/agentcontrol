@@ -248,7 +248,7 @@ def api_agent_inbox_open():
     if provider != "opencode" or not session_id or len(session_id) > 200:
         return jsonify({"ok": False, "error": "Unknown agent session", "code": "invalid_session"}), 400
     if opencode_panel.web_install_required(CFG):
-        return jsonify({"ok": False, "status": "install_required", "version": opencode_panel.pinned_version()}), 409
+        return jsonify({"ok": False, "status": "install_required", "version": opencode_panel.latest_installed_version(CFG)}), 409
     try:
         client = opencode_client(CFG)
         session = client.get_session(session_id)

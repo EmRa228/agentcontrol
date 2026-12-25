@@ -3,27 +3,32 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#141820">
+  <meta name="theme-color" content="#f4f6fa">
   <meta name="fleet-version" content="__FLEET_VERSION__">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="AgentControl Fleet">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <title>Fleet AgentControl</title>
+  <script>(function(){try{var v=localStorage.getItem('agentcontrol_fleet_theme');document.documentElement.dataset.theme=['light','midnight','nord','dracula','solarized','github','rose'].indexOf(v)>=0?v:'light';}catch(_){document.documentElement.dataset.theme='light';}})();</script>
   <style>
-    :root, [data-theme="midnight"] {
+    :root, [data-theme="light"] {
+      --bg: #f4f6fb; --card: #ffffff; --surface: #eef2f8; --border: #d5ddea;
+      --text: #182033; --muted: #5d687c; --accent: #2563eb;
+      --green: #087f5b; --yellow: #a16207; --red: #c92a2a;
+      --overlay: rgba(244,246,250,.96);
+      --accent-soft: #eff6ff; --accent-border: #bfdbfe; --shadow: 0 10px 28px rgba(24,38,74,.09);
+      --header-bg: rgba(244,246,251,.9);
+    }
+    [data-theme="midnight"] {
       --bg: #0b0d12; --card: #141820; --surface: #0d1016; --border: #252b38;
       --text: #eef1f6; --muted: #8b93a7; --accent: #5b8cff;
       --green: #3dd68c; --yellow: #e8c468; --red: #f07178;
       --overlay: rgba(11,13,18,.92);
-    }
-    [data-theme="light"] {
-      --bg: #f4f6fa; --card: #ffffff; --surface: #eef1f6; --border: #d5dbe6;
-      --text: #1a1f2e; --muted: #5c6578; --accent: #2563eb;
-      --green: #059669; --yellow: #d97706; --red: #dc2626;
-      --overlay: rgba(244,246,250,.95);
+      --accent-soft: rgba(91,140,255,.12); --accent-border: rgba(91,140,255,.38); --shadow: 0 12px 32px rgba(0,0,0,.38);
+      --header-bg: rgba(11,13,18,.88);
     }
     [data-theme="nord"] {
       --bg: #2e3440; --card: #3b4252; --surface: #434c5e; --border: #4c566a;
@@ -276,6 +281,38 @@
       .inbox-toasts{bottom:calc(68px + env(safe-area-inset-bottom))}
       .inbox-list{max-height:none}
     }
+    /* visual polish */
+    body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+    .wrap { max-width: 1500px; padding-top: 24px; }
+    .section { border-radius: 16px; box-shadow: var(--shadow); }
+    .section-head { margin-bottom: 14px; }
+    .section-title { letter-spacing: .075em; }
+    .btn-ghost:hover:not(:disabled) { background: var(--surface); border-color: var(--accent-border, var(--border)); }
+    .btn-primary:hover:not(:disabled) { filter: brightness(.96); }
+    .fleet-header { gap: 14px; }
+    .fleet-header h1 { letter-spacing: -.02em; }
+    .options { right: 0; top: calc(100% + 6px); box-shadow: var(--shadow); border-radius: 14px; }
+    .stat { box-shadow: inset 0 1px 0 rgba(255,255,255,.04); }
+    .stat .value { font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+    .servers-table tbody tr:last-child td { border-bottom: 0; }
+    .version-cell { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+    .version-value { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .version-note { color: var(--muted); font-size: .65rem; }
+    .btn-version-update { border: 1px solid var(--accent-border, var(--border)); background: var(--accent-soft, rgba(91,140,255,.12)); color: var(--accent); border-radius: 7px; padding: 3px 8px; font-size: .65rem; font-weight: 700; cursor: pointer; line-height: 1.35; }
+    .btn-version-update:hover { background: var(--surface); border-color: var(--accent); }
+    .btn-version-update:focus-visible, .btn-opencode:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn-opencode { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 11px; border-radius: 9px; border: 1px solid var(--accent-border, var(--border)); background: var(--accent-soft, rgba(91,140,255,.12)); color: var(--accent); font-weight: 700; letter-spacing: -.01em; }
+    .btn-opencode:hover:not(:disabled) { background: var(--surface); border-color: var(--accent); }
+    .btn-opencode svg { width: 15px; height: 15px; flex: 0 0 auto; }
+    .btn-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .75s linear infinite; display: inline-block; flex: 0 0 auto; }
+    .alert { border-radius: 10px; }
+    .badge { letter-spacing: .01em; }
+    .modal { box-shadow: var(--shadow); }
+    .project-cell-name { letter-spacing: -.01em; }
+    @media (max-width: 760px) {
+      .wrap { padding-top: 12px; }
+      .servers-table tr.server-row td:nth-child(2), .servers-table tr.server-row td:nth-child(3) { color: var(--text); }
+    }
   </style>
 </head>
 <body>
@@ -331,8 +368,8 @@
           <strong>General</strong>
           <span class="sub">Appearance</span>
           <select id="theme-select" class="theme-select" onchange="setTheme(this.value)" title="Color theme" aria-label="Color theme">
-            <option value="midnight">Theme: Midnight</option>
             <option value="light">Theme: Light</option>
+            <option value="midnight">Theme: Midnight</option>
             <option value="nord">Theme: Nord</option>
             <option value="dracula">Theme: Dracula</option>
             <option value="solarized">Theme: Solarized</option>
@@ -647,14 +684,23 @@
     <div class="modal modal-wide">
       <div class="modal-header"><h2>Update OpenCode</h2><button type="button" class="modal-close-x" onclick="closeOpencodeUpdates()" aria-label="Close">×</button></div>
       <p class="sub">Official OpenCode releases. Servers update only when their OpenCode service is idle; existing sessions and drafts are preserved.</p>
+      <p class="sub">Automatic updates are on by default and follow the schedule below.</p>
       <div id="opencode-update-summary" class="inline-note"></div>
       <div id="opencode-update-list"></div>
       <label>Canary server (updated and verified first)</label>
       <select id="opencode-update-canary"></select>
       <label>When</label>
       <select id="opencode-update-when"><option value="now">Now, as soon as each server is idle</option><option value="0200">Tonight at 02:00 (local time)</option></select>
+      <div class="inline-note" style="margin-top:12px">
+        <label for="opencode-auto-enabled">Automatic official updates</label>
+        <select id="opencode-auto-enabled"><option value="true">Enabled</option><option value="false">Disabled</option></select>
+        <label for="opencode-auto-major">Major versions</label>
+        <select id="opencode-auto-major"><option value="true">Allowed</option><option value="false">Same major only</option></select>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="applyOpencodeAutoPolicy()">Apply to all servers</button>
+        <span id="opencode-auto-msg" class="sub"></span>
+      </div>
       <p id="opencode-update-err" class="err"></p>
-      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="closeOpencodeUpdates()">Close</button><button class="btn btn-primary btn-sm" type="button" id="opencode-update-submit" onclick="submitOpencodeUpdates()">Prepare selected</button></div>
+      <div class="modal-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="closeOpencodeUpdates()">Close</button><button class="btn btn-primary btn-sm" type="button" id="opencode-update-submit" onclick="submitOpencodeUpdates()">Update when idle</button></div>
     </div>
   </div>
 

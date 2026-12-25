@@ -200,9 +200,14 @@ install_app() {
   fi
 
   # Move Flask behind the bundled Caddy before it restarts, so every install and
-  # update gets HTTPS on the public port with the same layout.
+  # update gets HTTPS on the public port with the same layout. The updater
+  # credential also lets the one-time isolation migration run automatically
+  # (including when this script upgrades a legacy v1.18 panel).
+  BOOTSTRAP_TARGET="$(git -C "${INSTALL_DIR}" rev-parse HEAD 2>/dev/null || true)"
+  BOOTSTRAP_JOB="$(python3 -c 'import secrets; print(secrets.token_hex(16))' 2>/dev/null || true)"
   INSTALL_DIR="${INSTALL_DIR}" CONFIG_DIR="${CONFIG_DIR}" STATE_DIR="${STATE_DIR}" \
     CONFIG_FILE="${CONFIG_DIR}/config.yaml" \
+    AC_TARGET="${BOOTSTRAP_TARGET}" AC_JOB_ID="${BOOTSTRAP_JOB}" \
     bash "${INSTALL_DIR}/scripts/enable-caddy.sh" || log "Could not enable the bundled Caddy layout"
 
   systemctl restart agentcontrol

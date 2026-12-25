@@ -56,6 +56,8 @@ class RouteTests(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"ac-hostname", response.data)
+        self.assertIn(b"light (default)", response.data.lower())
+        self.assertIn(b'theme-boot.js', response.data)
         self.assertIn(b"/static/panel.js", response.data)
         self.assertIn("Content-Security-Policy", response.headers)
         self.assertNotIn("unsafe-inline'", response.headers["Content-Security-Policy"].split("script-src")[1].split(";")[0])

@@ -39,7 +39,7 @@ import {settingsNavigation} from './settings-nav.js';
     }
 
     function applyTheme(name) {
-      const theme = ['dark', 'light', 'nord'].includes(name) ? name : 'dark';
+      const theme = ['dark', 'light', 'nord'].includes(name) ? name : 'light';
       document.documentElement.dataset.theme = theme;
       try { localStorage.setItem('agentcontrol_theme', theme); } catch (_) {}
       const select = document.getElementById('theme-select');
@@ -49,11 +49,7 @@ import {settingsNavigation} from './settings-nav.js';
     function bootTheme() {
       let saved = null;
       try { saved = localStorage.getItem('agentcontrol_theme'); } catch (_) {}
-      if (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-        // Only follow the OS preference when the user has never chosen a theme.
-        saved = 'light';
-      }
-      applyTheme(saved || 'dark');
+      applyTheme(saved || 'light');
       document.getElementById('theme-select')?.addEventListener('change', (e) => applyTheme(e.target.value));
       document.querySelectorAll('.modal-close-x').forEach((btn) => { btn.innerHTML = ICONS.x; });
       setConnection(true);
@@ -123,6 +119,11 @@ import {settingsNavigation} from './settings-nav.js';
     async function checkAndApplyUpdate(apply = false) {
       const banner = document.getElementById('update-banner');
       const btn = document.getElementById('panel-update-btn');
+      const restoreButton = () => {
+        if (!btn) return;
+        btn.disabled = false;
+        btn.classList.remove('loading');
+      };
       try {
         const res = await apiFetch('/api/update/check');
         const data = await res.json();
@@ -146,13 +147,15 @@ import {settingsNavigation} from './settings-nav.js';
           banner.innerHTML = `Panel v${localV} → v${remoteV} available. <button class="btn btn-sm btn-primary" type="button" data-action="checkAndApplyUpdate" data-arg="1">Update now</button>`;
           return;
         }
+        if (!confirm('Update and restart this panel? Active sessions may be interrupted briefly.')) return;
+        const previousLabel = btn ? btn.textContent : '';
         if (btn) { btn.disabled = true; btn.classList.add('loading'); btn.textContent = 'Updating…'; }
         banner.textContent = remoteV
           ? `Downloading v${remoteV} from GitHub and updating…`
           : 'Checking GitHub for updates…';
-        if (!confirm('Update and restart this panel? Legacy workers may be interrupted.')) return;
         const response=await apiFetch('/api/update/apply',{method:'POST'});
-        if(!response.ok)throw Error('Update not started');
+        const payload=await response.json().catch(()=>({}));
+        if(!response.ok)throw Error(payload.error||payload.code||`Update not started (HTTP ${response.status})`);
         const start = Date.now();
         while (Date.now() - start < 180000) {
           await new Promise(r => setTimeout(r, 3000));
@@ -177,13 +180,14 @@ import {settingsNavigation} from './settings-nav.js';
           } catch (_) {}
         }
         banner.textContent = 'Update is taking longer than expected — check /var/lib/agentcontrol/update.log';
+        if (btn) btn.textContent = previousLabel;
       } catch (e) {
         if (e.message !== 'unauthorized' && e.message !== 'setup') {
           banner.classList.remove('hidden');
           banner.textContent = 'Update check failed: ' + (e.message || 'unknown');
         }
       } finally {
-        if (btn) { btn.disabled = false; btn.classList.remove('loading'); }
+        restoreButton();
       }
     }
 
@@ -1232,7 +1236,7 @@ import {settingsNavigation} from './settings-nav.js';
         if (ocEl) {
           const bits = [
             oc.installed
-              ? `CLI ${oc.version || 'installed'}${oc.pinned_version && oc.version !== oc.pinned_version ? ` (target ${oc.pinned_version})` : ''}`
+              ? `CLI ${oc.version || 'installed'}`
               : 'CLI missing',
             oc.install_required ? 'install required' : '',
             oc.healthy ? 'serve healthy' : 'serve down',
@@ -1252,6 +1256,7 @@ import {settingsNavigation} from './settings-nav.js';
         await refreshSessionsStatus();
         if (featureFlags.cursor_enabled) await refreshAgentStatus();
         if (!featureFlags.opencode_enabled) return;
+        await loadOpencodeUpdateSettings();
         if (!document.getElementById('settings-modal').classList.contains('hidden')) await checkOpencodeUpdate();
         await loadOpencodeNetwork();
       } catch (e) {}
@@ -2553,23 +2558,79 @@ import {settingsNavigation} from './settings-nav.js';
         const data = await res.json();
         if(seq!==ocCheckSequence)return;
         if (!res.ok) throw Error('Version check failed');
-        document.getElementById('oc-build-details').textContent=`Binary ${data.installed||'missing'} · Web ${data.web||'missing'} · Panel pin ${data.pinned||'unknown'}`;
+        document.getElementById('oc-build-details').textContent=`Binary ${data.installed||'missing'} · Web ${data.web||'missing'}`;
         const stage=data.job?.stage;
         const active=['queued','running','applying','switching','verifying','rolling_back'].includes(stage);
         const ready=['prepared','waiting_for_idle'].includes(stage)&&data.job.version===data.verified;
+        const auto=data.policy||{};
         el.className='api-key-hint';
-        el.textContent=`Running ${data.running||'unknown'} · Latest verified ${data.verified||'none'} · Upstream ${data.latest||'unknown'} · Last checked ${data.checked_at?new Date(data.checked_at*1000).toLocaleString():'never'}`;
+        el.textContent=`Running ${data.running||data.installed||'unknown'} · Target ${data.verified||'none'} · Upstream ${data.latest||'unknown'} · ${auto.enabled?'Auto-update on':'Auto-update off'} · Last checked ${data.checked_at?new Date(data.checked_at*1000).toLocaleString():'never'}`;
         if (data.installed!==data.web || data.running!==data.installed) el.append(' · Check runtime, binary and web versions.');
-        if (data.update_available&&!data.verified) el.append(' · Not verified for this panel yet. Your current version stays active.');
+        if (data.update_available&&!data.verified) el.append(' · No compatible official binary found for this platform yet. Your current version stays active.');
         if (data.reason_code==='preflight_required')el.append(' · Requires isolated service and matching versions.');
+        if (data.auto?.next_check_at) el.append(` · Next check ${new Date(data.auto.next_check_at*1000).toLocaleString()}`);
+        if (data.auto?.last_error) el.append(` · Auto-update error: ${data.auto.last_error}`);
         if(stage)el.append(` · ${stage.replaceAll('_',' ')} ${data.job.error_code||''}`);
         if(active) {ocCheckTimer=setTimeout(checkOpencodeUpdate,3000);return;}
-        if(data.eligible && stage!=='manual_recovery_required'){
+        if(data.eligible && data.verified && stage!=='manual_recovery_required'){
           const btn=document.createElement('button');btn.className='btn btn-primary';
-          btn.textContent=(ready?'Apply ':'Prepare ')+data.verified;
-          btn.addEventListener('click',()=>updateOpencodeVersion(data.verified,ready?data.job.id:null));el.append(' ',btn);
+          btn.textContent=(ready?'Apply ':'Update when idle ')+data.verified;
+          btn.addEventListener('click',()=>ready?updateOpencodeVersion(data.verified,data.job.id):scheduleOpencodeUpdate(data.verified));
+          el.append(' ',btn);
         }
       } catch {el.textContent='Check failed. Current installation unchanged.';}
+    }
+
+    async function loadOpencodeUpdateSettings() {
+      const enabledEl=document.getElementById('oc-auto-update');
+      if(!enabledEl)return;
+      try {
+        const res=await apiFetch('/api/opencode/auto-update');
+        const data=await res.json();
+        if(!res.ok)return;
+        const policy=data.policy||{};
+        enabledEl.checked=policy.enabled!==false;
+        document.getElementById('oc-auto-major').checked=policy.allow_major!==false;
+        const intervalEl=document.getElementById('oc-auto-interval');
+        const val=String(policy.interval||21600);
+        if(![...intervalEl.options].some(o=>o.value===val)){
+          const option=document.createElement('option');option.value=val;option.textContent=`Every ${Math.max(1,Math.round(Number(val)/3600))} hours`;intervalEl.append(option);
+        }
+        intervalEl.value=val;
+        const status=document.getElementById('oc-auto-update-status');
+        if(status){
+          const a=data.auto||{};
+          status.textContent=`Last check ${a.last_check_at?new Date(a.last_check_at*1000).toLocaleString():'never'}${a.last_error?` · Last error: ${a.last_error}`:''}`;
+          status.className='api-key-hint'+(a.last_error?'':' ok');
+        }
+      } catch(_) {}
+    }
+
+    async function saveOpencodeAutoUpdate() {
+      const status=document.getElementById('oc-auto-update-status');
+      const payload={
+        enabled:Boolean(document.getElementById('oc-auto-update').checked),
+        allow_major:Boolean(document.getElementById('oc-auto-major').checked),
+        interval:Number(document.getElementById('oc-auto-interval').value),
+      };
+      try {
+        const res=await apiFetch('/api/opencode/auto-update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        const data=await res.json().catch(()=>({}));
+        if(!res.ok)throw Error(data.error||'Save failed');
+        toast('OpenCode auto-update settings saved','success');
+        await loadOpencodeUpdateSettings();
+        if(status){status.textContent='Saved. Automatic checks will use these settings.';status.className='api-key-hint ok';}
+        await checkOpencodeUpdate();
+      } catch(e) {toast(e.message||'Save failed','error');}
+    }
+
+    async function scheduleOpencodeUpdate(version) {
+      if(!version)return;
+      const res=await apiFetch('/api/opencode/schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version,due_at:Math.floor(Date.now()/1000)+10})});
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok){toast(data.error||'Could not schedule update','error');return;}
+      toast(`OpenCode ${version} will update as soon as sessions are idle.`,'success');
+      await checkOpencodeUpdate();
     }
 
     async function updateOpencodeVersion(version,id) {
@@ -2597,6 +2658,7 @@ import {settingsNavigation} from './settings-nav.js';
       addPoolSubscription,
       checkAndApplyUpdate: (on) => checkAndApplyUpdate(Boolean(on)),
       checkOpencodeUpdate,
+      saveOpencodeAutoUpdate,
       closeAuditModal,
       closeCtxModal,
       closeDetailsModal,

@@ -206,19 +206,16 @@ def version_notifications(settings, state_dir: Path, store: Store) -> None:
             except ValueError:
                 continue
         latest = max(candidates)[1] if candidates else ""
-        pinned = ""
-        versions_file = ROOT / "scripts" / "opencode-versions.sh"
-        for line in versions_file.read_text(encoding="utf-8").splitlines():
-            if line.startswith("opencode_version="):
-                pinned = line.split("=", 1)[1].strip()
+        from opencode_panel import binary_version, find_opencode_bin
+        state_dir = Path(os.environ.get("STATE_DIR", "/var/lib/agentcontrol"))
+        installed = binary_version(find_opencode_bin({"state_dir": str(state_dir)}))
         if latest:
             store.meta_set('opencode_latest',latest)
             store.meta_set('opencode_checked',str(time.time()))
-        if latest and pinned and newer(latest, pinned):
-
+        if latest and (not installed or newer(latest, installed)):
             notifier.notify(
                 "update", "info", f"OpenCode {latest} available",
-                f"Panel pin {pinned}. Upstream release only; check verified compatibility in Integrations.",
+                f"Installed {installed or 'none'}. Automatic updates apply official releases when idle.",
                 key=f"update:opencode:{latest}",
             )
     except Exception as exc:  # noqa: BLE001

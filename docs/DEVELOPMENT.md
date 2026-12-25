@@ -194,9 +194,9 @@ repository restore when `restic` is unavailable (reported BLOCKED, not PASS).
     resolvable, syncs Fleet UI to KV, and optionally calls Fleet
     `/api/fleet/update-all` using `FLEET_URL`/`FLEET_PASSWORD` (TOTP dashboard
     returns manual warning).
-  - `.github/workflows/opencode-compatibility.yml`: scheduled/manual/push paths;
-    smokes official OpenCode on x64+arm64, publishes `opencode-verified.json`
-    entries with `panel` from `version.json` via bot commit `[skip ci]`.
+  - Release discovery resolves the current stable official OpenCode release
+    dynamically at runtime; there is no compatibility/catalog workflow, pin file
+    or `scripts/opencode-verified.json`.
   - `.github/workflows/fleet-d1.yml`: manual operator D1 provision/activate.
 - Any polling/caching/KV change must be estimated against `fleet/CLOUDFLARE.md`.
 - Manual/automated Fleet check: add a server, load cache, rotate a server,
@@ -230,13 +230,13 @@ Release checklist:
    `node fleet/build.mjs --check`.
 3. Commit + push to `main` (explicit files only; never stage local ignored
    files/credentials).
-4. Watch exact-SHA GitHub Actions: `CI`, `opencode-compatibility` (wait for bot
-   catalog commit when panel version changed), `Deploy Fleet Worker`/D1
-   migrations. TOTP-enabled Fleet panels require signed-in dashboard panel rollout.
+4. Watch exact-SHA GitHub Actions: `CI`, `Deploy Fleet Worker`/D1 migrations.
+   TOTP-enabled Fleet panels require signed-in dashboard panel rollout.
 5. For live panel update: verify `/health`, `/api/version`, running process SHA,
-   `update.log`, isolated/OpenCode/worker PID expectations. If a panel is older
-   than 1.19.3 (e.g. 1.18.0) it cannot self-update automatically; it needs one
-   local root bootstrap/update. See `docs/OPERATIONS.md` § Update.
+   `update.log`, isolated/OpenCode/worker PID expectations. Panels older than
+   1.19.3 (e.g. 1.18.0) can be repaired from Fleet's Update button or Rollout
+   readiness dialog; that fixed bootstrap route runs `install.sh` remotely and
+   automatically performs the isolated migration. See `docs/OPERATIONS.md` § Update.
 6. Keep `README.md` user-facing; internal details belong under `docs/`.
 
 ### Agent Inbox tests

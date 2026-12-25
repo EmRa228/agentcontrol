@@ -362,7 +362,7 @@ prompt_opencode_install() {
   fi
   echo "" >&2
   local choice
-  read -rp "Install/verify OpenCode serve (pinned 2.4.1 + patched web)? [Y/n]: " choice || true
+  read -rp "Install/verify OpenCode serve (latest official release)? [Y/n]: " choice || true
   case "${choice:-y}" in
     n|N|no) export INSTALL_OPENCODE="0" ;;
     *) export INSTALL_OPENCODE="1" ;;

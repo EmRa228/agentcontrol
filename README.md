@@ -131,13 +131,12 @@ proxy, set `tls_cert_file` / `tls_key_file` instead. Details:
 ## OpenCode
 
 One shared `opencode serve` on loopback `4096`, opened per project from the panel
-(button → `/oc/?directory=…`). The bootstrap official release binary with its
-upstream bundled web UI is pinned in `scripts/opencode-versions.sh` (currently
-OpenCode 2.6.6; no source patch/frontend build) and installed/staged on demand;
-check `/var/lib/agentcontrol/opencode-install.log` if it fails. Verified upgrades
-(newer official releases; currently 2.6.7 for panel 1.19.5) are published by the
-compatibility workflow to `scripts/opencode-verified.json` and applied through
-the panel/Fleet; an installed verified release reports `already_current`. Provider keys are managed in Settings → OpenCode; ChatGPT
+(button → `/oc/?directory=…`). The latest stable official release binary with its
+upstream bundled web UI is resolved dynamically and installed/staged on demand
+(no pinned version, source patch or frontend build); check
+`/var/lib/agentcontrol/opencode-install.log` if it fails. Official updates are
+automatic on idle by default and appear as `already_current` when current.
+Provider keys are managed in Settings → OpenCode; ChatGPT
 Plus/Pro uses OpenCode's headless OAuth flow. OpenCode V2 credentials live in
 `~/.local/share/opencode/opencode.db` (not the legacy `auth.json`), and can be
 copied between servers from Fleet Shared settings.

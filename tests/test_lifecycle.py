@@ -9,29 +9,18 @@ from panel.system_info import Samples
 class Lifecycle(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name)
-    def test_reviewed_catalog_requires_matching_artifact_and_rollback_path(self):
-        catalog=self.root/'scripts';catalog.mkdir()
-        patch=catalog/'opencode-web-2.2.0.patch';patch.write_text('fixture patch')
-        digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-        entry=dict(version='2.2.0',revision='c'*40,arch=releases.platform.machine(),panel='1.0.0',binary='a'*64,
-                   web='b'*64,patch=digest(patch),data_compatibility='same-schema',rollback_from=['2.1.0'],approved=True)
-        original=releases.ROOT
-        catalog_json=catalog/'opencode-verified.json'
-        def candidate(**changes):
-            catalog_json.write_text(json.dumps(dict(releases=[dict(entry,**changes)])))
-            (catalog/'..').joinpath('version.json').write_text('{"version":"1.0.0"}')
-            return releases.candidate('2.1.0')
-        try:
-            releases.ROOT=self.root
-            (self.root/'version.json').write_text('{"version":"1.0.0"}')
-            self.assertEqual(candidate()['version'],'2.2.0')
-            for changes in [dict(panel='0.9.0'),dict(approved=False),dict(suspended=True),dict(binary='xyz'),
-                            dict(patch='0'*64),dict(rollback_from=[]),dict(data_compatibility='migration'),
-                            dict(version='2.0.0'),dict(revision='main')]:
-                self.assertIsNone(candidate(**changes),changes)
-            self.assertIsNone(releases.candidate('not-a-version'))
-        finally:
-            releases.ROOT=original
+    def test_dynamic_release_rejects_foreign_arch_or_invalid_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            entry=dict(version='2.6.7',release_kind='official',source='anomalyco/opencode',
+                       revision='a'*40,arch=releases.platform.machine(),archive_sha256='b'*64,approved=True)
+            releases.atomic_json(root/'opencode-upstream.json',entry)
+            self.assertEqual(releases.candidate('2.4.1',root)['version'],'2.6.7')
+            for bad in [dict(release_kind='legacy'),dict(revision='main'),dict(archive_sha256='bad'),
+                        dict(arch='foreign'),dict(suspended=True)]:
+                releases.atomic_json(root/'opencode-upstream.json',dict(entry,**bad))
+                self.assertIsNone(releases.candidate('2.4.1',root),bad)
+            self.assertIsNone(releases.candidate('not-a-version',root))
     def test_staging_script_rejects_unapproved_or_busy_inputs(self):
         script=Path('scripts/update-opencode.sh').resolve()
         result=subprocess.run(['bash',str(script),'--version','99.99.99','--stage',str(self.root/'missing')],capture_output=True,text=True)
