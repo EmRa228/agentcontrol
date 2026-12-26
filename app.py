@@ -2084,6 +2084,8 @@ FLEET_FOLDER_KEYS = (
     "path",
     "running",
     "ready",
+    "mtime",
+    "touched_at",
     "mtime_relative",
     "touched_relative",
     "worker_id",

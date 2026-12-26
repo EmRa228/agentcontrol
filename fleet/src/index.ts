@@ -898,7 +898,7 @@ function folderAgentUrl(folder: { agent_url?: string; worker_id?: string }): str
   return `https://cursor.com/agents#workerId=${id}`;
 }
 
-function aggregateRecentProjects(
+export function aggregateRecentProjects(
   snapshots: Array<Record<string, unknown>>,
   kvRecent: RecentProject[],
   limit = 10,

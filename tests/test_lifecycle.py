@@ -119,6 +119,20 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(response.json.get('code'),'integration_disabled',url)
             save.assert_not_called();start.assert_not_called()
 
+    def test_fleet_folder_summary_preserves_activity_timestamps(self):
+        folders=[{
+            'name':'demo','path':'/demo','running':False,'ready':False,
+            'mtime':1234.5,'touched_at':2345.5,
+            'mtime_relative':'20m ago','touched_relative':'just now',
+            'agent_url':'https://cursor.com/agents#workerId=private',
+        }]
+        row=app.fleet_folders_summary(folders)[0]
+        self.assertEqual(row['mtime'],1234.5)
+        self.assertEqual(row['touched_at'],2345.5)
+        self.assertEqual(row['mtime_relative'],'20m ago')
+        self.assertEqual(row['touched_relative'],'just now')
+        self.assertNotIn('agent_url',row)
+
     def test_list_folders_uses_one_snapshot_and_bounded_parallel_probes(self):
         names=[f'proj{i}' for i in range(12)]
         for name in names:(self.root/name).mkdir()

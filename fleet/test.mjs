@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-const bundle=await build({stdin:{resolveDir:process.cwd(),contents:['registry','settings','health','notify','jobs','identity','totp','multi_http','version'].map(m=>`export * from './src/${m}'`).join(';')+"; export {default as worker} from './src/index'"},bundle:true,platform:'node',format:'esm',write:false});
+const bundle=await build({stdin:{resolveDir:process.cwd(),contents:['registry','settings','health','notify','jobs','identity','totp','multi_http','version'].map(m=>`export * from './src/${m}'`).join(';')+"; export {default as worker, aggregateRecentProjects} from './src/index'"},bundle:true,platform:'node',format:'esm',write:false});
 const ac=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 function fixture(){
  const db=new DatabaseSync(':memory:');db.exec(readFileSync('migrations/0001_registry.sql','utf8'));
@@ -627,6 +627,19 @@ test('legacy repair accepts old protocol-2 panels and skips current ones',async(
  assert.equal(res.status,409);assert.equal((await res.json()).code,'already_supported');assert.equal(terminalOpens,1);
  assert.equal(ac.versionIsAtLeast('1.18.0','1.19.3'),false);
  assert.equal(ac.versionIsAtLeast('1.19.3','1.19.3'),true);
+});
+
+test('recent projects keep panel mtime/touched_at activity and sort newest first',()=>{
+ const snapshots=[{id:'a',name:'Server A',url:'https://a.invalid',online:true,paused:false,folders:[
+  {name:'untimed'},
+  {name:'older',mtime:1_700_000_000},
+  {name:'newest',touched_at:1_700_000_100},
+ ]}];
+ const rows=ac.aggregateRecentProjects(snapshots,[],10);
+ assert.deepEqual(rows.map(r=>r.project),['newest','older','untimed']);
+ assert.equal(rows[0].touchedAt,1_700_000_100_000);
+ assert.equal(rows[1].touchedAt,1_700_000_000_000);
+ assert.equal(rows[2].touchedAt,0);
 });
 
 test('orchestrated OpenCode update now carries force through prepare and apply',async()=>{
