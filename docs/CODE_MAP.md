@@ -137,7 +137,9 @@ Flask `30328`, OpenCode `4096`.
 - `/oc/` public static assets are served with upstream `br`/`gzip` negotiation
   and private caching (immutable only with the build token; otherwise no-cache),
   while API/SSE/HTML/SSO stay `no-store`. Navigation HTML injects the external
-  same-origin theme bootstrap so fresh OpenCode sessions default to light.
+  same-origin theme bootstrap so fresh OpenCode sessions default to light, and a
+  launch bootstrap so `?directory=` still opens the requested project after
+  official OpenCode restores its last active session.
 - Fleet legacy panel repair `POST /api/fleet/:id/legacy-bootstrap`: owner-only
   fixed admin-terminal `systemd-run` command for pre-1.19.3 panels; it resets to
   `origin/main` and runs `install.sh`, which passes the updater target/job to

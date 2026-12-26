@@ -1,5 +1,5 @@
 """Optional real OpenCode binary integration. Run with OFFICIAL_OPENCODE_BIN=/path/to/opencode."""
-import base64,json,os,socket,subprocess,tempfile,time,unittest,urllib.request
+import base64,json,os,socket,subprocess,tempfile,threading,time,unittest,urllib.request
 from pathlib import Path
 from unittest.mock import patch
 import app, opencode_panel
@@ -97,3 +97,34 @@ class OfficialProxyIntegration(unittest.TestCase):
             replaced=admin.post('/api/fleet/scoped-launch/revoke',headers={'X-AgentControl-Fleet':'1'},json={'user_id':'user-a'})
         self.assertEqual(replaced.status_code,200)
         self.assertGreaterEqual(replaced.get_json()['revoked'],1)
+
+    def test_official_event_stream_reaches_inbox_outbox(self):
+        from panel.agents.opencode_v2 import OpenCodeClient
+        from panel.agents.store import AgentStore
+        from panel.agents.tracker import Tracker
+        store=AgentStore(Path(self.tmp.name)/'inbox-events.db');store.initialize();store.ensure_source('opencode')
+        client=OpenCodeClient(f'http://127.0.0.1:{self.port}',self.password,timeout=5.0)
+        tracker=Tracker(store,client)
+        connected=threading.Event();seen=threading.Event();errors=[]
+        def consume():
+            try:
+                for event in client.stream_events(connection_timeout=5.0):
+                    tracker.handle_event(event)
+                    payload=event.get('data') if isinstance(event,dict) else {}
+                    if isinstance(payload,dict) and payload.get('type')=='server.connected':connected.set()
+                    if isinstance(payload,dict) and payload.get('type')=='form.created':seen.set();break
+            except Exception as exc:
+                errors.append(repr(exc))
+        thread=threading.Thread(target=consume,daemon=True);thread.start()
+        self.assertTrue(connected.wait(5),errors)
+        session_id=self.sessions['a']
+        body=json.dumps({'title':'Inbox form','fields':[{'key':'choice','type':'string','title':'Choice'}]}).encode()
+        request=urllib.request.Request(f'http://127.0.0.1:{self.port}/api/session/{session_id}/form',data=body,headers={'Authorization':self.auth,'Content-Type':'application/json'},method='POST')
+        form=json.load(urllib.request.urlopen(request,timeout=10));form_id=(form.get('data') or form)['id']
+        self.assertTrue(seen.wait(5),errors)
+        thread.join(1)
+        events=[json.loads(row['body']) for row in store.outbox_pending()]
+        questions=[e for e in events if e.get('kind')=='question']
+        self.assertEqual(len(questions),1)
+        self.assertEqual(questions[0]['requestId'],form_id)
+        self.assertEqual(questions[0]['sessionId'],session_id)

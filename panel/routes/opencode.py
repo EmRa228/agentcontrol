@@ -500,6 +500,7 @@ _PUBLIC_ASSET_SUFFIXES = (
 )
 _PRIVATE_SUBPATH_PREFIXES = ("api/", "server/", "global/", "experimental/", "auth/")
 THEME_SCRIPT_TAG = '<script src="/oc/__agentcontrol_theme.js"></script>'
+LAUNCH_SCRIPT_TAG = '<script src="/oc/__agentcontrol_launch.js"></script>'
 BASE_HREF_TAG = '<base href="/oc/">'
 OPENCODE_THEME_JS = r"""/* AgentControl: default OpenCode to light unless the user chose a scheme. */
 (function () {
@@ -534,6 +535,78 @@ OPENCODE_THEME_JS = r"""/* AgentControl: default OpenCode to light unless the us
       try { if (hasScheme(raw)) return; } catch (_) { /* ignore malformed preference */ }
     }
     window.localStorage.setItem('opencode-color-scheme', 'light');
+  } catch (_) {}
+})();
+"""
+
+OPENCODE_LAUNCH_JS = r"""/* AgentControl: open the requested project even after OpenCode restores its last session. */
+(function () {
+  'use strict';
+  try {
+    if (location.pathname.indexOf('/oc') !== 0) return;
+    var params = new URLSearchParams(location.search);
+    var directory = (params.get('directory') || '').trim();
+    if (!directory || (params.get('session') || '').trim()) return;
+    var ls = window.localStorage, ss = window.sessionStorage;
+    if (!ls) return;
+    var lastPrefix = 'opencode.settings:browserLastWindow.';
+    var hosts = [];
+    for (var i = 0; i < ls.length; i += 1) {
+      var key = ls.key(i);
+      if (key && key.indexOf(lastPrefix) === 0) hosts.push(key.slice(lastPrefix.length));
+    }
+    function windowIdFor(host) {
+      try {
+        var current = ss && ss.getItem('opencode.tab_window_id.' + host);
+        if (current && ls.getItem('opencode.window.' + current + '.dat:tabs') !== null) return current;
+      } catch (_) {}
+      try {
+        var raw = ls.getItem(lastPrefix + host);
+        var last = raw ? JSON.parse(raw) : '';
+        if (typeof last === 'string' && last && ls.getItem('opencode.window.' + last + '.dat:tabs') !== null) return last;
+      } catch (_) {}
+      return '';
+    }
+    var windowId = '';
+    for (var h = 0; h < hosts.length; h += 1) {
+      windowId = windowIdFor(hosts[h]);
+      if (windowId) break;
+    }
+    if (!windowId) {
+      for (var j = 0; j < ls.length; j += 1) {
+        var restored = ls.key(j);
+        var match = restored && restored.match(/^opencode\.window\.(.+)\.dat:tabs$/);
+        if (match) { windowId = match[1]; break; }
+      }
+    }
+    if (!windowId) return;
+    var prefix = 'opencode.window.' + windowId + '.dat:';
+    var tabs = [];
+    try {
+      var parsed = JSON.parse(ls.getItem(prefix + 'tabs') || '[]');
+      if (Array.isArray(parsed)) tabs = parsed;
+    } catch (_) {}
+    var draft = null;
+    for (var t = 0; t < tabs.length; t += 1) {
+      var tab = tabs[t];
+      if (tab && tab.type === 'draft' && tab.directory === directory && tab.draftID) { draft = tab; break; }
+    }
+    if (!draft) {
+      var server = 'sidecar';
+      for (var s = 0; s < tabs.length; s += 1) {
+        if (tabs[s] && typeof tabs[s].server === 'string' && tabs[s].server) { server = tabs[s].server; break; }
+      }
+      draft = {
+        type: 'draft',
+        draftID: 'draft_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12),
+        server: server,
+        directory: directory
+      };
+      tabs.push(draft);
+      ls.setItem(prefix + 'tabs', JSON.stringify(tabs));
+    }
+    ls.setItem(prefix + 'tabs.recent', JSON.stringify({ key: 'draft:' + draft.draftID, target: null }));
+    ls.setItem(prefix + 'lastActiveUrl', JSON.stringify('/new-session?draftId=' + draft.draftID));
   } catch (_) {}
 })();
 """
@@ -585,6 +658,17 @@ def _inject_theme_script(html: str) -> str:
     return THEME_SCRIPT_TAG + html
 
 
+def _inject_launch_script(html: str) -> str:
+    if LAUNCH_SCRIPT_TAG in html:
+        return html
+    marker = re.search(r'<script\b[^>]*\btype=["\']module["\'][^>]*>', html, re.I)
+    if marker:
+        return html[:marker.start()] + LAUNCH_SCRIPT_TAG + html[marker.start():]
+    if "</head>" in html:
+        return html.replace("</head>", LAUNCH_SCRIPT_TAG + "</head>", 1)
+    return LAUNCH_SCRIPT_TAG + html
+
+
 @bp.get("/oc/__agentcontrol_bridge.js")
 def opencode_inbox_bridge_js():
     # Same-origin first-party bridge; /oc/ is intentionally outside panel CSP.
@@ -602,6 +686,13 @@ def opencode_inbox_bridge_js():
 @bp.get("/oc/__agentcontrol_theme.js")
 def opencode_default_theme_js():
     response = Response(OPENCODE_THEME_JS, content_type="application/javascript; charset=utf-8")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@bp.get("/oc/__agentcontrol_launch.js")
+def opencode_launch_js():
+    response = Response(OPENCODE_LAUNCH_JS, content_type="application/javascript; charset=utf-8")
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -742,7 +833,7 @@ def opencode_proxy(subpath: str):
                     }
                 ]
                 response = Response(
-                    _inject_theme_script(html), status=200, headers=keep_headers,
+                    _inject_launch_script(_inject_theme_script(html)), status=200, headers=keep_headers,
                     content_type="text/html; charset=utf-8",
                 )
                 response.headers["Cache-Control"] = "no-store"
